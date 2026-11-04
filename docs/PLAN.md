@@ -2,7 +2,7 @@
 
 Single source for what is done, where the numbers stand and what is left in the KotlinX compiler
 (`compiler/`, Kotlin -> LLVM IR, Kotlin/Native target) and its kotlinx library subsets.
-State as of main `3ae5715` (#178) `043fb9e` (#179, #161) plus `feat/kotlinx-lib-4` (#181) and `feat/kotlinx-lib-5`, 2026-11-04. Update this file with every PR that changes the picture.
+State as of main `3ae5715` (#178) plus the `feat/kotlinx-lib-3` and `feat/kotlinx-lib-4` PRs, 2026-11-04. Update this file with every PR that changes the picture.
 
 ## 1. Done
 
@@ -75,7 +75,7 @@ State as of main `3ae5715` (#178) `043fb9e` (#179, #161) plus `feat/kotlinx-lib-
 Rule for every step: one change -> `compiler/test.sh` green, upstream 3093/3093, new golden test under `--leak-check` -> commit, push to a feature branch, PR. main only via PR.
 
 ### P0 - correctness and memory
-1. Done for default/incremental: ArrayList, HashMap values (#177), `Array<T>` (a list). HashMap keys of objects are not supported at all (keys are Int/Long/Char/String). Epoch: not done - its collector reads collections concurrently with the mutator; would need collection-level barriers (left out on purpose).
+1. Done: ArrayList, HashMap values (#177), `Array<T>` (a list); epoch through collection owners and write barriers (#180). HashMap keys of objects are not supported at all (keys are Int/Long/Char/String).
 2. Done: lambdas and coroutines capturing collections and their owners are leak-free (`leaks_lambdas_coroutines`, `kotlinx_coroutines_more`).
 3. Done: replace the "neighbouring builder within a few lines" heuristic (`8a57783`, `f525d34`) with a real common type of `if`/`when` branches.
 4. Done: fix codegen for nullable result `K?` (LLVM got `ret i32` for `ptr`) and turn substituteStub `K?` inference back on.
