@@ -29,6 +29,27 @@ golden() { # golden <label prefix> [compiler flags...]
   done
 }
 golden ""
+# Source line mapping in the IR (zpit records loc from !DILocation). The addition in
+# compiler/tests/debug_info.kt is on line 2; --emit-llvm --no-opt must keep that location.
+dbg_ll="$out/debug_info_ll.ll"
+if ! "$NKC" --emit-llvm --no-opt --alloc malloc compiler/tests/debug_info.kt -o "$out/debug_info_ll" 2>"$out/debug_info_ll.err"; then
+  echo "FAIL debug_info IR: compile: $(cat "$out/debug_info_ll.err")"; fail=1
+elif ! grep -q "DILocation(line: 2" "$dbg_ll" || ! grep -q ", !dbg !" "$dbg_ll"; then
+  echo "FAIL debug_info: missing !DILocation for line 2 in $dbg_ll"; fail=1
+else
+  as_bin=""
+  if [ -n "${NK_OPT:-}" ]; then as_bin="$(dirname "$NK_OPT")/llvm-as"; fi
+  if [ ! -x "$as_bin" ]; then as_bin="$(command -v llvm-as || true)"; fi
+  if [ -n "$as_bin" ] && [ -x "$as_bin" ]; then
+    if "$as_bin" "$dbg_ll" -o /dev/null 2>"$out/debug_info_ll.as.err"; then
+      echo "PASS debug_info locations"
+    else
+      echo "FAIL debug_info: llvm-as: $(cat "$out/debug_info_ll.as.err")"; fail=1
+    fi
+  else
+    echo "PASS debug_info locations"
+  fi
+fi
 # FFI: `external fun` + --link (tests/ffi/: C sources are linked, so they are not in the tests/*.kt loop).
 for t in compiler/tests/ffi/ffi*.kt; do
   n=ffi_$(basename "$t" .kt)

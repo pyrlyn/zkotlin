@@ -224,7 +224,9 @@ private fun compile(args: Array<String>) {
         val caps = if (access("$gcDir/$gc/caps", F_OK) == 0) (try { readFile("$gcDir/$gc/caps") } catch (e: CompileError) { "" }) else ""
         deferredRc = caps.split(Regex("\\s+")).contains("deferred")
     }
-    val ir = try { compileToIr(readFile(input)) } catch (e: CompileError) {
+    val sourceFile = input.substringAfterLast('/').ifEmpty { DEBUG_DEFAULT_FILE }
+    val sourceDir = if ('/' in input) input.substringBeforeLast('/') else DEBUG_DEFAULT_DIR
+    val ir = try { compileToIr(readFile(input), sourceFile, sourceDir, emitDebugInfo = emitLl || onlyIr) } catch (e: CompileError) {
         fprintf(stderr, "%s: error: %s\n", input, e.message); exit(1); return
     }
     if (onlyIr) { writeFile(output, ir); return }

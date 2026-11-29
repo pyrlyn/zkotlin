@@ -1,0 +1,32 @@
+# zpit: unit tests and a pinned-fixture mutation-score gate (see zpit/ci.sh).
+name: zpit
+on:
+  pull_request:
+    paths: ["zpit/**", ".github/workflows/zpit.yml"]
+  push:
+    branches: [main]
+    paths: ["zpit/**", ".github/workflows/zpit.yml"]
+concurrency:
+  group: zpit-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  test:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+      - uses: mlugg/setup-zig@v2
+        with:
+          version: 0.17.1
+      - name: LLVM tools (llvm-as, lli, opt)
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y llvm
+          llvm-as --version | head -1
+          lli --version | head -1
+          opt --version | head -1
+      - name: zig build test
+        working-directory: zpit
+        run: zig build test
+      - name: pinned fixture score gate
+        run: zpit/ci.sh

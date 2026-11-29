@@ -36,13 +36,19 @@ class NativeBackend(internal val prog: Program, internal val genericClasses: Map
     /** The function being generated is a coroutine (suspend fun or suspend lambda): it may suspend and await. */
     internal var inCoroutine = false
     internal var line = 0
+    /** Debug-info state: see NativeDebug.kt. */
+    internal var dbgStarted = false
+    internal var dbgNextId = 0
+    internal var dbgSub: Int? = null
+    internal val dbgLocs = HashMap<Pair<Int, Int>, Int>()
+    internal val dbgDecls = StringBuilder()
 
     internal fun fail(msg: String): Nothing = throw CompileError("line $line: $msg")
     internal fun tmp() = "%t${tmpN++}"
     internal fun label(p: String) = "$p${lblN++}"
     internal fun emit(s: String) {
         if (term) startBlock(label("dead"))
-        body.append("  ").append(s).append('\n')
+        body.append("  ").append(withDbg(s)).append('\n')
     }
     internal fun emitT(s: String): String { val t = tmp(); emit("$t = $s"); return t }
     /** Calls a [LIBC_SIGS] function: `size_t` / `long` arguments are i64 values, such results come back as i64. */
@@ -57,7 +63,7 @@ class NativeBackend(internal val prog: Program, internal val genericClasses: Map
         return if (rt != ret && rt != "i64") emitT("${if (ret == "size") "zext" else "sext"} $rt $r to i64") else r
     }
     internal fun startBlock(l: String) {
-        if (!term) body.append("  br label %$l\n")
+        if (!term) body.append("  ").append(withDbg("br label %$l")).append("\n")
         body.append("$l:\n"); cur = l; term = false
     }
     internal fun br(l: String) { emit("br label %$l"); term = true }
@@ -434,6 +440,7 @@ class NativeBackend(internal val prog: Program, internal val genericClasses: Map
         // Top-level references are only released at exit under --leak-check (otherwise the process just exits).
         sb.append("  %lc = load i32, ptr @rt_leakcheck\n  %lcz = icmp eq i32 %lc, 0\n  br i1 %lcz, label %out, label %fini\nfini:\n")
         sb.append("  call void @k.fini.globals()\n  br label %out\nout:\n  call void @rt_exit_flush()\n  ret i32 0\n}\n")
+        if (dbgStarted) sb.append('\n').append(dbgMetadata())
         if (main.ret != Ty.Unit) throw CompileError("main must return Unit")
         return sb.toString()
     }
@@ -521,10 +528,12 @@ class NativeBackend(internal val prog: Program, internal val genericClasses: Map
         allocas = StringBuilder(); body = StringBuilder(); tmpN = 0; refVals.clear(); lblN = 0; cur = "entry"; term = false
         scopes.clear(); retTy = sup.ret
         scopes.add(Scope())
+        line = classDecls[cn]?.methods?.firstOrNull { it.name == m }?.line ?: 0
+        beginFunctionDbg("br.$cn.$m", line)
         val ps = sup.params.mapIndexed { i, t -> "${t.llvm} %a$i" }
         val r = Val(emitT("call ${ms.ret.llvm} @m.$impl.$m(ptr %this${ps.joinToString("") { ", $it" }})"), ms.ret, ms.ret.isRef)
         emitReturn(r)
-        funcs.append("define internal ${sup.ret.llvm} @br.$cn.$m(${(listOf("ptr %this") + ps).joinToString(", ")}) nounwind {\nentry:\n")
+        funcs.append("define internal ${sup.ret.llvm} @br.$cn.$m(${(listOf("ptr %this") + ps).joinToString(", ")}) nounwind${dbgSuffix()} {\nentry:\n")
         funcs.append(allocas).append(body).append("}\n\n")
     }
 
@@ -629,6 +638,8 @@ class NativeBackend(internal val prog: Program, internal val genericClasses: Map
         allocas = StringBuilder(); body = StringBuilder(); tmpN = 0; refVals.clear(); lblN = 0; cur = "entry"; term = false
         scopes.clear(); retTy = sig.ret; line = f.line; inCoroutine = sig.suspend
         scopes.add(Scope())
+        val funName = if (instSym != null) instSym else if (cls != null) "m.${cls.name}.${f.name}" else if (f.name == "main") "k.main" else "k.${f.name}"
+        beginFunctionDbg(funName, f.line)
         val params = ArrayList<String>()
         if (cls != null) params.add("ptr %this")
         f.params.forEachIndexed { i, p ->
@@ -650,10 +661,10 @@ class NativeBackend(internal val prog: Program, internal val genericClasses: Map
                 if (retTy == Ty.Unit) { releaseAll(); emit("ret void"); term = true } else emit("unreachable")
             }
         }
-        val name = if (instSym != null) instSym else if (cls != null) "m.${cls.name}.${f.name}" else if (f.name == "main") "k.main" else "k.${f.name}"
+        val name = funName
         val attrs = if (f.name == "main") "" else " nounwind"
         if (sig.suspend) { genCoroutine(name, params, f.name == "main"); inCoroutine = false; return }
-        funcs.append("define internal ${sig.ret.llvm} @$name(${params.joinToString(", ")})$attrs {\nentry:\n")
+        funcs.append("define internal ${sig.ret.llvm} @$name(${params.joinToString(", ")})$attrs${dbgSuffix()} {\nentry:\n")
         funcs.append(allocas).append(body).append("}\n\n")
     }
 
@@ -664,6 +675,7 @@ class NativeBackend(internal val prog: Program, internal val genericClasses: Map
      */
     internal fun genExtern(f: FunD) {
         val sig = sigs.getValue(f.name); line = f.line
+        beginFunctionDbg("k.${f.name}", f.line)
         val ok = setOf<Ty>(Ty.I8, Ty.I32, Ty.I64, Ty.U32, Ty.U64, Ty.I1, Ty.F32, Ty.F64, Ty.RawPtr)
         sig.params.forEach { if (it !in ok) fail("external fun ${f.name}: parameter type $it is not supported (C scalars and CPointer only)") }
         if (sig.ret !in ok && sig.ret != Ty.Unit) fail("external fun ${f.name}: return type ${sig.ret} is not supported (C scalars, CPointer, Unit)")
@@ -673,9 +685,9 @@ class NativeBackend(internal val prog: Program, internal val genericClasses: Map
         val cps = sig.params.mapIndexed { i, t -> "${cty(t)} %a$i" }
         val cret = if (sig.ret == Ty.I1) "zeroext i1" else if (sig.ret == Ty.I8) "signext i8" else sig.ret.llvm
         funcs.append("declare $cret @${f.name}(${sig.params.joinToString(", ") { cty(it) }})\n\n")
-        funcs.append("define internal ${sig.ret.llvm} @k.${f.name}(${ps.joinToString(", ")}) alwaysinline nounwind {\nentry:\n")
-        if (sig.ret == Ty.Unit) funcs.append("  call void @${f.name}(${cps.joinToString(", ")})\n  ret void\n}\n\n")
-        else funcs.append("  %r = call $cret @${f.name}(${cps.joinToString(", ")})\n  ret ${sig.ret.llvm} %r\n}\n\n")
+        funcs.append("define internal ${sig.ret.llvm} @k.${f.name}(${ps.joinToString(", ")}) alwaysinline nounwind${dbgSuffix()} {\nentry:\n")
+        if (sig.ret == Ty.Unit) funcs.append("  ").append(withDbg("call void @${f.name}(${cps.joinToString(", ")})")).append("\n  ").append(withDbg("ret void")).append("\n}\n\n")
+        else funcs.append("  ").append(withDbg("%r = call $cret @${f.name}(${cps.joinToString(", ")})")).append("\n  ").append(withDbg("ret ${sig.ret.llvm} %r")).append("\n}\n\n")
     }
 
     internal fun declare(name: String, t: Ty, isVar: Boolean, ownsRef: Boolean): Local {
@@ -763,6 +775,8 @@ class NativeBackend(internal val prog: Program, internal val genericClasses: Map
         allocas = StringBuilder(); body = StringBuilder(); tmpN = 0; refVals.clear(); lblN = 0; cur = "entry"; term = false
         scopes.clear(); retTy = ret
         scopes.add(Scope())
+        dbgSub = null
+        dbgLocs.clear()
     }
 
     /** Takes the superclass's (inferred) field types, then infers the class's own untyped fields. */
@@ -892,6 +906,7 @@ class NativeBackend(internal val prog: Program, internal val genericClasses: Map
      */
     internal fun genInit(c: ClassD, ci: ClassInfo) {
         beginBody(ci, Ty.Unit); line = c.line
+        beginFunctionDbg("init.${ci.name}", c.line)
         val params = arrayListOf("ptr %this")
         for (p in c.ctorParams) {
             val t = resolve(p.type)
@@ -936,7 +951,7 @@ class NativeBackend(internal val prog: Program, internal val genericClasses: Map
         }
         releaseAll()
         emit("ret void")
-        funcs.append("define internal void @init.${ci.name}(${params.joinToString(", ")}) nounwind {\nentry:\n").append(allocas).append(body).append("}\n\n")
+        funcs.append("define internal void @init.${ci.name}(${params.joinToString(", ")}) nounwind${dbgSuffix()} {\nentry:\n").append(allocas).append(body).append("}\n\n")
     }
 
     /** `false`, `0`, `0L`, `0.0` (not `-0.0`), `'\\u0000'`, `0.toByte()`... for a non-reference field, or `null`. */

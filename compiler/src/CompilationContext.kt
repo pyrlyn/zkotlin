@@ -30,6 +30,12 @@ class CompilationContext {
     var nextLambda = 0
     var nextArg = 0
     var usesRef = false
+    /** Basename used in `!DIFile` (and therefore zpit's `loc = "line L"` mapping). */
+    var sourceFile: String = DEBUG_DEFAULT_FILE
+    /** Directory component of `!DIFile`. */
+    var sourceDir: String = DEBUG_DEFAULT_DIR
+    /** When true, NativeBackend emits line-tables-only `!DILocation` (CLI `--emit-llvm` / `-S`). */
+    var emitDebugInfo: Boolean = false
 }
 
 internal var compilationContext = CompilationContext()

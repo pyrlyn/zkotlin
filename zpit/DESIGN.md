@@ -23,8 +23,10 @@ enumerate sites (operators × instructions in reachable functions)
         ▼  per mutant, in its own temp dir
 copy IR, apply one textual edit ─> llvm-as verify ── fails ──> INVALID
         │
+        │  optional `--post-opt`: run `opt -S -passes default<O1>` first, then enumerate
         ▼
 harness: lli (standalone IR)  |  clang IR + runtime.c + gc/<name>/gc.c (ZKotlin module)
+        │                                   runtime.c and gc.c are compiled to .o once per analyze
         │                                   └─ link fails ──> INVALID
         ▼
 run with timeout, compare (stdout, exit code) to the unmutated baseline
@@ -37,8 +39,10 @@ Score = (caught + timeout) / (caught + survived + timeout). Invalid mutants are 
 and are never reported as caught.
 
 Why `--no-opt` and `-O1` for the link: mutate the IR the frontend wrote. Then a survivor points at the
-compiler's own output, not at an `opt` rewrite. A light link keeps relinking cheap. A later mode can
-mutate post-`opt` IR to model what really ships.
+compiler's own output, not at an `opt` rewrite. A light link keeps relinking cheap.
+`--post-opt` runs LLVM `opt` with `default<O1>` on the input first, so the sites are those that remain
+in a lightly optimized module (what a linked binary more closely resembles). `--timeout` still applies
+to the runs, not to `opt`.
 
 ## Operators
 
@@ -50,12 +54,12 @@ mutate post-`opt` IR to model what really ships.
 | `remove-store` | done | delete a `store`, except vtable stores (`@vt.`), the `i64` refcount init after `rt_alloc`, and stores in GC/refcount functions (`rt_*`, `rel*`, `free.*`, `trav.*`) |
 | `remove-call` | done | delete a `void` call, skipping `rt_*`, `rel*`, `free.*`, `trav.*`, and `llvm.*` intrinsics; assigned (valued) calls are left alone |
 | `br-swap`, `select-swap` | done | swap the two targets of a conditional `br`, or the two arms of a `select` |
-| `negate` | planned | insert `sub 0, %v` before a use (needs an SSA rewrite, not a single-span edit) |
+| `negate` | done | insert `%zpit.neg.<line>_<start> = sub TY 0, %v` immediately before the instruction and replace that use; integer types with width ≥ 2 only (`sub i1 0, %c` is the identity). Phi incoming values are skipped: inserting before a `phi` is illegal SSA. |
 
-Operators are `zpit.Operator{ name, collect: fn(a, FindCtx, *list) }` values (`icmp_flip`, `arith_swap`, `const_step`, `remove_store`, `remove_call`, `br_swap`, `select_swap`; `all_operators`); a caller can pass its own.
-Each mutant is one textual edit identified by (operator, line, start, end, original, replacement). The `.ll` text format is
-stable enough that a textual edit plus `llvm-as` verification is enough. Operators that need SSA
-rewrites (`negate`, remove-with-uses) will use a small `opt` pass plugin or a minimal IR model later.
+Operators are `zpit.Operator{ name, collect: fn(a, FindCtx, *list) }` values (`icmp_flip`, `arith_swap`, `const_step`, `remove_store`, `remove_call`, `br_swap`, `select_swap`, `negate`; `all_operators`); a caller can pass its own.
+Each mutant is one textual edit identified by (operator, line, start, end, original, replacement), plus an optional
+`insert_before` string that `apply` writes on a new line immediately above the edited instruction (`negate` uses this
+for the `sub` temporary). The `.ll` text format plus `llvm-as` verification is enough for the current operators.
 
 ## Filtering
 
@@ -71,13 +75,24 @@ rewrites (`negate`, remove-with-uses) will use a small `opt` pass plugin or a mi
 
 Every mutant records its IR line and enclosing function (`k.<name>` = user code, `m.`/`k.ext$` = prelude).
 If the IR carries `!dbg !N` and `!N = !DILocation(line: L, ...)`, the mutant gets `loc = "line L"`.
-newkotlinc does not emit debug info yet; adding it is a next step. Until then, the function name is the link.
+`newkotlinc --emit-llvm` and `newkotlinc -S` emit line-tables-only debug info (`DICompileUnit` with
+`emissionKind: LineTablesOnly`, one `DISubprogram` per user-facing function, `!dbg` on instructions
+that have a source line). Ordinary compiles (no `--emit-llvm` / `-S`) stay unchanged, so existing
+golden, wasm-size, and in-process `compileToIr` tests are not affected. Metadata ids start at 100 so
+they do not collide with prelude TBAA and `!prof` ids (0..97).
 
 ## Reporting
 
 - Text: summary line, then every non-caught mutant.
 - JSON (`--json`): input, baseline, counts, score, and a per-mutant record
   (id, op, line, function, original, replacement, loc, status, detail).
+
+## Multi-test suites
+
+`--suite`, or more than one input `.ll`, runs `analyzeSuite`. Mutants of the same
+(operator, function, original, replacement, insert_before) that appear in several tests are one
+mutant: they are killed by the first test that notices them (PIT-style). Tests that have already
+killed a mutant of that function are tried first. The result `detail` names the killing test.
 
 ## Timeouts and parallelism
 
@@ -87,17 +102,17 @@ newkotlinc does not emit debug info yet; adding it is a next step. Until then, t
 
 ## Layout
 
-- `src/zpit.zig`: library (operators, enumeration, reachability, verify, harnesses, analyze, reports).
+- `src/zpit.zig`: library (operators, enumeration, reachability, verify, harnesses, analyze, analyzeSuite, reports).
 - `src/main.zig`: CLI; `build.zig`: `zig build` (-> `zig-out/bin/zpit`), `zig build test`.
 - `run_kt.sh`: one golden test end to end (`compiler/tests/X.kt` → `.ll` → zpit with the link harness).
+- `ci.sh`: pinned-fixture score gate used by `.github/workflows/zpit.yml`.
 - `tests/zpit_test.zig`, `tests/fixtures/*.ll`: operator unit tests, enumeration tests, and runner
   classification on hand-written IR (valid and invalid).
 
-## Next steps
+## CLI notes
 
-1. `negate` (SSA insert of `sub 0, %v` before a use).
-2. A multi-test runner: the mutants of a shared function are killed by any golden test that reaches it.
-   Run tests per mutant until the first kill, like PIT's test prioritisation.
-3. Emit `!DILocation` from newkotlinc for Kotlin line mapping (zpit already records `loc` when `!dbg` is present).
-4. Optional post-`opt` mode; a cache of the baseline object for the runtime/GC so a relink only compiles the module.
-5. A CI job on a handful of tests, with a score threshold.
+- `--ops` defaults to every implemented operator, including `negate`.
+- `--post-opt` mutates after `opt -S -passes default<O1>` (override the `opt` binary with `$ZPIT_OPT`).
+- `--score-min N` exits 1 when the score is below N, or when there is no score (no valid mutants).
+- The link harness precompiles `runtime.c` and `gc.c` to objects once per `analyze` / `analyzeSuite` and only
+  recompiles the mutant module on each relink.

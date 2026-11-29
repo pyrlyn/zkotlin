@@ -13,15 +13,16 @@ internal fun NativeBackend.genCoroutine(name: String, params: List<String>, isMa
     if (isMain) fail("suspend fun main is not supported; use fun main() = runBlocking { ... }")
     val out = StringBuilder()
     for (ln in body.lines()) {
-        if (ln == "  ret void") { out.append("  br label %co.final\n"); continue }
-        if (ln.startsWith("  ret ")) {
-            val rest = ln.removePrefix("  ret ")
+        val (core, dbg) = splitDbg(ln)
+        if (core == "  ret void") { out.append("  br label %co.final$dbg\n"); continue }
+        if (core.startsWith("  ret ")) {
+            val rest = core.removePrefix("  ret ")
             val sp = rest.indexOf(' ')
-            out.append("  store ${rest.substring(0, sp)} ${rest.substring(sp + 1)}, ptr %co.ret\n  br label %co.final\n"); continue
+            out.append("  store ${rest.substring(0, sp)} ${rest.substring(sp + 1)}, ptr %co.ret$dbg\n  br label %co.final$dbg\n"); continue
         }
         out.append(ln).append('\n')
     }
-    funcs.append("define internal ptr @$name(${(params + "ptr %co.ret").joinToString(", ")}) presplitcoroutine nounwind {\nco.pro:\n")
+    funcs.append("define internal ptr @$name(${(params + "ptr %co.ret").joinToString(", ")}) presplitcoroutine nounwind${dbgSuffix()} {\nco.pro:\n")
     // Allocas first; their initializing stores run after coro.begin (the frame may hold them).
     val al = allocas.lines().filter { it.isNotBlank() }
     for (ln in al) if (" = alloca " in ln) funcs.append(ln).append('\n')
@@ -106,4 +107,10 @@ internal fun NativeBackend.suspendConvert(v: Val, t: Ty.Iface): Val {
     val lam = SuspConvLambdas.map.getOrPut("$curFunKey|$tmp|${v.t}|$t") { LambdaE(Block(listOf(ExprS(call, line = line)), ps, emptyList()), line = line) }
     val r = genLambda(lam, sig.params, sig.ret, false, susp = true)
     return if (r.t == t) r else Val(r.v, t, r.owned)
+}
+
+/** Splits a trailing `, !dbg !N` off an instruction line so coroutine lowering can rewrite `ret`. */
+private fun splitDbg(ln: String): Pair<String, String> {
+    val i = ln.lastIndexOf(DEBUG_ATTACHMENT)
+    return if (i >= 0) ln.substring(0, i) to ln.substring(i) else ln to ""
 }

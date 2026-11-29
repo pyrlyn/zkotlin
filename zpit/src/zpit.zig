@@ -10,7 +10,7 @@ const mem = std.mem;
 // ---------------------------------------------------------------- operators
 
 /// One textual mutation site inside a line (offsets into the comment-stripped code).
-pub const Site = struct { start: usize, end: usize, original: []const u8, replacement: []const u8 };
+pub const Site = struct { start: usize, end: usize, original: []const u8, replacement: []const u8, insert_before: []const u8 = "" };
 
 /// An operator reports every site it finds in one instruction line.
 /// `collect` may allocate replacement text in `a` (an arena).
@@ -19,6 +19,8 @@ pub const FindCtx = struct {
     function: []const u8 = "",
     /// Comment-stripped previous instruction in the same function, if any.
     prev_code: []const u8 = "",
+    /// 1-based IR line, used to name SSA temporaries (e.g. `negate`).
+    line: usize = 0,
 };
 
 pub const Operator = struct {
@@ -142,7 +144,8 @@ pub const remove_store: Operator = .{ .name = "remove-store", .collect = collect
 pub const remove_call: Operator = .{ .name = "remove-call", .collect = collectRemoveCall };
 pub const br_swap: Operator = .{ .name = "br-swap", .collect = collectBrSwap };
 pub const select_swap: Operator = .{ .name = "select-swap", .collect = collectSelectSwap };
-pub const all_operators = [_]Operator{ icmp_flip, arith_swap, const_step, remove_store, remove_call, br_swap, select_swap };
+pub const negate: Operator = .{ .name = "negate", .collect = collectNegate };
+pub const all_operators = [_]Operator{ icmp_flip, arith_swap, const_step, remove_store, remove_call, br_swap, select_swap, negate };
 
 fn opcodeStart(code: []const u8) usize {
     const s = skipSpace(code, 0);
@@ -385,6 +388,121 @@ fn collectSelectSwap(a: Allocator, ctx: FindCtx, out: *std.ArrayList(Site)) !voi
 }
 
 
+/// Prefix of SSA temporaries inserted by `negate` (the full name is `%` + prefix + line + `_` + start).
+pub const negate_tmp_prefix: []const u8 = "zpit.neg.";
+
+/// `sub i1 0, %c` is the identity (mod 2); only wider integers are negated.
+pub const negate_min_bitwidth: u32 = 2;
+
+fn intBitwidth(tok: []const u8) ?u32 {
+    if (tok.len < 2 or tok[0] != 'i') return null;
+    var w: u32 = 0;
+    for (tok[1..]) |c| {
+        if (!std.ascii.isDigit(c)) return null;
+        w = w * 10 + (c - '0');
+    }
+    return w;
+}
+
+fn skipToken(code: []const u8, start: usize) usize {
+    var i = skipSpace(code, start);
+    if (i >= code.len) return i;
+    if (code[i] == '%' or code[i] == '@' or code[i] == '!') {
+        i += 1;
+        if (i < code.len and code[i] == '"') {
+            i += 1;
+            i = (mem.indexOfScalarPos(u8, code, i, '"') orelse code.len - 1) + 1;
+        } else {
+            while (i < code.len and isNameChar(code[i], false)) i += 1;
+        }
+        return i;
+    }
+    if (code[i] == '"' ) {
+        i = (mem.indexOfScalarPos(u8, code, i + 1, '"') orelse code.len - 1) + 1;
+        return i;
+    }
+    if (code[i] == '-' or std.ascii.isDigit(code[i]) or std.ascii.isAlphabetic(code[i]) or code[i] == '.') {
+        if (skipHexOrFloatToken(code, i)) |e| return if (e > i) e else i + 1;
+        const e = wordEnd(code, i);
+        // `.` and similar are not `isWord`, so wordEnd would not advance (e.g. `...` in a call type).
+        return if (e > i) e else i + 1;
+    }
+    return i + 1;
+}
+
+fn collectNegate(a: Allocator, ctx: FindCtx, out: *std.ArrayList(Site)) !void {
+    const code = ctx.code;
+    var i = opcodeStart(code);
+    // The defined local, if any, is not a use.
+    const def_end: usize = blk: {
+        const s = skipSpace(code, 0);
+        if (s < code.len and code[s] == '%') {
+            const e = wordEnd(code, s + 1);
+            const eq = skipSpace(code, e);
+            if (eq < code.len and code[eq] == '=') break :blk eq + 1;
+        }
+        break :blk 0;
+    };
+    while (i < code.len) {
+        i = skipSpace(code, i);
+        if (i >= code.len or code[i] == '!') break;
+        if (code[i] == '[') {
+            // Phi incoming values are typed in predecessor blocks. Inserting `sub` before the
+            // phi would be illegal SSA, so those uses are not sites.
+            i += 1;
+            i = skipToken(code, i);
+            i = skipSpace(code, i);
+            if (i < code.len and code[i] == ',') i += 1;
+            i = skipToken(code, i);
+            i = skipSpace(code, i);
+            if (i < code.len and code[i] == ']') i += 1;
+            continue;
+        }
+        const e = wordEnd(code, i);
+        if (intBitwidth(code[i..e])) |w| {
+            if (w < negate_min_bitwidth) {
+                i = e;
+                continue;
+            }
+            const ty = code[i..e];
+            i = skipSpace(code, e);
+            while (i < code.len) {
+                i = skipSpace(code, i);
+                if (i >= code.len or code[i] == '!') break;
+                if (code[i] == '[') break;
+                const w2 = wordEnd(code, i);
+                if (intBitwidth(code[i..w2]) != null or mem.eql(u8, code[i..w2], "ptr") or mem.eql(u8, code[i..w2], "label") or mem.eql(u8, code[i..w2], "to") or mem.eql(u8, code[i..w2], "align") or mem.eql(u8, code[i..w2], "unwind")) break;
+                if (code[i] == '%' and i >= def_end) try maybeNegateUseTyped(a, ctx, i, ty, out);
+                i = skipToken(code, i);
+                i = skipSpace(code, i);
+                if (i < code.len and code[i] == ',') {
+                    i += 1;
+                    continue;
+                }
+                break;
+            }
+            continue;
+        }
+        i = skipToken(code, i);
+    }
+}
+
+fn maybeNegateUseTyped(a: Allocator, ctx: FindCtx, i: usize, ty: []const u8, out: *std.ArrayList(Site)) !void {
+    const code = ctx.code;
+    if (i >= code.len or code[i] != '%') return;
+    var e = i + 1;
+    if (e < code.len and code[e] == '"') {
+        e = (mem.indexOfScalarPos(u8, code, e + 1, '"') orelse return) + 1;
+    } else {
+        while (e < code.len and isNameChar(code[e], false)) e += 1;
+    }
+    const name = code[i..e];
+    if (mem.startsWith(u8, name, "%" ++ negate_tmp_prefix)) return;
+    const tmp = try std.fmt.allocPrint(a, "%{s}{d}_{d}", .{ negate_tmp_prefix, ctx.line, i });
+    const insert = try std.fmt.allocPrint(a, "  {s} = sub {s} 0, {s}", .{ tmp, ty, name });
+    try out.append(a, .{ .start = i, .end = e, .original = name, .replacement = tmp, .insert_before = insert });
+}
+
 pub fn operatorByName(name: []const u8) ?Operator {
     for (all_operators) |o| if (mem.eql(u8, o.name, name)) return o;
     return null;
@@ -402,6 +520,7 @@ pub const Mutant = struct {
     original: []const u8,
     replacement: []const u8,
     loc: []const u8 = "", // Kotlin source location via !dbg, if any
+    insert_before: []const u8 = "",
 };
 
 fn stripComment(line: []const u8) []const u8 {
@@ -588,9 +707,9 @@ pub fn enumerateSites(a: Allocator, ir: []const u8, opts: EnumOptions) ![]Mutant
         };
         for (opts.ops) |op| {
             var sites: std.ArrayList(Site) = .empty;
-            try op.collect(a, .{ .code = code, .function = f, .prev_code = prev_code }, &sites);
+            try op.collect(a, .{ .code = code, .function = f, .prev_code = prev_code, .line = n + 1 }, &sites);
             for (sites.items) |site| {
-                try out.append(a, .{ .id = out.items.len, .op = op, .line = n + 1, .start = site.start, .end = site.end, .function = f, .original = site.original, .replacement = site.replacement, .loc = loc });
+                try out.append(a, .{ .id = out.items.len, .op = op, .line = n + 1, .start = site.start, .end = site.end, .function = f, .original = site.original, .replacement = site.replacement, .loc = loc, .insert_before = site.insert_before });
             }
         }
     }
@@ -608,7 +727,9 @@ pub fn apply(a: Allocator, ir: []const u8, m: Mutant) ![]u8 {
     const code = stripComment(ir[line_start..line_end]);
     if (m.end > code.len or m.start > m.end) return error.SiteNotFound;
     if (!mem.eql(u8, code[m.start..m.end], m.original)) return error.SiteNotFound;
-    return mem.concat(a, u8, &.{ ir[0 .. line_start + m.start], m.replacement, ir[line_start + m.end ..] });
+    const mid = try mem.concat(a, u8, &.{ ir[0 .. line_start + m.start], m.replacement, ir[line_start + m.end ..] });
+    if (m.insert_before.len == 0) return mid;
+    return mem.concat(a, u8, &.{ mid[0..line_start], m.insert_before, "\n", mid[line_start..] });
 }
 
 // ---------------------------------------------------------------- runner
@@ -626,13 +747,28 @@ pub const Ctx = struct {
     io: Io,
     llvm_as: []const u8,
     lli: []const u8,
+    opt: []const u8,
 
-    /// Tool lookup: $ZPIT_LLVM_AS / $ZPIT_LLI, else next to `mise which opt` (the repo's pinned LLVM),
+    /// Tool lookup: $ZPIT_LLVM_AS / $ZPIT_LLI / $ZPIT_OPT, else next to `mise which opt` (the repo's pinned LLVM),
     /// else PATH.
     pub fn init(a: Allocator, io: Io, env: ?*const std.process.Environ.Map) !Ctx {
-        return .{ .io = io, .llvm_as = try findTool(a, io, env, "llvm-as", "ZPIT_LLVM_AS"), .lli = try findTool(a, io, env, "lli", "ZPIT_LLI") };
+        return .{
+            .io = io,
+            .llvm_as = try findTool(a, io, env, "llvm-as", "ZPIT_LLVM_AS"),
+            .lli = try findTool(a, io, env, "lli", "ZPIT_LLI"),
+            .opt = try findTool(a, io, env, "opt", "ZPIT_OPT"),
+        };
     }
 };
+
+/// New-pass-manager pipeline used by `--post-opt` (models a lightly optimized shipping module).
+pub const post_opt_pipeline: []const u8 = "default<O1>";
+
+/// Run LLVM `opt` on [src_ll] and write the result to [dst_ll].
+pub fn optimizeIr(a: Allocator, ctx: Ctx, src_ll: []const u8, dst_ll: []const u8) !void {
+    const r = try std.process.run(a, ctx.io, .{ .argv = &.{ ctx.opt, "-S", "-passes", post_opt_pipeline, src_ll, "-o", dst_ll } });
+    if (!r.term.success()) return error.OptimizeFailed;
+}
 
 fn findTool(a: Allocator, io: Io, env: ?*const std.process.Environ.Map, name: []const u8, key: []const u8) ![]const u8 {
     if (env) |e| if (e.get(key)) |v| if (v.len > 0) return a.dupe(u8, v);
@@ -694,6 +830,10 @@ pub const Harness = union(enum) {
         cc: []const u8 = "/usr/bin/clang",
         cflags: []const u8 = "-O1",
         timeout_ms: i64 = 30_000,
+        /// Precompiled runtime object; when set, the link step does not recompile [runtime].
+        runtime_obj: ?[]const u8 = null,
+        /// Precompiled GC object; when set, the link step does not recompile `gc.c`.
+        gc_obj: ?[]const u8 = null,
     },
 
     pub fn run(h: Harness, a: Allocator, ctx: Ctx, ll: []const u8, workdir: []const u8) !RunOutcome {
@@ -705,8 +845,9 @@ pub const Harness = union(enum) {
                 try argv.append(a, l.cc);
                 var fl = mem.tokenizeScalar(u8, l.cflags, ' ');
                 while (fl.next()) |f| try argv.append(a, f);
-                const gc_c = try std.fs.path.join(a, &.{ l.gc_dir, l.gc, "gc.c" });
-                try argv.appendSlice(a, &.{ "-DRT_PLAIN_MALLOC", "-Wno-override-module", "-I", l.gc_dir, ll, l.runtime, gc_c, "-o", exe });
+                const runtime_in = l.runtime_obj orelse l.runtime;
+                const gc_in = l.gc_obj orelse try std.fs.path.join(a, &.{ l.gc_dir, l.gc, "gc.c" });
+                try argv.appendSlice(a, &.{ "-DRT_PLAIN_MALLOC", "-Wno-override-module", "-I", l.gc_dir, ll, runtime_in, gc_in, "-o", exe });
                 const r = try std.process.run(a, ctx.io, .{ .argv = argv.items });
                 if (!r.term.success()) return .{ .invalid = r.stderr[r.stderr.len -| 500..] };
                 return runTimed(a, ctx.io, &.{exe}, l.timeout_ms);
@@ -760,22 +901,69 @@ pub const Report = struct {
 pub const AnalyzeOptions = struct {
     enum_opts: EnumOptions = .{},
     jobs: usize = 1,
+    /// Mutate IR after `opt` with [post_opt_pipeline], modelling what a linked binary ships.
+    post_opt: bool = false,
 };
 
 pub const AnalyzeError = struct { invalid_input: []const u8 = "" };
 
 /// Verify the input, record the baseline, run every mutant. Returns error.InvalidInput (details in
 /// `diag.invalid_input`) for bad IR. `a` should be an arena; worker threads use their own arenas.
+fn compileToObj(a: Allocator, ctx: Ctx, cc: []const u8, cflags: []const u8, gc_dir: []const u8, src: []const u8, dst: []const u8) !void {
+    var argv: std.ArrayList([]const u8) = .empty;
+    try argv.append(a, cc);
+    var fl = mem.tokenizeScalar(u8, cflags, ' ');
+    while (fl.next()) |f| try argv.append(a, f);
+    try argv.appendSlice(a, &.{ "-DRT_PLAIN_MALLOC", "-Wno-override-module", "-I", gc_dir, "-c", src, "-o", dst });
+    const r = try std.process.run(a, ctx.io, .{ .argv = argv.items });
+    if (!r.term.success()) return error.CacheCompileFailed;
+}
+
+fn prepareHarness(a: Allocator, ctx: Ctx, h: Harness, cache_dir: []const u8) !Harness {
+    switch (h) {
+        .lli => return h,
+        .link => |l| {
+            if (l.runtime_obj != null and l.gc_obj != null) return h;
+            try Io.Dir.cwd().createDirPath(ctx.io, cache_dir);
+            const rt_o = try std.fs.path.join(a, &.{ cache_dir, "runtime.o" });
+            const gc_c = try std.fs.path.join(a, &.{ l.gc_dir, l.gc, "gc.c" });
+            const gc_o = try std.fs.path.join(a, &.{ cache_dir, "gc.o" });
+            try compileToObj(a, ctx, l.cc, l.cflags, l.gc_dir, l.runtime, rt_o);
+            try compileToObj(a, ctx, l.cc, l.cflags, l.gc_dir, gc_c, gc_o);
+            var prepared = l;
+            prepared.runtime_obj = rt_o;
+            prepared.gc_obj = gc_o;
+            return .{ .link = prepared };
+        },
+    }
+}
+
 pub fn analyze(a: Allocator, ctx: Ctx, ll: []const u8, h: Harness, opts: AnalyzeOptions, diag: ?*AnalyzeError) !Report {
-    if (try verify(a, ctx, ll)) |err| {
-        if (diag) |d| d.invalid_input = err;
+    var work_ll = ll;
+    var opt_dir: ?[]const u8 = null;
+    if (opts.post_opt) {
+        const d = try makeTempDir(a, ctx.io, "zpit-opt-");
+        opt_dir = d;
+        const out_ll = try std.fs.path.join(a, &.{ d, "opt.ll" });
+        optimizeIr(a, ctx, ll, out_ll) catch |e| {
+            if (diag) |g| g.invalid_input = "opt failed";
+            return e;
+        };
+        work_ll = out_ll;
+    }
+    defer if (opt_dir) |d| Io.Dir.cwd().deleteTree(ctx.io, d) catch {};
+    if (try verify(a, ctx, work_ll)) |err| {
+        if (diag) |g| g.invalid_input = err;
         return error.InvalidInput;
     }
-    const ir = try Io.Dir.cwd().readFileAlloc(ctx.io, ll, a, .unlimited);
+    const ir = try Io.Dir.cwd().readFileAlloc(ctx.io, work_ll, a, .unlimited);
+    const cache_dir = try makeTempDir(a, ctx.io, "zpit-cache-");
+    defer Io.Dir.cwd().deleteTree(ctx.io, cache_dir) catch {};
+    const prepared = try prepareHarness(a, ctx, h, cache_dir);
     const expected = blk: {
         const wd = try makeTempDir(a, ctx.io, "zpit-base-");
         defer Io.Dir.cwd().deleteTree(ctx.io, wd) catch {};
-        break :blk switch (try h.run(a, ctx, ll, wd)) {
+        break :blk switch (try prepared.run(a, ctx, work_ll, wd)) {
             .ok => |o| o,
             else => return error.BaselineFailed,
         };
@@ -788,7 +976,7 @@ pub fn analyze(a: Allocator, ctx: Ctx, ll: []const u8, h: Harness, opts: Analyze
         defer scratch.deinit();
         for (mutants, 0..) |m, i| {
             _ = scratch.reset(.retain_capacity);
-            const r = try runMutant(scratch.allocator(), ctx, ir, m, h, expected);
+            const r = try runMutant(scratch.allocator(), ctx, ir, m, prepared, expected);
             results[i] = .{ .mutant = r.mutant, .status = r.status, .detail = try a.dupe(u8, r.detail) };
         }
     } else {
@@ -811,7 +999,7 @@ pub fn analyze(a: Allocator, ctx: Ctx, ll: []const u8, h: Harness, opts: Analyze
         const arenas = try a.alloc(std.heap.ArenaAllocator, n);
         for (arenas) |*ar| ar.* = .init(std.heap.page_allocator);
         defer for (arenas) |*ar| ar.deinit();
-        for (threads, arenas) |*t, *ar| t.* = try std.Thread.spawn(.{}, W.work, .{ ctx, ar, ir, mutants, results, h, expected, &next, &failed });
+        for (threads, arenas) |*t, *ar| t.* = try std.Thread.spawn(.{}, W.work, .{ ctx, ar, ir, mutants, results, prepared, expected, &next, &failed });
         for (threads) |t| t.join();
         if (failed.load(.monotonic)) return error.WorkerFailed;
         for (results) |*r| r.detail = try a.dupe(u8, r.detail);
@@ -865,4 +1053,171 @@ pub fn jsonReport(a: Allocator, rep: Report) ![]u8 {
         j.* = .{ .id = m.id, .op = m.op.name, .line = m.line, .function = m.function, .original = m.original, .replacement = m.replacement, .loc = m.loc, .status = r.status, .detail = r.detail };
     }
     return std.json.Stringify.valueAlloc(a, JsonReport{ .input = rep.input, .baseline = .{ .stdout = rep.baseline.stdout, .exit = rep.baseline.exit }, .counts = rep.counts, .score = rep.score, .mutants = ms }, .{ .whitespace = .indent_2 });
+}
+
+
+// ---------------------------------------------------------------- suite (PIT-style multi-test runner)
+
+pub const SuiteInput = struct {
+    path: []const u8,
+    harness: Harness,
+};
+
+fn mutantKey(a: Allocator, m: Mutant) ![]u8 {
+    return std.fmt.allocPrint(a, "{s}\x00{s}\x00{s}\x00{s}\x00{s}", .{ m.op.name, m.function, m.original, m.replacement, m.insert_before });
+}
+
+const PreparedTest = struct {
+    path: []const u8,
+    ir: []const u8,
+    work_ll: []const u8,
+    harness: Harness,
+    baseline: Outcome,
+    mutants: []Mutant,
+};
+
+/// Run a suite of modules as PIT does: a mutant of a function that appears in several tests
+/// is killed by the first test that notices it. Tests that have already killed a mutant of
+/// the same function are tried first (test prioritisation).
+pub fn analyzeSuite(a: Allocator, ctx: Ctx, tests: []const SuiteInput, opts: AnalyzeOptions, diag: ?*AnalyzeError) !Report {
+    if (tests.len == 0) return error.EmptySuite;
+    const cache_dir = try makeTempDir(a, ctx.io, "zpit-suite-");
+    defer Io.Dir.cwd().deleteTree(ctx.io, cache_dir) catch {};
+
+    var prepared_tests: std.ArrayList(PreparedTest) = .empty;
+    var names: std.ArrayList([]const u8) = .empty;
+    for (tests, 0..) |t, ti| {
+        var work_ll = t.path;
+        if (opts.post_opt) {
+            const out_ll = try std.fmt.allocPrint(a, "{s}/t{d}.opt.ll", .{ cache_dir, ti });
+            optimizeIr(a, ctx, t.path, out_ll) catch |e| {
+                if (diag) |g| g.invalid_input = "opt failed";
+                return e;
+            };
+            work_ll = out_ll;
+        }
+        if (try verify(a, ctx, work_ll)) |err| {
+            if (diag) |g| g.invalid_input = err;
+            return error.InvalidInput;
+        }
+        const ir = try Io.Dir.cwd().readFileAlloc(ctx.io, work_ll, a, .unlimited);
+        const h = try prepareHarness(a, ctx, t.harness, try std.fmt.allocPrint(a, "{s}/c{d}", .{ cache_dir, ti }));
+        const expected = blk: {
+            const wd = try makeTempDir(a, ctx.io, "zpit-sbase-");
+            defer Io.Dir.cwd().deleteTree(ctx.io, wd) catch {};
+            break :blk switch (try h.run(a, ctx, work_ll, wd)) {
+                .ok => |o| o,
+                else => return error.BaselineFailed,
+            };
+        };
+        try prepared_tests.append(a, .{
+            .path = t.path,
+            .ir = ir,
+            .work_ll = work_ll,
+            .harness = h,
+            .baseline = expected,
+            .mutants = try enumerateSites(a, ir, opts.enum_opts),
+        });
+        try names.append(a, t.path);
+    }
+
+    const SiteRef = struct { test_i: usize, mutant: Mutant };
+    const Group = struct { key: []const u8, items: std.ArrayList(SiteRef) };
+    var groups: std.ArrayList(Group) = .empty;
+    var index: std.StringHashMapUnmanaged(usize) = .empty;
+    for (prepared_tests.items, 0..) |pt, ti| {
+        for (pt.mutants) |m| {
+            const key = try mutantKey(a, m);
+            if (index.get(key)) |gi| {
+                try groups.items[gi].items.append(a, .{ .test_i = ti, .mutant = m });
+            } else {
+                var items: std.ArrayList(SiteRef) = .empty;
+                try items.append(a, .{ .test_i = ti, .mutant = m });
+                try index.put(a, key, groups.items.len);
+                try groups.append(a, .{ .key = key, .items = items });
+            }
+        }
+    }
+
+    // function name -> test indices that have already killed a mutant of that function, in order
+    var killers: std.StringHashMapUnmanaged(std.ArrayList(usize)) = .empty;
+    var results: std.ArrayList(Result) = .empty;
+    var scratch = std.heap.ArenaAllocator.init(std.heap.page_allocator);
+    defer scratch.deinit();
+
+    for (groups.items) |g| {
+        const fn_name = g.items.items[0].mutant.function;
+        var order: std.ArrayList(usize) = .empty;
+        if (killers.get(fn_name)) |prev| {
+            for (prev.items) |ti| {
+                for (g.items.items) |it| {
+                    if (it.test_i == ti) {
+                        try order.append(a, ti);
+                        break;
+                    }
+                }
+            }
+        }
+        for (g.items.items) |it| {
+            var seen = false;
+            for (order.items) |ti| {
+                if (ti == it.test_i) {
+                    seen = true;
+                    break;
+                }
+            }
+            if (!seen) try order.append(a, it.test_i);
+        }
+
+        var best: Result = .{ .mutant = g.items.items[0].mutant, .status = .invalid, .detail = "no test reached this site" };
+        var decided = false;
+        for (order.items) |ti| {
+            var inst: ?Mutant = null;
+            for (g.items.items) |it| {
+                if (it.test_i == ti) {
+                    inst = it.mutant;
+                    break;
+                }
+            }
+            const m = inst orelse continue;
+            _ = scratch.reset(.retain_capacity);
+            const pt = prepared_tests.items[ti];
+            const r = try runMutant(scratch.allocator(), ctx, pt.ir, m, pt.harness, pt.baseline);
+            const detail = try a.dupe(u8, r.detail);
+            if (r.status == .invalid) {
+                if (!decided) best = .{ .mutant = m, .status = .invalid, .detail = detail };
+                continue;
+            }
+            decided = true;
+            if (r.status == .caught or r.status == .timeout) {
+                const msg = try std.fmt.allocPrint(a, "{s} by {s}{s}{s}", .{ @tagName(r.status), pt.path, if (detail.len > 0) ": " else "", detail });
+                best = .{ .mutant = m, .status = r.status, .detail = msg };
+                const gop = try killers.getOrPut(a, fn_name);
+                if (!gop.found_existing) gop.value_ptr.* = .empty;
+                var already = false;
+                for (gop.value_ptr.items) |x| {
+                    if (x == ti) {
+                        already = true;
+                        break;
+                    }
+                }
+                if (!already) try gop.value_ptr.append(a, ti);
+                break;
+            }
+            best = .{ .mutant = m, .status = .survived, .detail = detail };
+        }
+        try results.append(a, best);
+    }
+
+    var c: Counts = .{};
+    for (results.items) |r| switch (r.status) {
+        .caught => c.caught += 1,
+        .survived => c.survived += 1,
+        .timeout => c.timeout += 1,
+        .invalid => c.invalid += 1,
+    };
+    const scored = c.caught + c.survived + c.timeout;
+    const score: ?f64 = if (scored == 0) null else @as(f64, @floatFromInt(c.caught + c.timeout)) / @as(f64, @floatFromInt(scored));
+    const input = try mem.join(a, ",", names.items);
+    return .{ .input = input, .baseline = prepared_tests.items[0].baseline, .counts = c, .score = score, .results = try results.toOwnedSlice(a) };
 }

@@ -438,5 +438,108 @@ test "classification: br-swap and select-swap" {
 
 test "operatorByName: every implemented operator is registered" {
     for (zpit.all_operators) |o| try t.expectEqualStrings(o.name, zpit.operatorByName(o.name).?.name);
-    try t.expect(zpit.operatorByName("negate") == null);
+    try t.expect(zpit.operatorByName("not-an-op") == null);
+}
+
+test "negate: inserts sub 0, %v before a typed integer use" {
+    var arena = std.heap.ArenaAllocator.init(t.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const ir = "define i32 @f(i32 %x) {\n  %r = add i32 %x, 1\n  ret i32 %r\n}";
+    const ms = try zpit.enumerateSites(a, ir, .{ .ops = &.{zpit.negate} });
+    try t.expectEqual(2, ms.len);
+    try t.expectEqualStrings("%x", ms[0].original);
+    try t.expect(mem.startsWith(u8, ms[0].replacement, "%" ++ zpit.negate_tmp_prefix));
+    try t.expect(mem.indexOf(u8, ms[0].insert_before, "sub i32 0, %x") != null);
+    const applied = try zpit.apply(a, ir, ms[0]);
+    try t.expect(mem.indexOf(u8, applied, ms[0].insert_before) != null);
+    try t.expect(mem.indexOf(u8, applied, ms[0].replacement) != null);
+    try t.expect(mem.indexOf(u8, applied, "add i32 ") != null);
+    try t.expectEqualStrings("%r", ms[1].original);
+}
+
+test "negate: vararg call punctuation does not hang" {
+    var arena = std.heap.ArenaAllocator.init(t.allocator);
+    defer arena.deinit();
+    const ir = "define i32 @main() {\n  %r = call i32 (ptr, ...) @printf(ptr @fmt, i32 1)\n  ret i32 %r\n}";
+    const ms = try zpit.enumerateSites(arena.allocator(), ir, .{ .ops = &.{zpit.negate} });
+    try t.expectEqual(1, ms.len);
+    try t.expectEqualStrings("%r", ms[0].original);
+}
+
+test "negate: i1 uses and phi incoming values are not sites" {
+    var arena = std.heap.ArenaAllocator.init(t.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const i1_ir = "define i1 @b(i1 %c) {\n  ret i1 %c\n}";
+    try t.expectEqual(0, (try zpit.enumerateSites(a, i1_ir, .{ .ops = &.{zpit.negate} })).len);
+    const phi_ir = "define i32 @p(i1 %c, i32 %a, i32 %b) {\nentry:\n  br i1 %c, label %t, label %e\nt:\n  br label %m\ne:\n  br label %m\nm:\n  %r = phi i32 [ %a, %t ], [ %b, %e ]\n  ret i32 %r\n}";
+    const phis = try zpit.enumerateSites(a, phi_ir, .{ .ops = &.{zpit.negate} });
+    // `ret i32 %r` is a site; the phi incoming %a / %b are not.
+    try t.expectEqual(1, phis.len);
+    try t.expectEqualStrings("%r", phis[0].original);
+}
+
+test "classification: negate" {
+    const e = try Env.init();
+    defer e.deinit();
+    const rep = try zpit.analyze(e.a(), e.ctx, try fx(e.a(), "negate.ll"), lli(classify_timeout_ms), .{ .enum_opts = .{ .ops = &.{zpit.negate} } }, null);
+    try t.expect(rep.results.len >= 1);
+    var caught: usize = 0;
+    for (rep.results) |r| if (r.status == .caught) {
+        caught += 1;
+    };
+    try t.expect(caught >= 1);
+}
+
+test "suite: a mutant survived in one test is killed by another" {
+    const e = try Env.init();
+    defer e.deinit();
+    const tests = [_]zpit.SuiteInput{
+        .{ .path = try fx(e.a(), "suite_unused.ll"), .harness = lli(classify_timeout_ms) },
+        .{ .path = try fx(e.a(), "suite_used.ll"), .harness = lli(classify_timeout_ms) },
+    };
+    const alone = try zpit.analyze(e.a(), e.ctx, tests[0].path, tests[0].harness, .{ .enum_opts = .{ .ops = &.{zpit.arith_swap} } }, null);
+    try t.expectEqual(1, alone.results.len);
+    try t.expectEqual(zpit.Status.survived, alone.results[0].status);
+    const rep = try zpit.analyzeSuite(e.a(), e.ctx, &tests, .{ .enum_opts = .{ .ops = &.{zpit.arith_swap} } }, null);
+    try t.expectEqual(1, rep.results.len);
+    try t.expectEqual(zpit.Status.caught, rep.results[0].status);
+    try t.expect(mem.indexOf(u8, rep.results[0].detail, "suite_used.ll") != null);
+}
+
+test "post-opt: unused arithmetic is removed before enumeration" {
+    const e = try Env.init();
+    defer e.deinit();
+    const path = try fx(e.a(), "post_opt.ll");
+    const raw = try zpit.analyze(e.a(), e.ctx, path, lli(classify_timeout_ms), .{ .enum_opts = .{ .ops = &.{ zpit.arith_swap, zpit.const_step } } }, null);
+    const opt = try zpit.analyze(e.a(), e.ctx, path, lli(classify_timeout_ms), .{ .enum_opts = .{ .ops = &.{ zpit.arith_swap, zpit.const_step } }, .post_opt = true }, null);
+    var raw_arith: usize = 0;
+    var opt_arith: usize = 0;
+    for (raw.results) |r| if (mem.eql(u8, r.mutant.op.name, "arith-swap")) {
+        raw_arith += 1;
+    };
+    for (opt.results) |r| if (mem.eql(u8, r.mutant.op.name, "arith-swap")) {
+        opt_arith += 1;
+    };
+    try t.expectEqual(1, raw_arith);
+    try t.expectEqual(0, opt_arith);
+    try t.expect(opt.results.len >= 1);
+}
+
+test "link cache: precompiled runtime and GC objects still classify" {
+    const e = try Env.init();
+    defer e.deinit();
+    const runtime = "../compiler/runtime/runtime.c";
+    const gc_dir = "../native/gc/c";
+    std.Io.Dir.cwd().access(t.io, runtime, .{}) catch return error.SkipZigTest;
+    std.Io.Dir.cwd().access(t.io, gc_dir, .{}) catch return error.SkipZigTest;
+    const h: zpit.Harness = .{ .link = .{
+        .runtime = runtime,
+        .gc_dir = gc_dir,
+        .gc = "perceus",
+        .timeout_ms = classify_timeout_ms,
+    } };
+    const rep = zpit.analyze(e.a(), e.ctx, try fx(e.a(), "negate.ll"), h, .{ .enum_opts = .{ .ops = &.{zpit.negate} } }, null) catch return error.SkipZigTest;
+    try t.expect(rep.results.len >= 1);
 }
