@@ -1,4 +1,4 @@
-//! pitx: mutation testing on LLVM IR emitted by the ZKotlin compiler (PIT-style, IR instead of JVM bytecode).
+//! zpit: mutation testing on LLVM IR emitted by the ZKotlin compiler (PIT-style, IR instead of JVM bytecode).
 //!
 //! Library + CLI (src/main.zig). Works only on copies of IR text; never touches sources. Zig std only.
 //! See DESIGN.md.
@@ -326,10 +326,10 @@ pub const Ctx = struct {
     llvm_as: []const u8,
     lli: []const u8,
 
-    /// Tool lookup: $PITX_LLVM_AS / $PITX_LLI, else next to `mise which opt` (the repo's pinned LLVM),
+    /// Tool lookup: $ZPIT_LLVM_AS / $ZPIT_LLI, else next to `mise which opt` (the repo's pinned LLVM),
     /// else PATH.
     pub fn init(a: Allocator, io: Io, env: ?*const std.process.Environ.Map) !Ctx {
-        return .{ .io = io, .llvm_as = try findTool(a, io, env, "llvm-as", "PITX_LLVM_AS"), .lli = try findTool(a, io, env, "lli", "PITX_LLI") };
+        return .{ .io = io, .llvm_as = try findTool(a, io, env, "llvm-as", "ZPIT_LLVM_AS"), .lli = try findTool(a, io, env, "lli", "ZPIT_LLI") };
     }
 };
 
@@ -425,7 +425,7 @@ fn makeTempDir(a: Allocator, io: Io, prefix: []const u8) ![]const u8 {
 }
 
 pub fn runMutant(a: Allocator, ctx: Ctx, ir: []const u8, m: Mutant, h: Harness, expected: Outcome) !Result {
-    const wd = try makeTempDir(a, ctx.io, "pitx-");
+    const wd = try makeTempDir(a, ctx.io, "zpit-");
     defer Io.Dir.cwd().deleteTree(ctx.io, wd) catch {};
     const mutated = apply(a, ir, m) catch return .{ .mutant = m, .status = .invalid, .detail = "site not found" };
     const path = try std.fs.path.join(a, &.{ wd, "m.ll" });
@@ -472,7 +472,7 @@ pub fn analyze(a: Allocator, ctx: Ctx, ll: []const u8, h: Harness, opts: Analyze
     }
     const ir = try Io.Dir.cwd().readFileAlloc(ctx.io, ll, a, .unlimited);
     const expected = blk: {
-        const wd = try makeTempDir(a, ctx.io, "pitx-base-");
+        const wd = try makeTempDir(a, ctx.io, "zpit-base-");
         defer Io.Dir.cwd().deleteTree(ctx.io, wd) catch {};
         break :blk switch (try h.run(a, ctx, ll, wd)) {
             .ok => |o| o,
@@ -533,7 +533,7 @@ pub fn textReport(a: Allocator, rep: Report) ![]u8 {
     var w: Io.Writer.Allocating = .init(a);
     const o = &w.writer;
     const c = rep.counts;
-    try o.print("pitx {s}: {d} mutants, caught {d}, survived {d}, timeout {d}, invalid {d}, score ", .{ rep.input, rep.results.len, c.caught, c.survived, c.timeout, c.invalid });
+    try o.print("zpit {s}: {d} mutants, caught {d}, survived {d}, timeout {d}, invalid {d}, score ", .{ rep.input, rep.results.len, c.caught, c.survived, c.timeout, c.invalid });
     if (rep.score) |s| try o.print("{d}%", .{@as(i64, @intFromFloat(@round(s * 100)))}) else try o.writeAll("n/a");
     for (rep.results) |r| {
         if (r.status == .caught) continue;

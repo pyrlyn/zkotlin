@@ -1,10 +1,10 @@
-//! pitx CLI: parses flags and runs pitx.analyze on one .ll file.
+//! zpit CLI: parses flags and runs zpit.analyze on one .ll file.
 const std = @import("std");
-const pitx = @import("pitx");
+const zpit = @import("zpit");
 const mem = std.mem;
 
 const usage =
-    \\usage: pitx <ll> [--harness lli|link] [--runtime runtime.c] [--gc-dir compiler/gc] [--gc NAME]
+    \\usage: zpit <ll> [--harness lli|link] [--runtime runtime.c] [--gc-dir compiler/gc] [--gc NAME]
     \\            [--ops icmp-flip,arith-swap] [--skip-functions PATTERNS] [--all-functions]
     \\            [--timeout SECONDS] [--jobs N] [--json OUT]
     \\
@@ -62,7 +62,7 @@ pub fn main(init: std.process.Init) !u8 {
         const v: []const u8 = inline_val orelse blk: {
             i += 1;
             if (i >= args.len) {
-                try err.print("pitx: {s} needs a value\n", .{arg});
+                try err.print("zpit: {s} needs a value\n", .{arg});
                 return 2;
             }
             break :blk args[i];
@@ -77,7 +77,7 @@ pub fn main(init: std.process.Init) !u8 {
         else if (mem.eql(u8, arg, "--jobs")) jobs = try std.fmt.parseInt(usize, v, 10)
         else if (mem.eql(u8, arg, "--json")) json_out = v
         else {
-            try err.print("pitx: unknown option {s}\n{s}", .{ arg, usage });
+            try err.print("zpit: unknown option {s}\n{s}", .{ arg, usage });
             return 2;
         }
     }
@@ -86,41 +86,41 @@ pub fn main(init: std.process.Init) !u8 {
         return 2;
     };
 
-    var ops: std.ArrayList(pitx.Operator) = .empty;
+    var ops: std.ArrayList(zpit.Operator) = .empty;
     var oi = mem.splitScalar(u8, ops_arg, ',');
-    while (oi.next()) |name| try ops.append(a, pitx.operatorByName(name) orelse {
-        try err.print("pitx: unknown operator {s}\n", .{name});
+    while (oi.next()) |name| try ops.append(a, zpit.operatorByName(name) orelse {
+        try err.print("zpit: unknown operator {s}\n", .{name});
         return 2;
     });
 
     const timeout_ms: i64 = @intFromFloat(timeout_s * 1000);
-    const h: pitx.Harness = if (mem.eql(u8, harness, "lli"))
+    const h: zpit.Harness = if (mem.eql(u8, harness, "lli"))
         .{ .lli = .{ .timeout_ms = timeout_ms } }
     else if (mem.eql(u8, harness, "link"))
         .{ .link = .{ .runtime = runtime orelse return usageErr(err, "--runtime"), .gc_dir = gc_dir orelse return usageErr(err, "--gc-dir"), .gc = gc, .timeout_ms = timeout_ms } }
     else {
-        try err.print("pitx: --harness must be lli or link\n", .{});
+        try err.print("zpit: --harness must be lli or link\n", .{});
         return 2;
     };
 
-    const ctx = try pitx.Ctx.init(a, io, init.environ_map);
-    var diag: pitx.AnalyzeError = .{};
-    const rep = pitx.analyze(a, ctx, input, h, .{
+    const ctx = try zpit.Ctx.init(a, io, init.environ_map);
+    var diag: zpit.AnalyzeError = .{};
+    const rep = zpit.analyze(a, ctx, input, h, .{
         .enum_opts = .{ .ops = ops.items, .skip = if (skip) |s| .{ .patterns = s } else null, .only_reachable = !all_functions },
         .jobs = jobs,
     }, &diag) catch |e| switch (e) {
         error.InvalidInput => {
-            try err.print("pitx: invalid input IR: {s}\n", .{diag.invalid_input});
+            try err.print("zpit: invalid input IR: {s}\n", .{diag.invalid_input});
             return 2;
         },
         else => return e,
     };
-    try out.print("{s}\n", .{try pitx.textReport(a, rep)});
-    if (json_out) |p| try std.Io.Dir.cwd().writeFile(io, .{ .sub_path = p, .data = try pitx.jsonReport(a, rep) });
+    try out.print("{s}\n", .{try zpit.textReport(a, rep)});
+    if (json_out) |p| try std.Io.Dir.cwd().writeFile(io, .{ .sub_path = p, .data = try zpit.jsonReport(a, rep) });
     return 0;
 }
 
 fn usageErr(err: *std.Io.Writer, flag: []const u8) u8 {
-    err.print("pitx: --harness link needs {s}\n", .{flag}) catch {};
+    err.print("zpit: --harness link needs {s}\n", .{flag}) catch {};
     return 2;
 }

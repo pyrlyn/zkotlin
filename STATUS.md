@@ -165,8 +165,8 @@ In-progress items are marked as such; numbers are only those already committed o
 - **GC tests in Zig:** all new GC tests are written in Zig. Porting the existing C unit tests and Kotlin GC tests
   (byte-for-byte identical output, small tolerances only for timing/floating point), new regular API tests,
   mutation tests of the GC C code and `llvm-cov` coverage: in progress (branch `test/gc-zig-port`, not pushed).
-- **pitx** (in progress, branch `feat/pitx`, not pushed): PIT-style mutation testing on the LLVM IR emitted by
-  `newkotlinc`. Works only on IR copies. First operators: `icmp` predicate flip and integer `add`/`sub` swap;
+- **zpit** (formerly pitx; in progress): PIT-style mutation testing on the LLVM IR emitted by
+  `newkotlinc`. Lives in `zpit/`. Works only on IR copies. First operators: `icmp` predicate flip and integer `add`/`sub` swap;
   a runner reports caught / survived / invalid mutants. Tests use standalone IR fixtures (conditions, arithmetic,
   memory, branches/loops with timeouts, neutral mutations, invalid IR) rather than compiled programs.
 - **PIT for compiler code** (in progress, branch `mutation-tests`, not pushed): the compiler is Kotlin/Native,
