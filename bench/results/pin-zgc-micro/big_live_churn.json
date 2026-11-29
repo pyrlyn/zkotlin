@@ -1,0 +1,254 @@
+{
+ "suite": "pin-zgc-micro",
+ "bench": "big_live_churn",
+ "runs": [
+  {
+   "run": "main",
+   "date": "2026-11-30T00:56:19+02:00",
+   "commit": "e5aa432f4ab3a7af097eef17bb94f55b2c07e3cb",
+   "dirty": false,
+   "ref": "origin/main",
+   "gc": "epoch",
+   "machine": {
+    "model": "Mac15,9",
+    "cpu": "Apple M3 Max",
+    "os": "Darwin 27.0.1",
+    "load": "{ 9.08 9.03 12.47 }"
+   },
+   "toolchain": {
+    "clang": "Apple clang version 21.0.0 (clang-2100.4.1.1)",
+    "opt": "LLVM version 21.1.8"
+   },
+   "metrics": {
+    "ms": 233.156,
+    "raw_ns": "232005459,233226042,232551625,233690000,238595000",
+    "peak_rss_mib": 180.6,
+    "cpu_s": 1.03,
+    "user_s": 1.02,
+    "sys_s": 0.01,
+    "pause_total_ms": 738.88,
+    "pause_max_ms": 580.409,
+    "pause_p50_ms": 0.009,
+    "pause_p99_ms": 0.035,
+    "collections": 2432
+   }
+  },
+  {
+   "run": "pin-zgc",
+   "date": "2026-11-30T00:56:20+02:00",
+   "commit": "3090eb2d0322c917284647e7ab01c932afde40e5",
+   "dirty": false,
+   "ref": "chore/pin-zgc",
+   "gc": "epoch",
+   "machine": {
+    "model": "Mac15,9",
+    "cpu": "Apple M3 Max",
+    "os": "Darwin 27.0.1",
+    "load": "{ 9.32 9.08 12.47 }"
+   },
+   "toolchain": {
+    "clang": "Apple clang version 21.0.0 (clang-2100.4.1.1)",
+    "opt": "LLVM version 21.1.8"
+   },
+   "metrics": {
+    "ms": 232.8,
+    "raw_ns": "233911625,232999792,231679208,232510458,232889667",
+    "peak_rss_mib": 185.2,
+    "cpu_s": 1.03,
+    "user_s": 1.02,
+    "sys_s": 0.01,
+    "pause_total_ms": 725.025,
+    "pause_max_ms": 568.712,
+    "pause_p50_ms": 0.01,
+    "pause_p99_ms": 0.033,
+    "collections": 1906
+   }
+  },
+  {
+   "run": "main",
+   "date": "2026-11-30T00:56:25+02:00",
+   "commit": "e5aa432f4ab3a7af097eef17bb94f55b2c07e3cb",
+   "dirty": false,
+   "ref": "origin/main",
+   "gc": "perceus",
+   "machine": {
+    "model": "Mac15,9",
+    "cpu": "Apple M3 Max",
+    "os": "Darwin 27.0.1",
+    "load": "{ 9.37 9.09 12.45 }"
+   },
+   "toolchain": {
+    "clang": "Apple clang version 21.0.0 (clang-2100.4.1.1)",
+    "opt": "LLVM version 21.1.8"
+   },
+   "metrics": {
+    "ms": 1840.096,
+    "raw_ns": "1850978250,1868790542,1845412458,1817510250,1823897458",
+    "peak_rss_mib": 157.9,
+    "cpu_s": 2.02,
+    "user_s": 2.01,
+    "sys_s": 0.01,
+    "pause_total_ms": 1949.004,
+    "pause_max_ms": 183.215,
+    "pause_p50_ms": 36.808,
+    "pause_p99_ms": 183.215,
+    "collections": 36
+   }
+  },
+  {
+   "run": "pin-zgc",
+   "date": "2026-11-30T00:56:29+02:00",
+   "commit": "3090eb2d0322c917284647e7ab01c932afde40e5",
+   "dirty": false,
+   "ref": "chore/pin-zgc",
+   "gc": "perceus",
+   "machine": {
+    "model": "Mac15,9",
+    "cpu": "Apple M3 Max",
+    "os": "Darwin 27.0.1",
+    "load": "{ 9.37 9.09 12.45 }"
+   },
+   "toolchain": {
+    "clang": "Apple clang version 21.0.0 (clang-2100.4.1.1)",
+    "opt": "LLVM version 21.1.8"
+   },
+   "metrics": {
+    "ms": 1851.45,
+    "raw_ns": "1872384500,1847232750,1865942667,1830183125,1841174792",
+    "peak_rss_mib": 157.9,
+    "cpu_s": 2.02,
+    "user_s": 2.01,
+    "sys_s": 0.01,
+    "pause_total_ms": 1950.242,
+    "pause_max_ms": 192.325,
+    "pause_p50_ms": 38.162,
+    "pause_p99_ms": 192.325,
+    "collections": 36
+   }
+  },
+  {
+   "run": "main",
+   "date": "2026-11-30T00:56:31+02:00",
+   "commit": "e5aa432f4ab3a7af097eef17bb94f55b2c07e3cb",
+   "dirty": false,
+   "ref": "origin/main",
+   "gc": "incremental",
+   "machine": {
+    "model": "Mac15,9",
+    "cpu": "Apple M3 Max",
+    "os": "Darwin 27.0.1",
+    "load": "{ 9.82 9.19 12.47 }"
+   },
+   "toolchain": {
+    "clang": "Apple clang version 21.0.0 (clang-2100.4.1.1)",
+    "opt": "LLVM version 21.1.8"
+   },
+   "metrics": {
+    "ms": 317.841,
+    "raw_ns": "316317708,310987167,330992958,311347792,325857000",
+    "peak_rss_mib": 134.9,
+    "cpu_s": 0.73,
+    "user_s": 0.72,
+    "sys_s": 0.01,
+    "pause_total_ms": 639.419,
+    "pause_max_ms": 230.051,
+    "pause_p50_ms": 0.193,
+    "pause_p99_ms": 0.502,
+    "collections": 753
+   }
+  },
+  {
+   "run": "pin-zgc",
+   "date": "2026-11-30T00:56:33+02:00",
+   "commit": "3090eb2d0322c917284647e7ab01c932afde40e5",
+   "dirty": false,
+   "ref": "chore/pin-zgc",
+   "gc": "incremental",
+   "machine": {
+    "model": "Mac15,9",
+    "cpu": "Apple M3 Max",
+    "os": "Darwin 27.0.1",
+    "load": "{ 9.82 9.19 12.47 }"
+   },
+   "toolchain": {
+    "clang": "Apple clang version 21.0.0 (clang-2100.4.1.1)",
+    "opt": "LLVM version 21.1.8"
+   },
+   "metrics": {
+    "ms": 314.361,
+    "raw_ns": "314756959,316098250,318417916,310481125,312229000",
+    "peak_rss_mib": 135.0,
+    "cpu_s": 0.73,
+    "user_s": 0.72,
+    "sys_s": 0.01,
+    "pause_total_ms": 640.314,
+    "pause_max_ms": 233.078,
+    "pause_p50_ms": 0.19,
+    "pause_p99_ms": 0.501,
+    "collections": 750
+   }
+  },
+  {
+   "run": "main",
+   "date": "2026-11-30T00:56:39+02:00",
+   "commit": "e5aa432f4ab3a7af097eef17bb94f55b2c07e3cb",
+   "dirty": false,
+   "ref": "origin/main",
+   "gc": "compact",
+   "machine": {
+    "model": "Mac15,9",
+    "cpu": "Apple M3 Max",
+    "os": "Darwin 27.0.1",
+    "load": "{ 9.76 9.19 12.45 }"
+   },
+   "toolchain": {
+    "clang": "Apple clang version 21.0.0 (clang-2100.4.1.1)",
+    "opt": "LLVM version 21.1.8"
+   },
+   "metrics": {
+    "ms": 2760.597,
+    "raw_ns": "2803397458,2775786709,2748337375,2751913917,2754090500",
+    "peak_rss_mib": 153.7,
+    "cpu_s": 2.88,
+    "user_s": 2.86,
+    "sys_s": 0.02,
+    "pause_total_ms": 0.0,
+    "pause_max_ms": 0.0,
+    "pause_p50_ms": 0.0,
+    "pause_p99_ms": 0.0,
+    "collections": 0
+   }
+  },
+  {
+   "run": "pin-zgc",
+   "date": "2026-11-30T00:56:45+02:00",
+   "commit": "3090eb2d0322c917284647e7ab01c932afde40e5",
+   "dirty": false,
+   "ref": "chore/pin-zgc",
+   "gc": "compact",
+   "machine": {
+    "model": "Mac15,9",
+    "cpu": "Apple M3 Max",
+    "os": "Darwin 27.0.1",
+    "load": "{ 10.19 9.30 12.45 }"
+   },
+   "toolchain": {
+    "clang": "Apple clang version 21.0.0 (clang-2100.4.1.1)",
+    "opt": "LLVM version 21.1.8"
+   },
+   "metrics": {
+    "ms": 2756.742,
+    "raw_ns": "2810468417,2750502750,2757966166,2761757333,2732154708",
+    "peak_rss_mib": 153.7,
+    "cpu_s": 2.89,
+    "user_s": 2.87,
+    "sys_s": 0.02,
+    "pause_total_ms": 0.0,
+    "pause_max_ms": 0.0,
+    "pause_p50_ms": 0.0,
+    "pause_p99_ms": 0.0,
+    "collections": 0
+   }
+  }
+ ]
+}
