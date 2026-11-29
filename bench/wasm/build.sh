@@ -1,6 +1,6 @@
 #!/bin/bash
 # Builds the benchmark cases (bench/kotlin = sum, bench/cases/*/kotlin) to WebAssembly two ways:
-#   kx      newkotlinc --target=wasm: ZKotlin LLVM IR -> wasm32-wasi (linear memory, pyrlyn/zgc perceus RC + cycle
+#   kx      zkotlinc --target=wasm: ZKotlin LLVM IR -> wasm32-wasi (linear memory, pyrlyn/zgc perceus RC + cycle
 #           collector from native/gc/zig built for wasm32-wasi, wasi-libc malloc), linked by
 #           `zig cc -target wasm32-wasi -O3 -flto`
 #   kx-opt  kx + `wasm-opt -O3`
@@ -14,11 +14,11 @@
 #      klib of the same version, default: Gradle cache), CASES (subset), JOBS (parallel builds, default 4).
 set -e
 cd "$(dirname "$0")/.."
-NKC=${KLLVM_COMPILER:-../compiler/build/newkotlinc.kexe}
+NKC=${KLLVM_COMPILER:-../compiler/build/zkotlinc.kexe}
 [ -x "$NKC" ] || ../compiler/build.sh
 # Zig GC archives for wasm32-wasi (default --gc-runtime=zig), built once before the parallel compiles.
-../bin/newkotlinc --gc-libs-only --target=wasm
-export NEWKOTLIN_RUNTIME=${NEWKOTLIN_RUNTIME:-$PWD/../compiler/runtime/runtime.c}
+../bin/zkotlinc --gc-libs-only --target=wasm
+export ZKOTLIN_RUNTIME=${ZKOTLIN_RUNTIME:-${NEWKOTLIN_RUNTIME:-$PWD/../compiler/runtime/runtime.c}}
 KOTLIN_HOME=${KOTLIN_HOME:-$HOME/.local/share/mise/installs/kotlin/2.4.20/kotlinc}
 KWC="$KOTLIN_HOME/bin/kotlinc-wasm"
 kv=$("$KOTLIN_HOME/bin/kotlinc" -version 2>&1 | grep -oE '[0-9]+\.[0-9]+\.[0-9]+' | head -1)

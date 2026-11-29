@@ -2,19 +2,19 @@
 # ZKotlin compiler output under explicit LLVM pipelines vs Kotlin Native, nkbench.sh method (same cases,
 # warm-up + N runs), reporting the median in ms.
 #   LLVM_BIN=<dir with opt/llc/llvm-link/clang> tools/optbench.sh [runs]  -> results/optbench/<config>.txt
-# Configs (IR = newkotlinc -S output + runtime.c as unoptimized IR (clang -O3 -Xclang -disable-llvm-passes: TBAA kept, no passes run), merged with llvm-link):
+# Configs (IR = zkotlinc -S output + runtime.c as unoptimized IR (clang -O3 -Xclang -disable-llvm-passes: TBAA kept, no passes run), merged with llvm-link):
 #   O0     llc -O0                                           (no optimization at all)
 #   opt    opt -passes='default<O3>' ; llc -O3
 #   mlgo   opt -passes='default<O3>' -enable-ml-inliner=release ; llc -O3 -regalloc-enable-advisor=release
 #   kn     kotlinc-native -opt  (cases/*/kotlin/bench_kn.kexe, built by build.sh)
-#   default  newkotlinc as shipped (system clang -O3 -flto), for reference
+#   default  zkotlinc as shipped (system clang -O3 -flto), for reference
 # Needs an LLVM built with MLGO release models for 'mlgo' (see PR description). Link: system clang + mimalloc.
 set -eu
 cd "$(dirname "$0")/.."
-export NEWKOTLIN_RUNTIME=${NEWKOTLIN_RUNTIME:-$PWD/../compiler/runtime/runtime.c}
+export ZKOTLIN_RUNTIME=${ZKOTLIN_RUNTIME:-${NEWKOTLIN_RUNTIME:-$PWD/../compiler/runtime/runtime.c}}
 L=${LLVM_BIN:?set LLVM_BIN}; RUNS=${1:-7}
-NKC=../compiler/build/newkotlinc.kexe; RT=../compiler/runtime/runtime.c
-MI=${NEWKOTLIN_MIMALLOC_DIR:-/opt/homebrew/opt/mimalloc/lib}
+NKC=../compiler/build/zkotlinc.kexe; RT=../compiler/runtime/runtime.c
+MI=${ZKOTLIN_MIMALLOC_DIR:-${NEWKOTLIN_MIMALLOC_DIR:-/opt/homebrew/opt/mimalloc/lib}}
 W=../compiler/build/optbench; mkdir -p $W results/optbench
 [ -f data/words.txt ] || python3 gen_data.py >/dev/null
 "$L/clang" -isysroot "$(xcrun --show-sdk-path)" -O3 -Xclang -disable-llvm-passes -emit-llvm -S "$RT" -o $W/runtime.ll

@@ -14,7 +14,7 @@ import argparse, concurrent.futures as cf, json, os, re, subprocess, sys, tempfi
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 REPO = os.path.abspath(os.path.join(HERE, "..", "..", ".."))
-DEFAULT_NKC = os.path.join(REPO, "compiler", "build", "newkotlinc.kexe")
+DEFAULT_NKC = os.path.join(REPO, "compiler", "build", "zkotlinc.kexe")
 RUNTIME = os.path.join(REPO, "compiler", "runtime", "runtime.c")
 TMP = os.path.join(REPO, "compiler", "build", "upstream-tmp")
 DRIVER = "\nfun main() { println(box()) }\n"

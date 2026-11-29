@@ -3,7 +3,7 @@
 `val p = e.f` normally retains the loaded reference and releases it after the last use of `p`. Under
 `--gc=epoch` that is two log entries per local (an increment, a decrement), and the decrement also makes the
 object a possible cycle root. `NativeBackend.borrowableFieldLocal` skips both when it can prove the object
-stays referenced by `e.f` for the whole live range of `p`. `NEWKOTLIN_NO_BORROW_FIELD_LOCALS=1` turns it off
+stays referenced by `e.f` for the whole live range of `p`. `ZKOTLIN_NO_BORROW_FIELD_LOCALS=1` turns it off
 (A/B runs).
 
 ## Rule

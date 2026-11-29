@@ -1,6 +1,6 @@
 # ZKotlin compiler: architecture map for contributors
 
-A short map of `newkotlinc` so a feature can be added without re-reading the whole compiler. Function names are
+A short map of `zkotlinc` so a feature can be added without re-reading the whole compiler. Function names are
 given instead of line numbers (they drift). GC internals are documented separately in
 [`compiler/gc/docs/architecture.md`](../gc/docs/architecture.md).
 
@@ -89,7 +89,7 @@ while emitting IR.
 
 1. Reproduce: pick a failing upstream test from `compiler/tests/upstream/manifest.json` (status `UNSUPPORTED`, field
    `detail` holds the first error). Run it directly:
-   `compiler/build/newkotlinc.kexe /tmp/t.kt -o /tmp/t && /tmp/t` (box tests need a `main` calling `box()`;
+   `compiler/build/zkotlinc.kexe /tmp/t.kt -o /tmp/t && /tmp/t` (box tests need a `main` calling `box()`;
    `run.py` adds it - see `DRIVER` in `compiler/tests/upstream/run.py`).
 2. Prefer desugaring in `Parser.kt` (or a rewrite pass like `rewriteStatics`) into constructs the backend already
    supports; touch NativeBackend only when a new runtime representation is needed.

@@ -1,11 +1,11 @@
 <h1><picture><source media="(prefers-color-scheme: dark)" srcset="brand/logo-dark.svg"><img src="brand/logo.svg" width="32" height="32" alt="" align="absmiddle"></picture> ZKotlin</h1>
 
-ZKotlin compiler: a Kotlin -> LLVM native compiler (`newkotlinc`), written in Kotlin (Kotlin/Native),
+ZKotlin compiler: a Kotlin -> LLVM native compiler (`zkotlinc`), written in Kotlin (Kotlin/Native),
 with a Perceus-style reference-counting runtime. Moved from `listepo/mini-bench` with history.
 
 - `compiler/`: the ZKotlin compiler (sources, C runtime, tests, upstream Kotlin tests).
 - `bench/`: all benchmarks (Rust / Zig / Kotlin Native / ZKotlin compiler), scripts and committed results.
-- `bin/newkotlinc`: launcher (builds the compiler on first use).
+- `bin/zkotlinc`: launcher (builds the compiler on first use).
 
 ## Requirements (macOS)
 
@@ -15,15 +15,15 @@ in the repo root (LLVM `opt` and matching `clang` from `mise.toml`).
 ## Quick start
 
 ```
-./build.sh                                   # -> compiler/build/newkotlinc.kexe
+./build.sh                                   # -> compiler/build/zkotlinc.kexe
 printf 'fun main() {\n    println("Hello from ZKotlin")\n}\n' > /tmp/hello.kt
-bin/newkotlinc /tmp/hello.kt -o /tmp/hello   # works from any directory
+bin/zkotlinc /tmp/hello.kt -o /tmp/hello   # works from any directory
 /tmp/hello                                   # Hello from ZKotlin
 ```
 
 ## Documentation
 
-- [Usage](docs/usage.md): every `newkotlinc` option, environment variable and exit code.
+- [Usage](docs/usage.md): every `zkotlinc` option, environment variable and exit code.
 - [Allocator, LLVM opt and GC](docs/toolchain.md): how mimalloc, `opt` and `clang` are found; GC choices.
 - [Testing](docs/testing.md): golden, leak, GC and upstream tests.
 - [Benchmarks](docs/benchmarks.md): running and comparing benchmarks, committed results.

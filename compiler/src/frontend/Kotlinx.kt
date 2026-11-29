@@ -1,4 +1,4 @@
-package newkotlin
+package zkotlin
 
 /*
  * kotlinx libraries written in Kotlin and merged into a program that uses them (like Prelude.kt):

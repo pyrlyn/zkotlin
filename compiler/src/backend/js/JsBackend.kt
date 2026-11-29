@@ -1,4 +1,4 @@
-package newkotlin
+package zkotlin
 
 /**
  * Js target, last step: the linked and optimized LLVM IR of the whole program (program + runtime.c + GC + js/libc.c)

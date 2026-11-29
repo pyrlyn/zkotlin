@@ -1,4 +1,4 @@
-package newkotlin
+package zkotlin
 
 /** A type as written in source: a name, type arguments and nullability. */
 class TypeRef(val name: String, val args: List<TypeRef>, val nullable: Boolean) {

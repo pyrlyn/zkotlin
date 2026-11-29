@@ -1,9 +1,9 @@
 #!/bin/bash
-# Driver regression tests (command line, argv quoting, LTO flags): behaviour of newkotlinc itself, not of the compiled
+# Driver regression tests (command line, argv quoting, LTO flags): behaviour of zkotlinc itself, not of the compiled
 # program, so they are not golden tests. Run from the repository root by compiler/test.sh (NKC = the compiler,
 # RUNTIME_FLAGS = extra flags such as --gc-runtime=c --alloc malloc for hosts without the Zig archives or mimalloc).
 set -u
-NKC=${NKC:-compiler/build/newkotlinc.kexe}; case "$NKC" in /*) ;; *) NKC="$PWD/$NKC";; esac
+NKC=${NKC:-compiler/build/zkotlinc.kexe}; case "$NKC" in /*) ;; *) NKC="$PWD/$NKC";; esac
 root=$PWD
 FLAGS=${RUNTIME_FLAGS:-}
 out=$(mktemp -d "${TMPDIR:-/tmp}/kx-driver.XXXXXX"); fail=0
@@ -59,7 +59,7 @@ unset KX_ARGV_LOG
 # A tool that cannot be started is a failed compile with the command in the message, not a crash or a hang.
 "$NKC" $FLAGS --no-opt --cc "$out/no such cc" "$out/hi.kt" -o "$out/nocc" >/dev/null 2>"$out/err"; rc=$?
 if [ $rc = 1 ] && grep -q "no such cc" "$out/err"; then pass argv-missing-tool; else bad argv-missing-tool "exit $rc: $(head -c 300 "$out/err")"; fi
-# The js and jvm targets with the same paths, when their toolchains are installed (bin/newkotlinc builds the Zig
+# The js and jvm targets with the same paths, when their toolchains are installed (bin/zkotlinc builds the Zig
 # bitcode the js target needs; java 21+ for jvm).
 if command -v java >/dev/null 2>&1; then
   if "$NKC" --target jvm "$weird/in put.kt" -o "$argv_dir/j;ar \$HOME" 2>"$out/err" && [ "$("$argv_dir/j;ar \$HOME")" = hi ] \
@@ -77,4 +77,22 @@ for f in "-O2 -flto=thin" "-O2 -flto=full" "-O3 -flto"; do
   if "$NKC" $FLAGS --cflags "$f" "$out/hi.kt" -o "$out/lto" 2>"$out/err" && [ "$("$out/lto")" = hi ]; then pass "cflags[$f]"
   else bad "cflags[$f]" "$(head -c 300 "$out/err")"; fi
 done
+
+# Environment: ZKOTLIN_* is canonical; deprecated NEWKOTLIN_* is still read when the new name is unset.
+# `-S` still validates `--gc` (and therefore these variables) without linking.
+if ! ZKOTLIN_GC=not_a_real_gc "$NKC" -S "$out/hi.kt" -o "$out/env1.ll" >/dev/null 2>"$out/err"; then
+  if grep -q "unknown --gc not_a_real_gc" "$out/err"; then pass env-zkotlin-gc
+  else bad env-zkotlin-gc "$(head -c 200 "$out/err")"; fi
+else bad env-zkotlin-gc "expected an unknown --gc failure"; fi
+if ! env -u ZKOTLIN_GC NEWKOTLIN_GC=legacy_gc_name "$NKC" -S "$out/hi.kt" -o "$out/env2.ll" >/dev/null 2>"$out/err"; then
+  if grep -q "unknown --gc legacy_gc_name" "$out/err"; then pass env-newkotlin-gc-fallback
+  else bad env-newkotlin-gc-fallback "$(head -c 200 "$out/err")"; fi
+else bad env-newkotlin-gc-fallback "expected an unknown --gc failure"; fi
+if ! ZKOTLIN_GC=new_gc_name NEWKOTLIN_GC=legacy_gc_name "$NKC" -S "$out/hi.kt" -o "$out/env3.ll" >/dev/null 2>"$out/err"; then
+  if grep -q "unknown --gc new_gc_name" "$out/err" && ! grep -q "legacy_gc_name" "$out/err"; then pass env-zkotlin-gc-wins
+  else bad env-zkotlin-gc-wins "$(head -c 200 "$out/err")"; fi
+else bad env-zkotlin-gc-wins "expected an unknown --gc failure"; fi
+# bin/newkotlinc is a deprecated wrapper for bin/zkotlinc (--gc-runtime=c skips the Zig GC build).
+if "$root/bin/newkotlinc" --gc-runtime=c --help >"$out/help" 2>"$out/err" && grep -q "usage: zkotlinc" "$out/help"; then pass wrapper-newkotlinc
+else bad wrapper-newkotlinc "$(head -c 200 "$out/err")$(head -c 200 "$out/help")"; fi
 exit $fail

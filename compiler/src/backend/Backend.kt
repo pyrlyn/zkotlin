@@ -1,4 +1,4 @@
-package newkotlin
+package zkotlin
 
 /**
  * Compilation targets. The frontend (frontend/: lexer, parser, AST, types) is shared; each target has

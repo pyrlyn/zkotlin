@@ -1,4 +1,4 @@
-// Minimal runtime for ZKotlin compiler (newkotlinc). Linked into every program by clang.
+// Minimal runtime for ZKotlin compiler (zkotlinc). Linked into every program by clang.
 #include <inttypes.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -10,7 +10,7 @@
 #include <time.h>
 #include <unistd.h>
 
-#include "kxgc.h" /* memory manager interface; implementation in compiler/gc/<name>/gc.c (newkotlinc --gc) */
+#include "kxgc.h" /* memory manager interface; implementation in compiler/gc/<name>/gc.c (zkotlinc --gc) */
 #if !defined(KXGC_API_VERSION) || KXGC_API_VERSION != 1
 #error "compiler/gc (pyrlyn/zgc) has an incompatible kxgc.h; update the submodule pin: git submodule update --init"
 #endif
@@ -25,7 +25,7 @@ static void err_i64(int64_t v) { char b[24]; kx_i64_dec(b, v); fputs(b, stderr);
 static void err_begin(void) { fflush(stdout); fputs("Exception in thread \"main\" ", stderr); }
 #endif
 
-// ---- leak check (newkotlinc --leak-check => -DRT_LEAKCHECK) ----------------
+// ---- leak check (zkotlinc --leak-check => -DRT_LEAKCHECK) ----------------
 // Counts live runtime objects per kind; at exit prints a report to stderr and exits with 3
 // if any object (class instance, StringBuilder, ArrayList, HashMap, array, string) is still live.
 #ifdef RT_LEAKCHECK
@@ -91,7 +91,7 @@ __attribute__((constructor)) static void rel_limit_init(void) {
     rt_rel_limit = (char *)__builtin_frame_address(0) - REL_JS;
 #else
     size_t room = REL_STACK;
-#ifndef __wasi__ /* wasm: the linker sets the shadow stack size (newkotlinc links -z stack-size) */
+#ifndef __wasi__ /* wasm: the linker sets the shadow stack size (zkotlinc links -z stack-size) */
     struct rlimit r;
     if (getrlimit(RLIMIT_STACK, &r) == 0 && r.rlim_cur / 2 < room) room = r.rlim_cur / 2;
 #endif

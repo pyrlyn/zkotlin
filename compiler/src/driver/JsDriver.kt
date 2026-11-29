@@ -1,6 +1,6 @@
 @file:OptIn(kotlinx.cinterop.ExperimentalForeignApi::class)
 
-package newkotlin
+package zkotlin
 
 import kotlinx.cinterop.*
 import platform.posix.*
@@ -32,7 +32,7 @@ fun allocatesCyclic(ir: String): Boolean = ir.contains("call ptr @rt_alloc_trace
 private const val JS_MIN_LLVM = 22
 
 /**
- * `newkotlinc --target=js`: the program IR ([LlvmTarget.JS32]), compiler/runtime/runtime.c and
+ * `zkotlinc --target=js`: the program IR ([LlvmTarget.JS32]), compiler/runtime/runtime.c and
  * compiler/runtime/js/libc.c (both compiled to IR for wasm32-wasi, by default with `zig cc`) and the Zig collector's
  * wasm32 bitcode (native/gc/zig: `zig build gc-bc -Dtarget=wasm32-wasi`) are linked into one module, optimized once
  * by opt (vectors scalarized, nothing vectorized: JS has no SIMD) and translated to JavaScript by backend/js
@@ -45,8 +45,8 @@ internal fun buildJs(ir: String, output: String, runtime: String, gc: String, gc
     if (gc == "epoch") fail("--target=js: the epoch collector needs a background thread; use --gc compact (default for js), perceus, incremental or rc")
     val gcBc = "$zigLibDir/libgc-$gc.bc"
     if (access(gcBc, F_OK) != 0)
-        fail("Zig GC bitcode missing: $gcBc\nbin/newkotlinc builds it; or run `zig build gc-bc -Dgc=$gc -Dtarget=wasm32-wasi -p $WASM_ZIG_PREFIX` " +
-            "in native/gc/zig (Zig 0.17.1), or set NEWKOTLIN_GC_ZIG_WASM_LIB_DIR")
+        fail("Zig GC bitcode missing: $gcBc\nbin/zkotlinc builds it; or run `zig build gc-bc -Dgc=$gc -Dtarget=wasm32-wasi -p $WASM_ZIG_PREFIX` " +
+            "in native/gc/zig (Zig 0.17.1), or set ZKOTLIN_GC_ZIG_WASM_LIB_DIR")
     val jsDir = runtime.substringBeforeLast('/', ".") + "/js"
     val libc = "$jsDir/libc.c"; val runtimeJs = "$jsDir/runtime.js"
     if (access(libc, F_OK) != 0 || access(runtimeJs, F_OK) != 0) fail("js runtime missing: $libc, $runtimeJs")

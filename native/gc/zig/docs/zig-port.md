@@ -88,8 +88,8 @@ Paired Mac numbers for SHA `31bdbcf` live on the runner at
 
 | Piece | Why it stays |
 |---|---|
-| `c/tests/kt/*.kt`, `c/tests/epoch/*.kt`, `c/tests/incremental/*.kt` | Kotlin integration tests, verified via `bin/newkotlinc`; not standalone module tests. |
-| `bench/micro.sh`, `bench/compare.sh`, `bench/zig` | Need `newkotlinc` / `nkbench.sh`. Kotlin harnesses, not collectors. |
+| `c/tests/kt/*.kt`, `c/tests/epoch/*.kt`, `c/tests/incremental/*.kt` | Kotlin integration tests, verified via `bin/zkotlinc`; not standalone module tests. |
+| `bench/micro.sh`, `bench/compare.sh`, `bench/zig` | Need `zkotlinc` / `nkbench.sh`. Kotlin harnesses, not collectors. |
 | `bench/third_party/boehm` | Third-party C (bdwgc). Benchmark-only. |
 | `tests/zig/*` existing harness | Still links **C** collectors. Historical C-via-Zig suite. |
 | `tests/zig/mutation` | Mutates C source. |
@@ -119,7 +119,7 @@ validation and generational traversal; its superficially similar MarkGray/Scan
 is not interchangeable with the immediate-RC trial-deletion module.
 
 The build always rebuilds the selected collector's static archive (cached when
-unchanged). `bin/newkotlinc` maps `--leak-check`, `--alloc pool`, and `--alloc
+unchanged). `bin/zkotlinc` maps `--leak-check`, `--alloc pool`, and `--alloc
 malloc` to archive options; direct compiler-binary invocations must build the
 corresponding archive themselves. On Darwin, compiler LTO is disabled for the
 Zig archive link; the generated IR is still optimized normally.

@@ -1,4 +1,4 @@
-package newkotlin
+package zkotlin
 
 /*
  * LLVM IR (LlModule) -> JavaScript.

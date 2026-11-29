@@ -1,4 +1,4 @@
-package newkotlin
+package zkotlin
 
 /**
  * `--target=wasm`: keeps calls in the loops of `main` from being inlined into it, when the callee (or anything it

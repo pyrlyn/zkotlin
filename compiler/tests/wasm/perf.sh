@@ -5,11 +5,11 @@
 # Needs Zig 0.17.1 and node. Usage: compiler/tests/wasm/perf.sh [check name ...]; exits 1 on any failure.
 cd "$(dirname "$0")/../../.."
 root=$PWD; d=compiler/tests/wasm
-NKC=${NKC:-$root/compiler/build/newkotlinc.kexe}
-export NEWKOTLIN_RUNTIME=${NEWKOTLIN_RUNTIME:-$root/compiler/runtime/runtime.c}
+NKC=${NKC:-$root/compiler/build/zkotlinc.kexe}
+export ZKOTLIN_RUNTIME=${ZKOTLIN_RUNTIME:-${NEWKOTLIN_RUNTIME:-$root/compiler/runtime/runtime.c}}
 RUNS=${RUNS:-5}; out=$(mktemp -d); [ -n "${KEEP:-}" ] || trap 'rm -rf "$out"' EXIT; fail=0
-"$root/bin/newkotlinc" --gc-libs-only --target=wasm >/dev/null 2>&1 || exit 1
-"$root/bin/newkotlinc" --gc-libs-only --target=wasm --gc rc >/dev/null 2>&1 || exit 1
+"$root/bin/zkotlinc" --gc-libs-only --target=wasm >/dev/null 2>&1 || exit 1
+"$root/bin/zkotlinc" --gc-libs-only --target=wasm --gc rc >/dev/null 2>&1 || exit 1
 # The old default (--alloc malloc) needs its own archive: a separate prefix keeps zig-out/wasm32-wasi intact.
 plain=$out/plain
 ( cd native/gc/zig && "${ZIG:-zig}" build gc-libs -Dgc=perceus -Dtarget=wasm32-wasi -Dplain-malloc=true -p "$plain" ) >/dev/null 2>&1 || { echo "FAIL perf: zig build (plain malloc)"; exit 1; }
@@ -17,7 +17,7 @@ build() { # build <name> <case> <variant>: variant default | malloc | rc (--gc r
   local src=bench/cases/$2/kotlin/Main.kt
   case "$3" in
     default) "$NKC" --target=wasm "$src" -o "$out/$1.wasm" ;;
-    malloc) NEWKOTLIN_GC_ZIG_WASM_LIB_DIR=$plain/lib "$NKC" --target=wasm --alloc malloc "$src" -o "$out/$1.wasm" ;;
+    malloc) ZKOTLIN_GC_ZIG_WASM_LIB_DIR=$plain/lib "$NKC" --target=wasm --alloc malloc "$src" -o "$out/$1.wasm" ;;
     rc) "$NKC" --target=wasm --gc rc "$src" -o "$out/$1.wasm" ;;
     c) "$NKC" --target=wasm --gc-runtime=c "$src" -o "$out/$1.wasm" ;;
   esac 2>"$out/$1.err"

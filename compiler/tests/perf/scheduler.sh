@@ -1,10 +1,10 @@
 #!/bin/bash
 # Coroutine scheduler timings: N jobs x 20 yields (ready queue) and N jobs x 5 delays (timer queue).
-# Usage: compiler/tests/perf/scheduler.sh [nkc] [N...]   (default: compiler/build/newkotlinc.kexe, 2000 4000 8000 16000)
+# Usage: compiler/tests/perf/scheduler.sh [nkc] [N...]   (default: compiler/build/zkotlinc.kexe, 2000 4000 8000 16000)
 # Prints the best of 3 runs per program, in ms.
 set -e
 cd "$(dirname "$0")/../../.."
-NKC=${1:-compiler/build/newkotlinc.kexe}; shift || true
+NKC=${1:-compiler/build/zkotlinc.kexe}; shift || true
 SIZES=${*:-2000 4000 8000 16000}
 W=$(mktemp -d); trap 'rm -rf "$W"' EXIT
 ms() { local best=999999 s e t; for _ in 1 2 3; do s=$(date +%s%N); "$1" > /dev/null; e=$(date +%s%N); t=$(( (e - s) / 1000000 )); [ $t -lt $best ] && best=$t; done; echo $best; }

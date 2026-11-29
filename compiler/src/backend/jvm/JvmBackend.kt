@@ -1,6 +1,6 @@
-package newkotlin.jvm
+package zkotlin.jvm
 
-import newkotlin.CompileError
+import zkotlin.CompileError
 
 /*
  * Jvm target: LLVM IR -> JVM bytecode.

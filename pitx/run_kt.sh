@@ -5,9 +5,9 @@
 set -eu
 root="$(cd "$(dirname "$0")/.." && pwd)"
 kt=$1; work=${2:-$(mktemp -d -t pitx)}; shift; [ $# -gt 0 ] && shift
-NKC=${NKC:-$root/compiler/build/newkotlinc.kexe}
+NKC=${NKC:-$root/compiler/build/zkotlinc.kexe}
 n=$(basename "$kt" .kt); mkdir -p "$work"
-NEWKOTLIN_RUNTIME="$root/compiler/runtime/runtime.c" "$NKC" --emit-llvm --no-opt --alloc malloc "$kt" -o "$work/$n"
+ZKOTLIN_RUNTIME="$root/compiler/runtime/runtime.c" "$NKC" --emit-llvm --no-opt --alloc malloc "$kt" -o "$work/$n"
 want=$(cat "${kt%.kt}.out"); got=$("$work/$n" 2>&1) || true
 [ "$got" = "$want" ] || { echo "pitx: baseline output differs from ${kt%.kt}.out" >&2; exit 1; }
 pitx_bin=${PITX:-$root/pitx/zig-out/bin/pitx}

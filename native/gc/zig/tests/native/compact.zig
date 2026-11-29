@@ -1,5 +1,5 @@
 //! Native tests for the compact collector (src/compact.zig). It keeps no statistics, which tests/native/suite.zig
-//! checks, so it has this suite instead. Objects emulate the code newkotlinc generates: Obj is a possibly cyclic
+//! checks, so it has this suite instead. Objects emulate the code zkotlinc generates: Obj is a possibly cyclic
 //! class (two traced fields and an acyclic payload), Pay an acyclic class that may hold a reference to an Obj.
 const std = @import("std");
 const gc = @import("collector");

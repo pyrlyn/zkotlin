@@ -1,4 +1,4 @@
-package newkotlin
+package zkotlin
 
 /** A compile error; the driver prints it as `<input>: error: <message>` and exits 1. */
 class CompileError(msg: String) : Exception(msg)

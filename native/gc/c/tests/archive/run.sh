@@ -9,9 +9,9 @@
 set -u
 cd "$(dirname "$0")/../../../../.."
 # This suite links/compiles the C collectors under native/gc/c. Force the C backend even when
-# the repo default is experimental --gc-runtime=zig (NEWKOTLIN_GC_RUNTIME=zig).
-export NEWKOTLIN_GC_RUNTIME=c
-NKC=${NKC:-compiler/build/newkotlinc.kexe}
+# the repo default is experimental --gc-runtime=zig (ZKOTLIN_GC_RUNTIME=zig).
+export ZKOTLIN_GC_RUNTIME=c
+NKC=${NKC:-compiler/build/zkotlinc.kexe}
 [ -x "$NKC" ] || compiler/build.sh >/dev/null
 . compiler/tests/toolchain.sh
 kx_require_free_space || exit 1

@@ -1,9 +1,9 @@
-package newkotlin.mutation
+package zkotlin.mutation
 
-import newkotlin.compileToIr
-import newkotlin.deferredRc
-import newkotlin.hostTriple
-import newkotlin.hostTripleFor
+import zkotlin.compileToIr
+import zkotlin.deferredRc
+import zkotlin.hostTriple
+import zkotlin.hostTripleFor
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.fail
@@ -66,7 +66,7 @@ class GoldenTest {
         val expected = sources.map { compileToIr(it) }
         for (i in sources.indices.reversed()) assertEquals(expected[i], compileToIr(sources[i]), "IR depends on compilation order: $i")
         // A failed compilation must also drop its partially populated context.
-        try { compileToIr("fun main() { missing() }") } catch (e: newkotlin.CompileError) { }
+        try { compileToIr("fun main() { missing() }") } catch (e: zkotlin.CompileError) { }
         for (i in sources.indices) assertEquals(expected[i], compileToIr(sources[i]), "IR changed after failure: $i")
     }
 

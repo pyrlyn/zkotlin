@@ -10,8 +10,8 @@ fun main() { println(ffi_add(40, 2)) }
 ```
 
 ```sh
-bin/newkotlinc main.kt --link mylib.c -o main          # .c is compiled with the program (LTO: C can inline)
-bin/newkotlinc main.kt --link mylib.o --link -lm -o main # objects, archives, -l/-L, linker flags
+bin/zkotlinc main.kt --link mylib.c -o main          # .c is compiled with the program (LTO: C can inline)
+bin/zkotlinc main.kt --link mylib.o --link -lm -o main # objects, archives, -l/-L, linker flags
 ```
 
 `--link` is repeatable; every argument goes to the final clang/linker command after the runtime and GC.
@@ -66,7 +66,7 @@ Plan:
 5. Callbacks: `staticCFunction`-like references to top-level Kotlin functions with scalar signatures (emit an
    exported `define` with the C ABI); closures need a context pointer and GC rooting.
 6. Naming: C names kept; Kotlin keywords back-quoted (done); optional prefix strip (`--strip-prefix demo_`).
-7. Linking: `// kx-link:` header line (done); next have `newkotlinc` read it so no flags are needed.
+7. Linking: `// kx-link:` header line (done); next have `zkotlinc` read it so no flags are needed.
 
 ## Benchmark
 
