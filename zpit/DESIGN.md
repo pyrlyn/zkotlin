@@ -97,7 +97,7 @@ killed a mutant of that function are tried first. The result `detail` names the 
 ## Timeouts and parallelism
 
 - Per-run timeout (`--timeout`, default 10 s). Pick a few times the baseline runtime.
-- `--jobs N` runs mutants on N threads (one arena per thread); each mutant has its own temp dir under `$TMPDIR`. Default 1, because GC
+- `--jobs N` runs mutants on N threads (one arena per thread); each mutant has its own temp dir under `/tmp`. Default 1, because GC
   benchmarks share the machine and parallel runs distort their timings.
 
 ## Layout

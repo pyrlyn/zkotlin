@@ -856,12 +856,13 @@ pub const Harness = union(enum) {
     }
 };
 
+/// Scratch directories for mutant runs (no libc `getenv`; `/tmp` is writable on the CI images and macOS).
+pub const scratch_dir: []const u8 = "/tmp";
+
 fn makeTempDir(a: Allocator, io: Io, prefix: []const u8) ![]const u8 {
     var rnd: [8]u8 = undefined;
     io.random(&rnd);
-    const base = std.c.getenv("TMPDIR");
-    const root: []const u8 = if (base) |b| mem.span(b) else "/tmp";
-    const p = try std.fmt.allocPrint(a, "{s}/{s}{x}", .{ mem.trimEnd(u8, root, "/"), prefix, rnd });
+    const p = try std.fmt.allocPrint(a, "{s}/{s}{x}", .{ scratch_dir, prefix, rnd });
     try Io.Dir.cwd().createDirPath(io, p);
     return p;
 }
