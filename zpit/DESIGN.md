@@ -44,18 +44,18 @@ mutate post-`opt` IR to model what really ships.
 
 | Operator | Status | Edit |
 |---|---|---|
-| `icmp-flip` | prototype | `icmp P` → negated predicate (eq↔ne, slt↔sge, sgt↔sle, ult↔uge, ugt↔ule) |
-| `arith-swap` | prototype | integer `add` ↔ `sub`; drops `nuw`/`nsw` so the mutant does not become poison |
-| `const-step` | planned | integer immediate `C` → `C+1` / `C-1` |
-| `negate` | planned | insert `sub 0, %v` before a use |
-| `remove-store` | planned | delete a `store` (not to GC/refcount fields) |
-| `remove-call` | planned | delete a `void` call (skipping `rt_*`/GC intrinsics) |
-| `br-swap`, `select-swap` | planned | swap the targets/arms |
+| `icmp-flip` | done | `icmp P` → negated predicate (eq↔ne, slt↔sge, sgt↔sle, ult↔uge, ugt↔ule) |
+| `arith-swap` | done | integer `add` ↔ `sub`; drops `nuw`/`nsw` so the mutant does not become poison |
+| `const-step` | done | every decimal integer immediate `C` → `C+1` and `C-1` (skips floats, `0x` hex, types, `align N`, metadata ids) |
+| `remove-store` | done | delete a `store`, except vtable stores (`@vt.`), the `i64` refcount init after `rt_alloc`, and stores in GC/refcount functions (`rt_*`, `rel*`, `free.*`, `trav.*`) |
+| `remove-call` | done | delete a `void` call, skipping `rt_*`, `rel*`, `free.*`, `trav.*`, and `llvm.*` intrinsics; assigned (valued) calls are left alone |
+| `br-swap`, `select-swap` | done | swap the two targets of a conditional `br`, or the two arms of a `select` |
+| `negate` | planned | insert `sub 0, %v` before a use (needs an SSA rewrite, not a single-span edit) |
 
-Operators are `zpit.Operator{ name, find: fn(code) ?Site }` values (`icmp_flip`, `arith_swap`; `all_operators`); a caller can pass its own.
-Each mutant is one textual edit identified by (operator, line, original). The `.ll` text format is
+Operators are `zpit.Operator{ name, collect: fn(a, FindCtx, *list) }` values (`icmp_flip`, `arith_swap`, `const_step`, `remove_store`, `remove_call`, `br_swap`, `select_swap`; `all_operators`); a caller can pass its own.
+Each mutant is one textual edit identified by (operator, line, start, end, original, replacement). The `.ll` text format is
 stable enough that a textual edit plus `llvm-as` verification is enough. Operators that need SSA
-rewrites (negate, remove-with-uses) will use a small `opt` pass plugin or a minimal IR model later.
+rewrites (`negate`, remove-with-uses) will use a small `opt` pass plugin or a minimal IR model later.
 
 ## Filtering
 
@@ -95,9 +95,9 @@ newkotlinc does not emit debug info yet; adding it is a next step. Until then, t
 
 ## Next steps
 
-1. Remaining operators (const-step, remove-store/call, br/select swap).
+1. `negate` (SSA insert of `sub 0, %v` before a use).
 2. A multi-test runner: the mutants of a shared function are killed by any golden test that reaches it.
    Run tests per mutant until the first kill, like PIT's test prioritisation.
-3. Emit `!DILocation` from newkotlinc for Kotlin line mapping.
+3. Emit `!DILocation` from newkotlinc for Kotlin line mapping (zpit already records `loc` when `!dbg` is present).
 4. Optional post-`opt` mode; a cache of the baseline object for the runtime/GC so a relink only compiles the module.
 5. A CI job on a handful of tests, with a score threshold.

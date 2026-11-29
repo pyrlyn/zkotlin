@@ -36,6 +36,11 @@ fn lli(ms: i64) zpit.Harness {
     return .{ .lli = .{ .timeout_ms = ms } };
 }
 
+const classify_timeout_ms: i64 = 2_000;
+const report_timeout_ms: i64 = 5_000;
+const proto_ops = [_]zpit.Operator{ zpit.icmp_flip, zpit.arith_swap };
+const proto_enum = zpit.EnumOptions{ .ops = &proto_ops };
+
 // ---------------------------------------------------------------- icmp-flip
 
 test "icmp-flip: all predicates flip to negation" {
@@ -64,7 +69,7 @@ test "icmp-flip: fcmp and comments are not sites" {
     var arena = std.heap.ArenaAllocator.init(t.allocator);
     defer arena.deinit();
     const ir = "define i1 @f(double %a) {\n  %c = fcmp olt double %a, 0.0 ; icmp eq in a comment\n  ret i1 %c\n}";
-    try t.expectEqual(0, (try zpit.enumerateSites(arena.allocator(), ir, .{})).len);
+    try t.expectEqual(0, (try zpit.enumerateSites(arena.allocator(), ir, proto_enum)).len);
 }
 
 // ---------------------------------------------------------------- arith-swap
@@ -95,7 +100,7 @@ test "arith-swap: float ops and mul are not sites" {
     defer arena.deinit();
     const ir = "define double @f(double %a, i32 %b) {\n  %x = fadd double %a, 1.0\n  %y = fsub double %x, 1.0\n" ++
         "  %z = mul i32 %b, 2\n  ret double %y\n}";
-    try t.expectEqual(0, (try zpit.enumerateSites(arena.allocator(), ir, .{})).len);
+    try t.expectEqual(0, (try zpit.enumerateSites(arena.allocator(), ir, proto_enum)).len);
 }
 
 // ---------------------------------------------------------------- enumeration
@@ -103,7 +108,7 @@ test "arith-swap: float ops and mul are not sites" {
 test "enumeration: sites in order with functions" {
     const e = try Env.init();
     defer e.deinit();
-    const ms = try zpit.enumerateSites(e.a(), try e.read("cond.ll"), .{});
+    const ms = try zpit.enumerateSites(e.a(), try e.read("cond.ll"), proto_enum);
     try t.expectEqual(2, ms.len);
     try t.expectEqualStrings("icmp-flip", ms[0].op.name);
     try t.expectEqualStrings("max", ms[0].function);
@@ -117,7 +122,7 @@ test "enumeration: globals and declarations are skipped" {
     var arena = std.heap.ArenaAllocator.init(t.allocator);
     defer arena.deinit();
     const ir = "@g = global i32 add (i32 1, i32 2)\ndeclare i32 @h(i32)\n";
-    try t.expectEqual(0, (try zpit.enumerateSites(arena.allocator(), ir, .{})).len);
+    try t.expectEqual(0, (try zpit.enumerateSites(arena.allocator(), ir, proto_enum)).len);
 }
 
 test "enumeration: skip functions" {
@@ -147,7 +152,7 @@ test "enumeration: reachability through globals" {
         "define i32 @impl() {\n  %a = add i32 1, 2\n  ret i32 %a\n}\n" ++
         "define i32 @unused() {\n  %a = add i32 1, 2\n  ret i32 %a\n}\n" ++
         "define i32 @main() {\n  %f = load ptr, ptr @vt\n  %r = call i32 %f()\n  ret i32 %r\n}\n";
-    const ms = try zpit.enumerateSites(arena.allocator(), ir, .{ .only_reachable = true });
+    const ms = try zpit.enumerateSites(arena.allocator(), ir, .{ .ops = &.{zpit.arith_swap}, .only_reachable = true });
     try t.expectEqual(1, ms.len);
     try t.expectEqualStrings("impl", ms[0].function);
 }
@@ -157,7 +162,7 @@ test "enumeration: debug location mapping" {
     defer arena.deinit();
     const ir = "define i32 @f(i32 %a) !dbg !3 {\n  %r = add i32 %a, 1, !dbg !7\n  ret i32 %r\n}\n" ++
         "!7 = !DILocation(line: 42, column: 5, scope: !3)\n";
-    const ms = try zpit.enumerateSites(arena.allocator(), ir, .{});
+    const ms = try zpit.enumerateSites(arena.allocator(), ir, .{ .ops = &.{zpit.arith_swap} });
     try t.expectEqual(1, ms.len);
     try t.expectEqualStrings("line 42", ms[0].loc);
 }
@@ -166,7 +171,7 @@ test "enumeration: analyze does not touch the input" {
     const e = try Env.init();
     defer e.deinit();
     const before = try e.read("arith.ll");
-    _ = try zpit.analyze(e.a(), e.ctx, try fx(e.a(), "arith.ll"), lli(5000), .{}, null);
+    _ = try zpit.analyze(e.a(), e.ctx, try fx(e.a(), "arith.ll"), lli(report_timeout_ms), .{ .enum_opts = proto_enum }, null);
     try t.expectEqualStrings(before, try e.read("arith.ll"));
 }
 
@@ -177,7 +182,7 @@ const Exp = struct { op: []const u8, function: []const u8, original: []const u8,
 fn check(name: []const u8, want: []const Exp) !zpit.Report {
     const e = try Env.init();
     errdefer e.deinit();
-    const rep = try zpit.analyze(e.a(), e.ctx, try fx(e.a(), name), lli(2000), .{}, null);
+    const rep = try zpit.analyze(e.a(), e.ctx, try fx(e.a(), name), lli(classify_timeout_ms), .{ .enum_opts = proto_enum }, null);
     try t.expectEqual(want.len, rep.results.len);
     for (want, rep.results) |w, r| {
         try t.expectEqualStrings(w.op, r.mutant.op.name);
@@ -239,22 +244,22 @@ test "invalid: inputs are rejected" {
     defer e.deinit();
     for ([_][]const u8{ "invalid_syntax.ll", "invalid_types.ll" }) |name| {
         var diag: zpit.AnalyzeError = .{};
-        try t.expectError(error.InvalidInput, zpit.analyze(e.a(), e.ctx, try fx(e.a(), name), lli(2000), .{}, &diag));
+        try t.expectError(error.InvalidInput, zpit.analyze(e.a(), e.ctx, try fx(e.a(), name), lli(classify_timeout_ms), .{}, &diag));
         try t.expect(mem.indexOf(u8, diag.invalid_input, "error:") != null);
     }
 }
 
-fn bogusFind(code: []const u8) ?zpit.Site {
-    var s = zpit.findIcmp(code) orelse return null;
+fn bogusCollect(a: std.mem.Allocator, ctx: zpit.FindCtx, out: *std.ArrayList(zpit.Site)) !void {
+    var s = zpit.findIcmp(ctx.code) orelse return;
     s.replacement = "bogus";
-    return s;
+    try out.append(a, s);
 }
 
 test "invalid: a mutant producing invalid IR is invalid, not caught" {
     const e = try Env.init();
     defer e.deinit();
-    const bogus: zpit.Operator = .{ .name = "bogus", .find = bogusFind };
-    const rep = try zpit.analyze(e.a(), e.ctx, try fx(e.a(), "cond.ll"), lli(2000), .{ .enum_opts = .{ .ops = &.{bogus} } }, null);
+    const bogus: zpit.Operator = .{ .name = "bogus", .collect = bogusCollect };
+    const rep = try zpit.analyze(e.a(), e.ctx, try fx(e.a(), "cond.ll"), lli(classify_timeout_ms), .{ .enum_opts = .{ .ops = &.{bogus} } }, null);
     try t.expectEqual(2, rep.results.len);
     for (rep.results) |r| try t.expectEqual(zpit.Status.invalid, r.status);
     try t.expectEqual(null, rep.score);
@@ -264,7 +269,7 @@ test "invalid: stale site is invalid" {
     const e = try Env.init();
     defer e.deinit();
     const m: zpit.Mutant = .{ .id = 0, .op = zpit.arith_swap, .line = 1, .function = "main", .original = "sub", .replacement = "add" }; // line 1 is a comment
-    const r = try zpit.runMutant(e.a(), e.ctx, try e.read("exitcode.ll"), m, lli(2000), .{ .stdout = "", .exit = 5 });
+    const r = try zpit.runMutant(e.a(), e.ctx, try e.read("exitcode.ll"), m, lli(classify_timeout_ms), .{ .stdout = "", .exit = 5 });
     try t.expectEqual(zpit.Status.invalid, r.status);
 }
 
@@ -273,7 +278,7 @@ test "invalid: stale site is invalid" {
 test "report: json and text" {
     const e = try Env.init();
     defer e.deinit();
-    const rep = try zpit.analyze(e.a(), e.ctx, try fx(e.a(), "arith.ll"), lli(5000), .{}, null);
+    const rep = try zpit.analyze(e.a(), e.ctx, try fx(e.a(), "arith.ll"), lli(report_timeout_ms), .{ .enum_opts = proto_enum }, null);
     const js = try zpit.jsonReport(e.a(), rep);
     const parsed = try std.json.parseFromSliceLeaky(std.json.Value, e.a(), js, .{});
     const base = parsed.object.get("baseline").?.object;
@@ -283,4 +288,155 @@ test "report: json and text" {
     const txt = try zpit.textReport(e.a(), rep);
     try t.expect(mem.indexOf(u8, txt, "  SURVIVED #2 arith-swap @f") != null);
     try t.expect(mem.indexOf(u8, txt, "score 67%") != null);
+}
+
+// ---------------------------------------------------------------- apply start/end
+
+test "apply: two identical immediates on one line use stored offsets" {
+    var arena = std.heap.ArenaAllocator.init(t.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const ir = "define i32 @f() {\n  %r = add i32 1, 1\n  ret i32 %r\n}";
+    const ms = try zpit.enumerateSites(a, ir, .{ .ops = &.{zpit.const_step} });
+    try t.expectEqual(4, ms.len); // each 1 is stepped up and down
+    var inc_second: ?zpit.Mutant = null;
+    for (ms) |m| {
+        if (m.start > 0 and mem.eql(u8, m.original, "1") and mem.eql(u8, m.replacement, "2")) inc_second = m;
+    }
+    try t.expect(inc_second != null);
+    try t.expectEqualStrings("define i32 @f() {\n  %r = add i32 1, 2\n  ret i32 %r\n}", try zpit.apply(a, ir, inc_second.?));
+}
+
+// ---------------------------------------------------------------- const-step
+
+test "const-step: increments and decrements each integer immediate" {
+    var arena = std.heap.ArenaAllocator.init(t.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const ir = "define i32 @f(i32 %a) {\n  %r = add i32 %a, 10\n  ret i32 %r\n}";
+    const ms = try zpit.enumerateSites(a, ir, .{ .ops = &.{zpit.const_step} });
+    try t.expectEqual(2, ms.len);
+    try t.expectEqualStrings("10", ms[0].original);
+    try t.expectEqualStrings("11", ms[0].replacement);
+    try t.expectEqualStrings("9", ms[1].replacement);
+    try t.expectEqualStrings("define i32 @f(i32 %a) {\n  %r = add i32 %a, 11\n  ret i32 %r\n}", try zpit.apply(a, ir, ms[0]));
+    try t.expectEqualStrings("define i32 @f(i32 %a) {\n  %r = add i32 %a, 9\n  ret i32 %r\n}", try zpit.apply(a, ir, ms[1]));
+}
+
+test "const-step: skips floats, hex, types, align, and metadata ids" {
+    var arena = std.heap.ArenaAllocator.init(t.allocator);
+    defer arena.deinit();
+    const ir = "define double @f(double %a) {\n  %x = fadd double %a, 1.0\n  %y = fadd double %x, 0x3FF0000000000000\n" ++
+        "  %p = alloca i32, align 8\n  ret double %y, !dbg !7\n}";
+    try t.expectEqual(0, (try zpit.enumerateSites(arena.allocator(), ir, .{ .ops = &.{zpit.const_step} })).len);
+}
+
+test "classification: const-step" {
+    const e = try Env.init();
+    defer e.deinit();
+    const rep = try zpit.analyze(e.a(), e.ctx, try fx(e.a(), "const_step.ll"), lli(classify_timeout_ms), .{ .enum_opts = .{ .ops = &.{zpit.const_step} } }, null);
+    try t.expectEqual(2, rep.results.len);
+    try t.expectEqual(zpit.Status.caught, rep.results[0].status); // 7+1
+    try t.expectEqual(zpit.Status.caught, rep.results[1].status); // 7-1
+    try t.expectEqualStrings("7", rep.results[0].mutant.original);
+}
+
+// ---------------------------------------------------------------- remove-store / remove-call
+
+test "remove-store: deletes a store and skips vtable, refcount init, and GC functions" {
+    var arena = std.heap.ArenaAllocator.init(t.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const ir = "define ptr @user() {\n" ++
+        "  %t = call ptr @rt_alloc(i64 16)\n" ++
+        "  store i64 1, ptr %t\n" ++
+        "  %vt = getelementptr i8, ptr %t, i64 8\n" ++
+        "  store ptr @vt.Foo, ptr %vt\n" ++
+        "  %l = alloca i32\n" ++
+        "  store i32 4, ptr %l\n" ++
+        "  ret ptr %t\n}\n" ++
+        "define void @rt_retain(ptr %p) {\n" ++
+        "  store i64 2, ptr %p\n" ++
+        "  ret void\n}\n";
+    const ms = try zpit.enumerateSites(a, ir, .{ .ops = &.{zpit.remove_store} });
+    try t.expectEqual(1, ms.len);
+    try t.expectEqualStrings("user", ms[0].function);
+    const got = try zpit.apply(a, ir, ms[0]);
+    try t.expect(mem.indexOf(u8, got, "store i32 4") == null);
+    try t.expect(mem.indexOf(u8, got, "store i64 1, ptr %t") != null);
+    try t.expect(mem.indexOf(u8, got, "store ptr @vt.Foo") != null);
+    try t.expect(mem.indexOf(u8, got, "store i64 2, ptr %p") != null);
+}
+
+test "remove-call: deletes a void call and skips runtime, GC, and valued calls" {
+    var arena = std.heap.ArenaAllocator.init(t.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const ir = "define void @user() {\n" ++
+        "  call void @log(i32 1)\n" ++
+        "  call void @rt_free(ptr %p, i64 8)\n" ++
+        "  call void @llvm.lifetime.start.p0(i64 4, ptr %l)\n" ++
+        "  %r = call i32 @id(i32 1)\n" ++
+        "  ret void\n}\n";
+    const ms = try zpit.enumerateSites(a, ir, .{ .ops = &.{zpit.remove_call} });
+    try t.expectEqual(1, ms.len);
+    try t.expectEqualStrings("define void @user() {\n" ++
+        "\n" ++
+        "  call void @rt_free(ptr %p, i64 8)\n" ++
+        "  call void @llvm.lifetime.start.p0(i64 4, ptr %l)\n" ++
+        "  %r = call i32 @id(i32 1)\n" ++
+        "  ret void\n}\n", try zpit.apply(a, ir, ms[0]));
+}
+
+test "classification: remove-store and remove-call" {
+    const e = try Env.init();
+    defer e.deinit();
+    const rep = try zpit.analyze(e.a(), e.ctx, try fx(e.a(), "remove.ll"), lli(classify_timeout_ms), .{ .enum_opts = .{ .ops = &.{ zpit.remove_store, zpit.remove_call }, .skip = .{ .patterns = "^add8$" } } }, null);
+    try t.expectEqual(2, rep.results.len);
+    try t.expectEqualStrings("remove-store", rep.results[0].mutant.op.name);
+    try t.expectEqual(zpit.Status.caught, rep.results[0].status);
+    try t.expectEqualStrings("remove-call", rep.results[1].mutant.op.name);
+    try t.expectEqual(zpit.Status.caught, rep.results[1].status);
+}
+
+// ---------------------------------------------------------------- br-swap / select-swap
+
+test "br-swap and select-swap: exact edits" {
+    var arena = std.heap.ArenaAllocator.init(t.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const br_ir = "define i32 @f(i1 %c) {\n  br i1 %c, label %t, label %e\nt:\n  ret i32 1\ne:\n  ret i32 0\n}";
+    const brs = try zpit.enumerateSites(a, br_ir, .{ .ops = &.{zpit.br_swap} });
+    try t.expectEqual(1, brs.len);
+    try t.expectEqualStrings("define i32 @f(i1 %c) {\n  br i1 %c, label %e, label %t\nt:\n  ret i32 1\ne:\n  ret i32 0\n}", try zpit.apply(a, br_ir, brs[0]));
+
+    const sel_ir = "define i32 @g(i1 %c, i32 %a, i32 %b) {\n  %r = select i1 %c, i32 %a, i32 %b, !dbg !7\n  ret i32 %r\n}";
+    const sels = try zpit.enumerateSites(a, sel_ir, .{ .ops = &.{zpit.select_swap} });
+    try t.expectEqual(1, sels.len);
+    try t.expectEqualStrings("define i32 @g(i1 %c, i32 %a, i32 %b) {\n  %r = select i1 %c, i32 %b, i32 %a, !dbg !7\n  ret i32 %r\n}", try zpit.apply(a, sel_ir, sels[0]));
+}
+
+test "br-swap: unconditional branches are not sites" {
+    var arena = std.heap.ArenaAllocator.init(t.allocator);
+    defer arena.deinit();
+    const ir = "define void @f() {\n  br label %x\nx:\n  ret void\n}";
+    try t.expectEqual(0, (try zpit.enumerateSites(arena.allocator(), ir, .{ .ops = &.{zpit.br_swap} })).len);
+}
+
+test "classification: br-swap and select-swap" {
+    const e = try Env.init();
+    defer e.deinit();
+    const rep = try zpit.analyze(e.a(), e.ctx, try fx(e.a(), "cond.ll"), lli(classify_timeout_ms), .{ .enum_opts = .{ .ops = &.{ zpit.select_swap, zpit.br_swap } } }, null);
+    try t.expectEqual(2, rep.results.len);
+    try t.expectEqualStrings("select-swap", rep.results[0].mutant.op.name);
+    try t.expectEqualStrings("max", rep.results[0].mutant.function);
+    try t.expectEqual(zpit.Status.caught, rep.results[0].status);
+    try t.expectEqualStrings("br-swap", rep.results[1].mutant.op.name);
+    try t.expectEqualStrings("sign", rep.results[1].mutant.function);
+    try t.expectEqual(zpit.Status.caught, rep.results[1].status);
+}
+
+test "operatorByName: every implemented operator is registered" {
+    for (zpit.all_operators) |o| try t.expectEqualStrings(o.name, zpit.operatorByName(o.name).?.name);
+    try t.expect(zpit.operatorByName("negate") == null);
 }

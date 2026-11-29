@@ -12,11 +12,28 @@ const mem = std.mem;
 /// One textual mutation site inside a line (offsets into the comment-stripped code).
 pub const Site = struct { start: usize, end: usize, original: []const u8, replacement: []const u8 };
 
-/// An operator finds at most one site per line (the first match, like `re.search`).
+/// An operator reports every site it finds in one instruction line.
+/// `collect` may allocate replacement text in `a` (an arena).
+pub const FindCtx = struct {
+    code: []const u8,
+    function: []const u8 = "",
+    /// Comment-stripped previous instruction in the same function, if any.
+    prev_code: []const u8 = "",
+};
+
 pub const Operator = struct {
     name: []const u8,
-    find: *const fn (code: []const u8) ?Site,
+    collect: *const fn (a: Allocator, ctx: FindCtx, out: *std.ArrayList(Site)) anyerror!void,
 };
+
+/// Amount by which `const-step` raises and lowers an integer immediate.
+pub const const_step_delta: i128 = 1;
+
+/// Function-name patterns for GC and refcount glue (same shape as `--skip-functions`).
+pub const gc_function_patterns: []const u8 = "^rt_,^rel,^free.,^trav.";
+
+/// Callee-name patterns skipped by `remove-call` (runtime, GC, LLVM intrinsics).
+pub const gc_callee_patterns: []const u8 = "^rt_,^rel,^free.,^trav.,^llvm.";
 
 const icmp_preds = [_][2][]const u8{
     .{ "eq", "ne" },   .{ "ne", "eq" },   .{ "slt", "sge" }, .{ "sge", "slt" }, .{ "sgt", "sle" },
@@ -54,7 +71,13 @@ fn wordEnd(s: []const u8, i: usize) usize {
 
 /// `= icmp <pred>`: flip the predicate.
 pub fn findIcmp(code: []const u8) ?Site {
-    for (code, 0..) |c, i| {
+    return findIcmpFrom(code, 0);
+}
+
+fn findIcmpFrom(code: []const u8, from: usize) ?Site {
+    var i = from;
+    while (i < code.len) : (i += 1) {
+        const c = code[i];
         if (c != '=') continue;
         const j = skipSpace(code, i + 1);
         if (!mem.startsWith(u8, code[j..], "icmp")) continue;
@@ -70,7 +93,13 @@ pub fn findIcmp(code: []const u8) ?Site {
 /// `= add|sub [nuw] [nsw]`: integer add<->sub. Wrap flags are dropped (poison for the swapped op).
 /// fadd/fsub never match: the word after `=` must be exactly add or sub.
 pub fn findArith(code: []const u8) ?Site {
-    for (code, 0..) |c, i| {
+    return findArithFrom(code, 0);
+}
+
+fn findArithFrom(code: []const u8, from: usize) ?Site {
+    var i = from;
+    while (i < code.len) : (i += 1) {
+        const c = code[i];
         if (c != '=') continue;
         const s = skipSpace(code, i + 1);
         const w = wordEnd(code, s);
@@ -90,9 +119,271 @@ pub fn findArith(code: []const u8) ?Site {
     return null;
 }
 
-pub const icmp_flip: Operator = .{ .name = "icmp-flip", .find = findIcmp };
-pub const arith_swap: Operator = .{ .name = "arith-swap", .find = findArith };
-pub const all_operators = [_]Operator{ icmp_flip, arith_swap };
+fn collectIcmp(a: Allocator, ctx: FindCtx, out: *std.ArrayList(Site)) !void {
+    var from: usize = 0;
+    while (findIcmpFrom(ctx.code, from)) |s| {
+        try out.append(a, s);
+        from = s.end;
+    }
+}
+
+fn collectArith(a: Allocator, ctx: FindCtx, out: *std.ArrayList(Site)) !void {
+    var from: usize = 0;
+    while (findArithFrom(ctx.code, from)) |s| {
+        try out.append(a, s);
+        from = s.end;
+    }
+}
+
+pub const icmp_flip: Operator = .{ .name = "icmp-flip", .collect = collectIcmp };
+pub const arith_swap: Operator = .{ .name = "arith-swap", .collect = collectArith };
+pub const const_step: Operator = .{ .name = "const-step", .collect = collectConstStep };
+pub const remove_store: Operator = .{ .name = "remove-store", .collect = collectRemoveStore };
+pub const remove_call: Operator = .{ .name = "remove-call", .collect = collectRemoveCall };
+pub const br_swap: Operator = .{ .name = "br-swap", .collect = collectBrSwap };
+pub const select_swap: Operator = .{ .name = "select-swap", .collect = collectSelectSwap };
+pub const all_operators = [_]Operator{ icmp_flip, arith_swap, const_step, remove_store, remove_call, br_swap, select_swap };
+
+fn opcodeStart(code: []const u8) usize {
+    const s = skipSpace(code, 0);
+    if (s < code.len and code[s] == '%') {
+        const eq = mem.indexOfScalarPos(u8, code, s, '=') orelse return s;
+        return skipSpace(code, eq + 1);
+    }
+    return s;
+}
+
+fn opcode(code: []const u8) []const u8 {
+    const s = opcodeStart(code);
+    return code[s..wordEnd(code, s)];
+}
+
+fn skipHexOrFloatToken(code: []const u8, i: usize) ?usize {
+    var j = i;
+    if (j < code.len and code[j] == '-') j += 1;
+    if (j >= code.len or !std.ascii.isDigit(code[j])) return null;
+    if (j + 1 < code.len and code[j] == '0' and (code[j + 1] == 'x' or code[j + 1] == 'X')) {
+        j += 2;
+        while (j < code.len and std.ascii.isHex(code[j])) j += 1;
+        return j;
+    }
+    var k = j;
+    while (k < code.len and std.ascii.isDigit(code[k])) k += 1;
+    if (k < code.len and (code[k] == '.' or code[k] == 'e' or code[k] == 'E')) {
+        k += 1;
+        while (k < code.len and (std.ascii.isAlphanumeric(code[k]) or code[k] == '+' or code[k] == '-' or code[k] == '.')) k += 1;
+        return k;
+    }
+    return null;
+}
+
+fn isLiteralBoundaryLeft(code: []const u8, i: usize) bool {
+    if (i == 0) return true;
+    const c = code[i - 1];
+    return !isWord(c) and c != '.' and c != '!' and c != '%' and c != '@' and c != '#';
+}
+
+fn precededByAlign(code: []const u8, i: usize) bool {
+    var j = i;
+    while (j > 0 and isSpace(code[j - 1])) j -= 1;
+    const word = "align";
+    if (j < word.len) return false;
+    if (!mem.eql(u8, code[j - word.len .. j], word)) return false;
+    return j - word.len == 0 or !isWord(code[j - word.len - 1]);
+}
+
+/// Next decimal integer immediate at or after `from`, or null.
+pub fn nextIntImmediate(code: []const u8, from: usize) ?struct { start: usize, end: usize } {
+    var i = from;
+    while (i < code.len) {
+        if (skipHexOrFloatToken(code, i)) |e| {
+            i = e;
+            continue;
+        }
+        var s = i;
+        if (code[s] == '-') s += 1;
+        if (s < code.len and std.ascii.isDigit(code[s]) and isLiteralBoundaryLeft(code, i) and !precededByAlign(code, i)) {
+            var e = s;
+            while (e < code.len and std.ascii.isDigit(code[e])) e += 1;
+            const next_ok = e == code.len or (!isWord(code[e]) and code[e] != '.' and code[e] != 'x' and code[e] != 'X');
+            if (e > s and next_ok) return .{ .start = i, .end = e };
+        }
+        i += 1;
+    }
+    return null;
+}
+
+fn stepLiteral(a: Allocator, lit: []const u8, delta: i128) ![]const u8 {
+    const n = std.fmt.parseInt(i128, lit, 10) catch return error.SiteNotFound;
+    return std.fmt.allocPrint(a, "{d}", .{n + delta});
+}
+
+fn collectConstStep(a: Allocator, ctx: FindCtx, out: *std.ArrayList(Site)) !void {
+    var from: usize = 0;
+    while (nextIntImmediate(ctx.code, from)) |span| {
+        const lit = ctx.code[span.start..span.end];
+        try out.append(a, .{ .start = span.start, .end = span.end, .original = lit, .replacement = try stepLiteral(a, lit, const_step_delta) });
+        try out.append(a, .{ .start = span.start, .end = span.end, .original = lit, .replacement = try stepLiteral(a, lit, -const_step_delta) });
+        from = span.end;
+    }
+}
+
+fn gcFunctions() SkipFilter {
+    return .{ .patterns = gc_function_patterns };
+}
+
+fn gcCallees() SkipFilter {
+    return .{ .patterns = gc_callee_patterns };
+}
+
+fn definedName(line: []const u8) ?[]const u8 {
+    const s = skipSpace(line, 0);
+    if (s >= line.len or line[s] != '%') return null;
+    var e = s + 1;
+    while (e < line.len and isNameChar(line[e], false)) e += 1;
+    const eq = skipSpace(line, e);
+    if (eq >= line.len or line[eq] != '=') return null;
+    return line[s + 1 .. e];
+}
+
+fn lastPtrOperand(code: []const u8) ?[]const u8 {
+    const key = "ptr";
+    var from: usize = 0;
+    var last: ?[]const u8 = null;
+    while (mem.indexOfPos(u8, code, from, key)) |i| {
+        from = i + key.len;
+        if (i > 0 and isWord(code[i - 1])) continue;
+        if (from < code.len and isWord(code[from])) continue;
+        const s = skipSpace(code, from);
+        if (s >= code.len) continue;
+        if (code[s] == '%' or code[s] == '@') {
+            var e = s + 1;
+            if (e < code.len and code[e] == '"') {
+                e = (mem.indexOfScalarPos(u8, code, e + 1, '"') orelse continue) + 1;
+            } else {
+                while (e < code.len and isNameChar(code[e], false)) e += 1;
+            }
+            last = code[s..e];
+        }
+    }
+    return last;
+}
+
+fn isRefcountInitStore(code: []const u8, prev: []const u8) bool {
+    if (!mem.eql(u8, opcode(code), "store")) return false;
+    const ptr = lastPtrOperand(code) orelse return false;
+    const def = definedName(prev) orelse return false;
+    if (ptr.len < 2 or ptr[0] != '%' or !mem.eql(u8, ptr[1..], def)) return false;
+    const rhs = opcodeStart(prev);
+    if (!mem.startsWith(u8, prev[rhs..], "call")) return false;
+    return mem.indexOf(u8, prev, "@rt_alloc") != null;
+}
+
+fn storeValueLooksLikeVtable(code: []const u8) bool {
+    return mem.indexOf(u8, code, "@vt.") != null;
+}
+
+fn collectRemoveStore(a: Allocator, ctx: FindCtx, out: *std.ArrayList(Site)) !void {
+    if (!mem.eql(u8, opcode(ctx.code), "store")) return;
+    if (gcFunctions().matches(ctx.function)) return;
+    if (storeValueLooksLikeVtable(ctx.code)) return;
+    if (isRefcountInitStore(ctx.code, ctx.prev_code)) return;
+    try out.append(a, .{ .start = 0, .end = ctx.code.len, .original = ctx.code, .replacement = "" });
+}
+
+fn callCallee(code: []const u8) ?[]const u8 {
+    const at = mem.indexOfScalar(u8, code, '@') orelse return null;
+    return if (refAt(code, at)) |r| r.name else null;
+}
+
+fn isVoidCall(code: []const u8) bool {
+    const s = opcodeStart(code);
+    var i = s;
+    // optional tail markers: tail / musttail / notail
+    const w = code[i..wordEnd(code, i)];
+    if (mem.eql(u8, w, "tail") or mem.eql(u8, w, "musttail") or mem.eql(u8, w, "notail")) i = skipSpace(code, wordEnd(code, i));
+    if (!mem.startsWith(u8, code[i..], "call")) return false;
+    // An assigned call (`%r = call ...`) has a result and cannot be deleted.
+    if (skipSpace(code, 0) < code.len and code[skipSpace(code, 0)] == '%') return false;
+    const after = skipSpace(code, i + 4);
+    return mem.startsWith(u8, code[after..], "void") and (after + 4 == code.len or !isWord(code[after + 4]));
+}
+
+fn collectRemoveCall(a: Allocator, ctx: FindCtx, out: *std.ArrayList(Site)) !void {
+    if (!isVoidCall(ctx.code)) return;
+    if (callCallee(ctx.code)) |name| if (gcCallees().matches(name)) return;
+    try out.append(a, .{ .start = 0, .end = ctx.code.len, .original = ctx.code, .replacement = "" });
+}
+
+fn collectBrSwap(a: Allocator, ctx: FindCtx, out: *std.ArrayList(Site)) !void {
+    if (!mem.eql(u8, opcode(ctx.code), "br")) return;
+    const code = ctx.code;
+    const key = "label";
+    var from: usize = opcodeStart(code);
+    var first: ?struct { start: usize, end: usize, name: []const u8 } = null;
+    while (mem.indexOfPos(u8, code, from, key)) |i| {
+        from = i + key.len;
+        if (i > 0 and isWord(code[i - 1])) continue;
+        if (from < code.len and isWord(code[from])) continue;
+        const s = skipSpace(code, from);
+        if (s >= code.len or code[s] != '%') continue;
+        var e = s + 1;
+        if (e < code.len and code[e] == '"') {
+            e = (mem.indexOfScalarPos(u8, code, e + 1, '"') orelse continue) + 1;
+        } else {
+            while (e < code.len and isNameChar(code[e], false)) e += 1;
+        }
+        if (first == null) {
+            first = .{ .start = s, .end = e, .name = code[s..e] };
+        } else {
+            const a0 = first.?;
+            const b0 = .{ .start = s, .end = e, .name = code[s..e] };
+            const repl = try std.fmt.allocPrint(a, "{s}{s}{s}", .{ b0.name, code[a0.end..b0.start], a0.name });
+            try out.append(a, .{ .start = a0.start, .end = b0.end, .original = code[a0.start..b0.end], .replacement = repl });
+            return;
+        }
+    }
+}
+
+fn collectSelectSwap(a: Allocator, ctx: FindCtx, out: *std.ArrayList(Site)) !void {
+    if (!mem.eql(u8, opcode(ctx.code), "select")) return;
+    const code = ctx.code;
+    // Arms start after the first comma that follows `select` at depth 0: `select i1 %c, TY A, TY B`.
+    const start = opcodeStart(code);
+    var depth: i32 = 0;
+    var commas: [2]usize = undefined;
+    var n: usize = 0;
+    var i = start;
+    while (i < code.len) : (i += 1) {
+        const c = code[i];
+        if (c == '(' or c == '{' or c == '[') depth += 1
+        else if (c == ')' or c == '}' or c == ']') depth -= 1
+        else if (c == '!' and depth == 0) break
+        else if (c == ',' and depth == 0) {
+            if (n == commas.len) break;
+            commas[n] = i;
+            n += 1;
+        }
+    }
+    if (n != 2) return;
+    const a_start = skipSpace(code, commas[0] + 1);
+    const b_start = skipSpace(code, commas[1] + 1);
+    var b_end = b_start;
+    var d: i32 = 0;
+    while (b_end < code.len) : (b_end += 1) {
+        const c = code[b_end];
+        if (c == '(' or c == '{' or c == '[') d += 1
+        else if (c == ')' or c == '}' or c == ']') d -= 1
+        else if ((c == ',' or c == '!') and d == 0) break;
+    }
+    const a_arm = mem.trimEnd(u8, code[a_start..commas[1]], " \t");
+    const b_arm = mem.trimEnd(u8, code[b_start..b_end], " \t");
+    if (a_arm.len == 0 or b_arm.len == 0) return;
+    const site_end = b_start + b_arm.len;
+    const repl = try std.fmt.allocPrint(a, "{s}, {s}", .{ b_arm, a_arm });
+    try out.append(a, .{ .start = a_start, .end = site_end, .original = code[a_start..site_end], .replacement = repl });
+}
+
 
 pub fn operatorByName(name: []const u8) ?Operator {
     for (all_operators) |o| if (mem.eql(u8, o.name, name)) return o;
@@ -105,6 +396,8 @@ pub const Mutant = struct {
     id: usize,
     op: Operator,
     line: usize, // 1-based line in the IR
+    start: usize = 0, // offsets into the comment-stripped line
+    end: usize = 0,
     function: []const u8,
     original: []const u8,
     replacement: []const u8,
@@ -270,28 +563,35 @@ pub fn enumerateSites(a: Allocator, ir: []const u8, opts: EnumOptions) ![]Mutant
     while (it.next()) |l| if (diLocation(l)) |d| try diloc.put(a, d.id, d.line);
     var out: std.ArrayList(Mutant) = .empty;
     var fn_name: ?[]const u8 = null;
+    var prev_code: []const u8 = "";
     var n: usize = 0;
     it = mem.splitScalar(u8, ir, '\n');
     while (it.next()) |line| : (n += 1) {
         if (defineName(line)) |d| {
             fn_name = d;
+            prev_code = "";
             continue;
         }
         if (mem.startsWith(u8, line, "}")) {
             fn_name = null;
+            prev_code = "";
             continue;
         }
         const f = fn_name orelse continue;
         if (opts.skip) |s| if (s.matches(f)) continue;
         if (reach) |r| if (!r.contains(f)) continue;
         const code = stripComment(line);
+        defer prev_code = code;
+        var loc: []const u8 = "";
+        if (dbgRef(line)) |ref| if (diloc.get(ref)) |ln| {
+            loc = try std.fmt.allocPrint(a, "line {s}", .{ln});
+        };
         for (opts.ops) |op| {
-            const site = op.find(code) orelse continue;
-            var loc: []const u8 = "";
-            if (dbgRef(line)) |ref| if (diloc.get(ref)) |ln| {
-                loc = try std.fmt.allocPrint(a, "line {s}", .{ln});
-            };
-            try out.append(a, .{ .id = out.items.len, .op = op, .line = n + 1, .function = f, .original = site.original, .replacement = site.replacement, .loc = loc });
+            var sites: std.ArrayList(Site) = .empty;
+            try op.collect(a, .{ .code = code, .function = f, .prev_code = prev_code }, &sites);
+            for (sites.items) |site| {
+                try out.append(a, .{ .id = out.items.len, .op = op, .line = n + 1, .start = site.start, .end = site.end, .function = f, .original = site.original, .replacement = site.replacement, .loc = loc });
+            }
         }
     }
     return out.toOwnedSlice(a);
@@ -305,9 +605,10 @@ pub fn apply(a: Allocator, ir: []const u8, m: Mutant) ![]u8 {
         line_start = (mem.indexOfScalarPos(u8, ir, line_start, '\n') orelse return error.SiteNotFound) + 1;
     }
     const line_end = mem.indexOfScalarPos(u8, ir, line_start, '\n') orelse ir.len;
-    const site = m.op.find(stripComment(ir[line_start..line_end])) orelse return error.SiteNotFound;
-    if (!mem.eql(u8, site.original, m.original)) return error.SiteNotFound;
-    return mem.concat(a, u8, &.{ ir[0 .. line_start + site.start], m.replacement, ir[line_start + site.end ..] });
+    const code = stripComment(ir[line_start..line_end]);
+    if (m.end > code.len or m.start > m.end) return error.SiteNotFound;
+    if (!mem.eql(u8, code[m.start..m.end], m.original)) return error.SiteNotFound;
+    return mem.concat(a, u8, &.{ ir[0 .. line_start + m.start], m.replacement, ir[line_start + m.end ..] });
 }
 
 // ---------------------------------------------------------------- runner

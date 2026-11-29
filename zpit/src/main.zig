@@ -5,8 +5,11 @@ const mem = std.mem;
 
 const usage =
     \\usage: zpit <ll> [--harness lli|link] [--runtime runtime.c] [--gc-dir compiler/gc] [--gc NAME]
-    \\            [--ops icmp-flip,arith-swap] [--skip-functions PATTERNS] [--all-functions]
+    \\            [--ops icmp-flip,arith-swap,const-step,remove-store,remove-call,br-swap,select-swap]
+    \\            [--skip-functions PATTERNS] [--all-functions]
     \\            [--timeout SECONDS] [--jobs N] [--json OUT]
+    \\
+    \\  --ops defaults to every implemented operator.
     \\
 ;
 
@@ -28,7 +31,7 @@ pub fn main(init: std.process.Init) !u8 {
     var runtime: ?[]const u8 = null;
     var gc_dir: ?[]const u8 = null;
     var gc: []const u8 = "perceus";
-    var ops_arg: []const u8 = "icmp-flip,arith-swap";
+    var ops_arg: ?[]const u8 = null;
     var skip: ?[]const u8 = null;
     var all_functions = false;
     var timeout_s: f64 = 10.0;
@@ -87,11 +90,15 @@ pub fn main(init: std.process.Init) !u8 {
     };
 
     var ops: std.ArrayList(zpit.Operator) = .empty;
-    var oi = mem.splitScalar(u8, ops_arg, ',');
-    while (oi.next()) |name| try ops.append(a, zpit.operatorByName(name) orelse {
-        try err.print("zpit: unknown operator {s}\n", .{name});
-        return 2;
-    });
+    if (ops_arg) |list| {
+        var oi = mem.splitScalar(u8, list, ',');
+        while (oi.next()) |name| try ops.append(a, zpit.operatorByName(name) orelse {
+            try err.print("zpit: unknown operator {s}\n", .{name});
+            return 2;
+        });
+    } else {
+        try ops.appendSlice(a, &zpit.all_operators);
+    }
 
     const timeout_ms: i64 = @intFromFloat(timeout_s * 1000);
     const h: zpit.Harness = if (mem.eql(u8, harness, "lli"))

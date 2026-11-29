@@ -165,10 +165,12 @@ In-progress items are marked as such; numbers are only those already committed o
 - **GC tests in Zig:** all new GC tests are written in Zig. Porting the existing C unit tests and Kotlin GC tests
   (byte-for-byte identical output, small tolerances only for timing/floating point), new regular API tests,
   mutation tests of the GC C code and `llvm-cov` coverage: in progress (branch `test/gc-zig-port`, not pushed).
-- **zpit** (formerly pitx; in progress): PIT-style mutation testing on the LLVM IR emitted by
-  `newkotlinc`. Lives in `zpit/`. Works only on IR copies. First operators: `icmp` predicate flip and integer `add`/`sub` swap;
-  a runner reports caught / survived / invalid mutants. Tests use standalone IR fixtures (conditions, arithmetic,
-  memory, branches/loops with timeouts, neutral mutations, invalid IR) rather than compiled programs.
+- **zpit** (formerly pitx): PIT-style mutation testing on the LLVM IR emitted by
+  `newkotlinc`. Lives in `zpit/`. Works only on IR copies. Operators: `icmp-flip`, `arith-swap`,
+  `const-step`, `remove-store`, `remove-call`, `br-swap`, `select-swap`. A runner reports caught /
+  survived / timeout / invalid mutants. Tests use standalone IR fixtures. Still planned: `negate`
+  (SSA rewrite), a multi-test runner, `!DILocation` emission from newkotlinc, optional post-`opt`
+  mode, and a CI score job.
 - **PIT for compiler code** (in progress, branch `mutation-tests`, not pushed): the compiler is Kotlin/Native,
   so PIT runs on a JVM build of the compiler sources against the golden tests (`mutation/jvm`); a source-level
   mutation script (`mutation/mutate.py`) covers native-only code. No scores published yet.
