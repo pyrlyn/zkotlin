@@ -25,3 +25,17 @@ bench/wasm/out/
 # Python bytecode caches
 __pycache__/
 *.py[cod]
+# Materialized pyrlyn/zgc pin (ensure_pkg.sh)
+native/gc/pkg/
+native/gc/zig-out-pkg/
+native/gc/zig
+native/gc/c/common
+native/gc/c/epoch
+native/gc/c/incremental
+native/gc/c/perceus
+native/gc/c/rc
+native/gc/c/compact
+native/gc/c/kxgc.h
+
+# Zig local package cache used while preparing the pin
+native/gc/zig-pkg/

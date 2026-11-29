@@ -33,7 +33,7 @@ the in-repo runtime, and uses the `opt` pinned by the repo's `mise.toml` unless 
 | --- | --- |
 | `NEWKOTLIN_RUNTIME` | Default `--runtime`. |
 | `NEWKOTLIN_GC` | Default `--gc`. |
-| `NEWKOTLIN_GC_DIR` | Caps / `kxgc.h` / C `gc.c` tree (default: `native/gc/c`). |
+| `NEWKOTLIN_GC_DIR` | Caps / `kxgc.h` / C `gc.c` tree (default: `native/gc/c`, filled by `native/gc/ensure_pkg.sh` from the pyrlyn/zgc pin). |
 | `NEWKOTLIN_GC_RUNTIME` | `zig` (default) or `c` — collector backend language. |
 | `NEWKOTLIN_GC_ZIG_LIB_DIR` | Directory with `libgc-<name>.a` (default: `native/gc/zig/zig-out/lib`). |
 | `NEWKOTLIN_GC_ZIG_WASM_LIB_DIR` | Same for `--target=wasm` and the `libgc-<name>.bc` of `--target=js` (default: `native/gc/zig/zig-out/wasm32-wasi/lib`). |

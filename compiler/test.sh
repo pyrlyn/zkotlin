@@ -10,6 +10,13 @@ kx_require_free_space || exit 1
 kx_wrap_toolchain || exit 1
 kx_probe_asan || exit 1
 [ -f bench/data/words.txt ] || python3 bench/gen_data.py >/dev/null
+# Materialize the zgc pin and prebuild native archives + wasm32 bitcode so
+# newkotlinc.kexe --target=js (which does not invoke bin/newkotlinc) finds them.
+zig_ver="$(command -v zig >/dev/null && zig version || true)"
+if [ "$zig_ver" = "0.17.1" ]; then
+  bash native/gc/ensure_pkg.sh || { echo "FAIL ensure_pkg"; exit 1; }
+  ( cd native/gc/zig && zig build gc-libs && zig build gc-bc -Dtarget=wasm32-wasi -p zig-out/wasm32-wasi ) || { echo "FAIL zig gc-libs/gc-bc"; exit 1; }
+fi
 out=compiler/build/test-tmp; rm -rf "$out"; mkdir -p "$out"; fail=0
 check() { if [ "$2" = "$3" ]; then echo "PASS $1"; else echo "FAIL $1: expected '$3', got '$2'"; fail=1; fi; }
 compiler/tests/toolchain-retry-test.sh || fail=1
@@ -144,7 +151,7 @@ NKC="$NKC" compiler/tests/leaks/run.sh || fail=1
 # - Zig 0.16.x: legacy C-via-Zig suite (native/gc/c/tests/zig; uses @cImport, not valid on 0.17).
 NKC_ABS="$(cd "$(dirname "$NKC")" && pwd)/$(basename "$NKC")"
 zig_ver="$(command -v zig >/dev/null && zig version || true)"
-if [ "$zig_ver" = "0.17.1" ]; then
+if [ "${zig_ver:-}" = "0.17.1" ]; then
   ( cd native/gc/zig && zig build test ) || fail=1
   ( export NKC="$NKC_ABS"; bash native/gc/c/tests/archive/run.sh ) || fail=1
 else

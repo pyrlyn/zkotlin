@@ -2,6 +2,7 @@
 # ZKotlin compiler launcher: builds compiler/build/newkotlinc.kexe on first use, then runs it.
 # Usage: bin/newkotlinc Main.kt -o main && ./main
 #
+# Ensures the pinned pyrlyn/zgc package is materialized (native/gc/ensure_pkg.sh), then
 # Zig GC backend (default NEWKOTLIN_GC_RUNTIME=zig / --gc-runtime=zig): always runs
 #   zig build gc-libs
 # so collector source changes rebuild into zig-out/lib/libgc-*.a (Zig cache = incremental).
@@ -12,7 +13,10 @@ root="$(cd "$(dirname "$0")/.." && pwd)"
 exe="$root/compiler/build/newkotlinc.kexe"
 [ -x "$exe" ] || "$root/compiler/build.sh" >&2 || exit 1
 export NEWKOTLIN_RUNTIME="${NEWKOTLIN_RUNTIME:-$root/compiler/runtime/runtime.c}"
-# Vendored C GC metadata/sources (caps, kxgc.h, optional --gc-runtime=c).
+# Pinned pyrlyn/zgc (kxgc) package: ensure_pkg.sh materializes it and writes the
+# native/gc/zig and native/gc/c/<collector> symlinks. Offline after the first fetch.
+"$root/native/gc/ensure_pkg.sh" || exit 1
+# C GC metadata/sources (caps, kxgc.h, optional --gc-runtime=c) from the pin.
 export NEWKOTLIN_GC_DIR="${NEWKOTLIN_GC_DIR:-$root/native/gc/c}"
 export NEWKOTLIN_GC_ZIG_LIB_DIR="${NEWKOTLIN_GC_ZIG_LIB_DIR:-$root/native/gc/zig/zig-out/lib}"
 # Default collector backend is Zig (experimental). Set NEWKOTLIN_GC_RUNTIME=c for the C collectors.
