@@ -17,7 +17,8 @@ fun compileToIr(src: String, sourceFile: String = DEBUG_DEFAULT_FILE, sourceDir:
     compilationContext.sourceFile = sourceFile
     compilationContext.sourceDir = sourceDir
     compilationContext.emitDebugInfo = emitDebugInfo
-    return try { compileInContext(src) } finally { compilationContext = previous }
+    // stripCombinedBindings is a source-load rewrite only (//@zk prefix, kn-block drop); prelude still uses Lexer directly.
+    return try { compileInContext(stripCombinedBindings(src)) } finally { compilationContext = previous }
 }
 
 private fun compileInContext(src: String): String {
