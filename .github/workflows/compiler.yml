@@ -49,6 +49,8 @@ jobs:
       - name: Build compiler
         run: ZKOTLIN_KN_FLAGS=-opt compiler/build.sh
       - name: compiler/test.sh
+        env:
+          KN_STRICT: "1"
         run: compiler/test.sh
       # --target=wasm: golden tests under node's WASI, the module size budget and the relative performance checks
       # (compiler/tests/wasm).
@@ -63,6 +65,41 @@ jobs:
       # a fixed one is reported so the baseline can shrink.
       - name: Upstream tests under --leak-check (against the baseline)
         run: python3 compiler/tests/upstream/run.py --leak-check --nkc compiler/build/zkotlinc.kexe --jobs 3 --baseline compiler/tests/upstream/leak-baseline-macos.txt
+  # Binding-generator --kn output, compiled and run with stock Kotlin/Native 2.4.21. A missing
+  # toolchain fails (KN_STRICT). This job is meant to be a required check of its own; the
+  # repository ruleset is not writable from this PR, so it must be added there separately.
+  kn:
+    name: kn.sh (Kotlin/Native 2.4.21)
+    runs-on: macos-26
+    timeout-minutes: 60
+    env:
+      KN_VERSION: "2.4.21"
+      KN_STRICT: "1"
+    steps:
+      - uses: actions/checkout@v7
+      - uses: mlugg/setup-zig@v2
+        with:
+          version: 0.17.1
+      - name: mimalloc (default allocator)
+        run: brew install mimalloc
+      - name: Pin matching Homebrew LLVM opt/clang
+        run: |
+          llvm_prefix="$(ls -d /opt/homebrew/opt/llvm@* /opt/homebrew/opt/llvm 2>/dev/null | sort -V | tail -1)"
+          test -n "$llvm_prefix" && test -x "$llvm_prefix/bin/opt" && test -x "$llvm_prefix/bin/clang"
+          echo "NK_OPT=$llvm_prefix/bin/opt" >> "$GITHUB_ENV"
+          echo "NK_CC=$llvm_prefix/bin/clang" >> "$GITHUB_ENV"
+      - name: Kotlin/Native toolchain
+        run: |
+          mkdir -p ~/.konan
+          curl -fsSL "https://github.com/JetBrains/kotlin/releases/download/v${KN_VERSION}/kotlin-native-prebuilt-macos-aarch64-${KN_VERSION}.tar.gz" | tar xz -C ~/.konan
+      - name: Build Zig GC static libs
+        run: |
+          bash native/gc/ensure_pkg.sh
+          ( cd native/gc/zig && zig build gc-libs )
+      - name: Build compiler
+        run: ZKOTLIN_KN_FLAGS=-opt compiler/build.sh
+      - name: compiler/tests/ffi/kn.sh
+        run: compiler/tests/ffi/kn.sh
   linux:
     runs-on: ubuntu-26.04
     timeout-minutes: 90
@@ -108,6 +145,8 @@ jobs:
       - name: Build compiler
         run: ZKOTLIN_KN_FLAGS=-opt compiler/build.sh
       - name: compiler/test.sh
+        env:
+          KN_STRICT: "1"
         run: compiler/test.sh
       - name: Upstream tests
         run: python3 compiler/tests/upstream/run.py --nkc compiler/build/zkotlinc.kexe --jobs 4
