@@ -3,7 +3,7 @@
 # Offline after the first `zig fetch` of this hash (Zig's global cache).
 set -euo pipefail
 gcdir="$(cd "$(dirname "$0")" && pwd)"
-HASH="kxgc-0.1.0-qQGyHlONBgC0JbNyS8igI8G1QdC6RIx7VN_p0ExiJIE3"
+HASH="kxgc-0.1.0-qQGyHj-NBgBNIKpm_Z6MfoQofQv4RxdvTBaBg2mfAPnu"
 zigbin="${ZIG:-}"
 if [ -z "$zigbin" ]; then
   if command -v zig >/dev/null 2>&1; then zigbin=$(command -v zig); else

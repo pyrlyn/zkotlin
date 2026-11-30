@@ -3,9 +3,8 @@
 ZKotlin does not vendor collector sources. It pins [pyrlyn/zgc](https://github.com/pyrlyn/zgc)
 (Zig package name `kxgc`) in [`build.zig.zon`](build.zig.zon) by commit and content hash.
 
-Current pin: `7d7a83572859d7395a5b3530b15a6303f240a5c6` (pyrlyn/zgc PR #14 head).
-**After that PR is squash-merged, move the pin to the merge commit and refresh the
-hash with `zig fetch`.** `KXGC_API_VERSION` is 1.
+Current pin: `5180e3625fddf86ec0a2e01efcc575c1d61318cf` (pyrlyn/zgc#14 squash-merge on main).
+`KXGC_API_VERSION` is 1.
 
 ## Why a Zig package, not a git submodule
 

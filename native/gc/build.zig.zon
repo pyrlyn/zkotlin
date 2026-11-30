@@ -12,11 +12,10 @@
         "ensure_pkg.sh",
     },
     .dependencies = .{
-        // pyrlyn/zgc PR #14 head (7d7a835). After that PR squash-merges, move this
-        // pin to the merge commit and re-run `zig fetch` to refresh the hash.
+        // pyrlyn/zgc#14 squash-merge on main (5180e36).
         .kxgc = .{
-            .url = "git+https://github.com/pyrlyn/zgc#7d7a83572859d7395a5b3530b15a6303f240a5c6",
-            .hash = "kxgc-0.1.0-qQGyHlONBgC0JbNyS8igI8G1QdC6RIx7VN_p0ExiJIE3",
+            .url = "git+https://github.com/pyrlyn/zgc#5180e3625fddf86ec0a2e01efcc575c1d61318cf",
+            .hash = "kxgc-0.1.0-qQGyHj-NBgBNIKpm_Z6MfoQofQv4RxdvTBaBg2mfAPnu",
         },
     },
 }

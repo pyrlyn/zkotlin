@@ -29,7 +29,7 @@ bin/zkotlinc /tmp/hello.kt -o /tmp/hello   # works from any directory
 - [Benchmarks](docs/benchmarks.md): running and comparing benchmarks, committed results.
 - [Architecture](compiler/docs/ARCHITECTURE.md): pipeline, key files, how to add a feature (start here to contribute).
 - [GC](native/gc/README.md), [STATUS.md](STATUS.md), [bench/table.md](bench/table.md), feature roadmap [#22](https://github.com/pyrlyn/zkotlin/issues/22).
-- GC is a pinned [pyrlyn/zgc](https://github.com/pyrlyn/zgc) package (`kxgc` in [`native/gc/build.zig.zon`](native/gc/build.zig.zon), currently zgc PR #14 head `7d7a835`; default `--gc-runtime=zig`). No git submodule and no vendored collector sources. See [`native/gc/README.md`](native/gc/README.md).
+- GC is a pinned [pyrlyn/zgc](https://github.com/pyrlyn/zgc) package (`kxgc` in [`native/gc/build.zig.zon`](native/gc/build.zig.zon), zgc#14 squash-merge `5180e36`; default `--gc-runtime=zig`). No git submodule and no vendored collector sources. See [`native/gc/README.md`](native/gc/README.md).
 
 ## License
 
