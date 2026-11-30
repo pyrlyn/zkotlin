@@ -30,6 +30,7 @@ internal fun targetPrelude(): String = "\n" + llvmTarget.header() +
     LIBC_SIGS.entries.joinToString("") { (n, sig) -> "declare ${llvmTarget.cType(sig.first)} @$n(${sig.second.joinToString(", ") { llvmTarget.cType(it) }})\n" }
 
 internal val PRELUDE = """@rt_argc = global i32 0
+@rt_argv = global ptr null
 ; `Unit?` non-null value: an object header with a huge refcount (retain/release never free it).
 @rt_unit_sentinel = internal global { i64, ptr } { i64 1125899906842624, ptr @vt.rt_unit }
 @vt.rt_unit = internal constant [1 x ptr] [ptr @rt_unit_rel]

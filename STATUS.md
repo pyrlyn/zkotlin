@@ -176,11 +176,9 @@ In-progress items are marked as such; numbers are only those already committed o
 - **PIT for compiler code** (in progress, branch `mutation-tests`, not pushed): the compiler is Kotlin/Native,
   so PIT runs on a JVM build of the compiler sources against the golden tests (`mutation/jvm`); a source-level
   mutation script (`mutation/mutate.py`) covers native-only code. No scores published yet.
-- **FFI prototype** (in progress, branch `feat/ffi-prototype`, not pushed): `external fun` declarations in
-  Kotlin become LLVM `declare`s; C implementations are linked with `--link <file.c|.o|.a|-l<lib>|-L<dir>>`
-  (repeatable). Round-trip test `compiler/tests/ffi` (Int, Long, Double, Boolean, Unit). Planned: benchmark
-  against Kotlin/Native cinterop (same C code, same iteration count, warm-up), binary size, peak memory, startup
-  time, many functions and large structs.
-- **FFI autogenerator** (planned): C header -> `clang -Xclang -ast-dump=json` -> Kotlin file with `external fun`
-  declarations and the matching `--link` setup. Prototype scope: one header in, one Kotlin file out; then
-  typedefs, structs, enums, constant macros and callbacks.
+- **FFI** (in tree): `external fun` declarations become LLVM `declare`s; C implementations are linked with
+  `--link <file.c|.o|.a|-l<lib>|-L<dir>>` (repeatable). `main`'s `args[i]` reads `argv[i + 1]`. Tests in
+  `compiler/tests/ffi`. Benchmark: `bench/ffi/run.sh` (ZKotlin vs Kotlin/Native cinterop). See `compiler/docs/ffi.md`.
+- **FFI bindings generator**: `compiler/tools/kxbindgen` (Kotlin, compiled by zkotlinc; `kxbindgen.py` is the
+  reference). One header in, one file of `external fun` / `const val` out, via clang's JSON AST. `--kn` emits
+  `@SymbolName` / `COpaquePointer` for stock Kotlin/Native. Structs by value and callbacks are still comments.

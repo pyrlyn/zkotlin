@@ -67,12 +67,29 @@ for t in compiler/tests/ffi/ffi*.kt; do
   grep -q "leak-check: OK" "$out/$n.leak" || { echo "FAIL $n: leak: $(grep -v 'live=0' "$out/$n.leak" | head -3)"; fail=1; }
 done
 # kxbindgen: bindings generated from a C header, prepended to the program (one input file per compile).
-if python3 compiler/tools/kxbindgen.py compiler/tests/ffi/gen_demo.h -o "$out/gen_demo.bind.kt" >/dev/null; then
-  cat "$out/gen_demo.bind.kt" compiler/tests/ffi/gen_demo.main.kt > "$out/gen_demo.kt"
-  if "$NKC" "$out/gen_demo.kt" --link compiler/tests/ffi/gen_demo.c -o "$out/gen_demo" 2>"$out/gen_demo.err"; then
-    check kxbindgen "$("$out/gen_demo" 2>&1)" "$(cat compiler/tests/ffi/gen_demo.out)"
-  else echo "FAIL kxbindgen: compile: $(cat "$out/gen_demo.err")"; fail=1; fi
-else echo "FAIL kxbindgen: generator failed"; fail=1; fi
+# Python is the reference; the Kotlin port must compile and run to the same output. compare.sh diffs the text.
+bind_run() { # bind_run <label> <header> <main> <expected> <c-source> <generator...>
+  local label=$1 header=$2 main=$3 expect=$4 csrc=$5; shift 5
+  local stem; stem=$(basename "$header" .h)
+  if "$@" "$header" -o "$out/$stem.$label.kt" >/dev/null; then
+    cat "$out/$stem.$label.kt" "$main" > "$out/$stem.$label.all.kt"
+    if "$NKC" "$out/$stem.$label.all.kt" --link "$csrc" -o "$out/$stem.$label" 2>"$out/$stem.$label.err"; then
+      check "kxbindgen-$label" "$("$out/$stem.$label" 2>&1)" "$(cat "$expect")"
+    else echo "FAIL kxbindgen-$label: compile: $(cat "$out/$stem.$label.err")"; fail=1; fi
+  else echo "FAIL kxbindgen-$label: generator failed"; fail=1; fi
+}
+bind_run py compiler/tests/ffi/gen_demo.h compiler/tests/ffi/gen_demo.main.kt compiler/tests/ffi/gen_demo.out compiler/tests/ffi/gen_demo.c python3 compiler/tools/kxbindgen.py
+bind_run kt compiler/tests/ffi/gen_demo.h compiler/tests/ffi/gen_demo.main.kt compiler/tests/ffi/gen_demo.out compiler/tests/ffi/gen_demo.c compiler/tools/kxbindgen
+bind_run edge-py compiler/tests/ffi/fixtures/edge.h compiler/tests/ffi/fixtures/edge.main.kt compiler/tests/ffi/fixtures/edge.out compiler/tests/ffi/fixtures/edge.c python3 compiler/tools/kxbindgen.py
+bind_run edge-kt compiler/tests/ffi/fixtures/edge.h compiler/tests/ffi/fixtures/edge.main.kt compiler/tests/ffi/fixtures/edge.out compiler/tests/ffi/fixtures/edge.c compiler/tools/kxbindgen
+compiler/tests/ffi/compare.sh || fail=1
+compiler/tests/ffi/kn.sh || fail=1
+# args[i] (compiler/tests/cli is outside the golden glob: that loop does not pass argv).
+if "$NKC" --leak-check compiler/tests/cli/args.kt -o "$out/args" 2>"$out/args.err"; then
+  raw=$("$out/args" one 'two words' three 2>&1); rc=$?
+  check args "$(printf '%s\n' "$raw" | grep -v -e '^leak-check: ' -e '^region: ')" "$(printf '3\none\ntwo words\nthree')"
+  if [ $rc -ne 0 ]; then echo "FAIL args: exit $rc: $(printf '%s\n' "$raw" | grep leak-check | tr '\n' ' ')"; fail=1; fi
+else echo "FAIL args: compile: $(cat "$out/args.err")"; fail=1; fi
 bench() { # bench <label prefix> [compiler flags...]
   local pre=$1; shift
   while read -r case src key expected; do

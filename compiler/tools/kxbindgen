@@ -1,0 +1,13 @@
+#!/bin/bash
+# Launcher for the ZKotlin kxbindgen. Rebuilds the tool when its sources change.
+# The compiler is built with the C collector and malloc so Zig and mimalloc are not required to run it.
+set -euo pipefail
+root="$(cd "$(dirname "$0")/../.." && pwd)"
+exe="$root/compiler/build/kxbindgen"
+src="$root/compiler/tools/kxbindgen.kt"
+helper="$root/compiler/tools/kxspawn.c"
+if [ ! -x "$exe" ] || [ "$src" -nt "$exe" ] || [ "$helper" -nt "$exe" ]; then
+  mkdir -p "$root/compiler/build"
+  "$root/bin/zkotlinc" "$src" --gc-runtime=c --alloc malloc --link "$helper" -o "$exe"
+fi
+exec "$exe" "$@"

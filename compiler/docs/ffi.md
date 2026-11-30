@@ -47,13 +47,66 @@ the header is turned into plain `external fun` text instead, see kxbindgen below
 - C functions must not hold Kotlin references; there is no GC safepoint/thread-state contract yet (fine for
   the epoch GC's background thread since only scalars/raw pointers cross).
 
-## kxbindgen (prototype)
+## kxbindgen
 
-`compiler/tools/kxbindgen.py header.h -o bindings.kt [--link lib.c] [--cc clang] [-- clang args]` parses the
-header with clang's own JSON AST (`-Xclang -ast-dump=json`; no new dependency) and writes `external fun`s for
-functions with supported signatures, `const val`s for enum constants and integer `#define`s, and comments for
-what it skipped. ZKotlin compiles one input file, so prepend the bindings to the program
-(`cat bindings.kt main.kt > all.kt`). Test: `compiler/test.sh` (kxbindgen case, `tests/ffi/gen_demo.*`).
+```sh
+compiler/tools/kxbindgen header.h -o bindings.kt [--link lib.c] [--cc clang] [--kn] [-- clang args]
+python3 compiler/tools/kxbindgen.py header.h -o bindings.kt [--link lib.c] [--cc clang] [-- clang args]
+```
+
+Both tools parse the header with clang's own JSON AST (`clang -Xclang -ast-dump=json -fsyntax-only`; no new
+dependency) and write `external fun`s for functions with supported signatures, `const val`s for enum constants
+and integer `#define`s, and `// skipped:` comments for the rest. Only declarations in that header are bound,
+not declarations from its `#include`s. `--link` is recorded as `// kx-link:` (still passed to `zkotlinc` by
+hand). ZKotlin compiles one input file, so prepend the bindings (`cat bindings.kt main.kt > all.kt`).
+
+The Kotlin tool is `compiler/tools/kxbindgen.kt`, compiled and launched by `compiler/tools/kxbindgen`. It is
+written in the subset zkotlinc compiles. That subset can read files (`fopen` / `fread`) but cannot write a
+file, spawn a process, or resolve a path, so `compiler/tools/kxspawn.c` (linked only into the tool) does those
+three. There is no JSON library, so the tool has its own parser. `main(args: Array<String>)` already exposed
+`args.size` but did not index `args`; the compiler keeps `argv` (`@rt_argv`) and `args[i]` is `argv[i + 1]`
+copied into a String, which is what the tool's command line uses.
+
+The Python script is the reference. On `compiler/tests/ffi/gen_demo.h` and `compiler/tests/ffi/fixtures/*.h`
+the two outputs match except the tool name in the first comment (`compiler/tests/ffi/compare.sh` rewrites that
+one token before diffing). Three bugs are fixed in both, so the text stays aligned and `gen_demo` does not
+change:
+
+- a leading minus on a probed `#define` (`#define N -3` was emitted as `3`)
+- a return type that is a typedef (`int32_t` already worked; `typedef int32_t my_i32` did not, because the
+  function type often has no `desugaredQualType` — the tools follow `TypedefDecl`, up to 16 steps)
+- function and `const val` names that are Kotlin keywords are back-quoted (parameter names already were)
+
+Still skipped, on purpose: function-like macros, expressions (`(1+2)`, `+8`), a trailing comment on a macro,
+`unsigned char` / `short` (no `UByte` / `Short` in the supported set), structs by value, varargs, function
+pointers. `static inline` functions are emitted like any other function. Integer values are kept as decimal
+text, so a constant wider than 32 bits is a `Long` with an `L` suffix, matching Python's integers.
+
+### Stock Kotlin/Native (`--kn`)
+
+The default file is for ZKotlin. It does not compile on stock Kotlin/Native: a bare `external fun` is
+rejected (it wants `@SymbolName`), and `CPointer` is not a Kotlin/Native type. `@CName` exports a Kotlin
+function to C; it does not import one. `--kn` leaves the ZKotlin output alone and writes a second shape:
+
+```kotlin
+@file:Suppress("OPT_IN_USAGE_ERROR")
+@file:OptIn(kotlinx.cinterop.ExperimentalForeignApi::class)
+import kotlin.native.SymbolName
+import kotlinx.cinterop.COpaquePointer
+import kotlinx.cinterop.ExperimentalForeignApi
+@SymbolName("demo_add")
+external fun demo_add(a: Int, b: Int): Int
+```
+
+`CPointer` in that file is `COpaquePointer`. Link the C object with `kotlinc-native -linker-option file.o`
+(cinterop is not required). `compiler/tests/ffi/kn.sh` compiles and runs `gen_demo` and the edge fixture this
+way, and skips when `kotlinc-native` is not on the machine.
+
+### Tests
+
+`compiler/test.sh` runs both generators on `gen_demo` and on `fixtures/edge.h`, diffs them (`compare.sh`),
+runs `kn.sh`, and checks `args[i]` (`compiler/tests/cli/args.kt`, outside the `tests/*.kt` golden glob
+because that loop does not pass argv).
 
 Plan:
 1. Types: typedef chains via `desugaredQualType` (done), `char*` -> a future `CString` with explicit copy,
@@ -65,7 +118,7 @@ Plan:
 4. Macros: integer literals (done); expressions via the clang probe; function-like macros skipped.
 5. Callbacks: `staticCFunction`-like references to top-level Kotlin functions with scalar signatures (emit an
    exported `define` with the C ABI); closures need a context pointer and GC rooting.
-6. Naming: C names kept; Kotlin keywords back-quoted (done); optional prefix strip (`--strip-prefix demo_`).
+6. Naming: C names kept; Kotlin keywords back-quoted, including function and constant names (done); optional prefix strip (`--strip-prefix demo_`).
 7. Linking: `// kx-link:` header line (done); next have `zkotlinc` read it so no flags are needed.
 
 ## Benchmark
