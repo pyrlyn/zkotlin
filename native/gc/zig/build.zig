@@ -241,7 +241,7 @@ pub fn build(b: *std.Build) void {
         // Default install also places libs when `zig build` / `zig build install` runs.
         b.getInstallStep().dependOn(&install_lib.step);
 
-        // LLVM bitcode of the same library for newkotlinc --target=js, which links it with the program's IR and
+        // LLVM bitcode of the same library for zkotlinc --target=js, which links it with the program's IR and
         // translates the whole module to JavaScript (single-threaded collectors only).
         const bc_mod = b.createModule(.{
             .root_source_file = b.path(b.fmt("src/{s}.zig", .{g})),

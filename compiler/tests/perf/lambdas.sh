@@ -1,9 +1,9 @@
 #!/bin/bash
 # Compile time of a main with N distinct lambdas (closure classes discovered during code generation).
-# Usage: compiler/tests/perf/lambdas.sh [nkc] [N...]   (default: compiler/build/newkotlinc.kexe, 50 100 200 400)
+# Usage: compiler/tests/perf/lambdas.sh [nkc] [N...]   (default: compiler/build/zkotlinc.kexe, 50 100 200 400)
 set -e
 cd "$(dirname "$0")/../../.."
-NKC=${1:-compiler/build/newkotlinc.kexe}; shift || true
+NKC=${1:-compiler/build/zkotlinc.kexe}; shift || true
 SIZES=${*:-50 100 200 400}
 W=$(mktemp -d); trap 'rm -rf "$W"' EXIT
 for n in $SIZES; do

@@ -1,5 +1,5 @@
 #!/bin/bash
-# Runs one toolchain command (newkotlinc, clang) for the test suites and retries it only when the tool itself
+# Runs one toolchain command (zkotlinc, clang) for the test suites and retries it only when the tool itself
 # crashed, never when it reported an ordinary error. Usage: toolchain-retry.sh <tool> [args...]
 #
 # A crash is an exit by signal (status >= 128), or a failing exit whose stderr shows a crash or out-of-disk

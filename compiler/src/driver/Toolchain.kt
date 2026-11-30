@@ -1,6 +1,6 @@
 @file:OptIn(kotlinx.cinterop.ExperimentalForeignApi::class)
 
-package newkotlin
+package zkotlin
 
 import kotlinx.cinterop.*
 import platform.posix.*

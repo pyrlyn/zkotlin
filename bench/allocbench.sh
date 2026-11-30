@@ -6,9 +6,9 @@
 # jemalloc is used if found at $JEMALLOC_DIR or $(brew --prefix jemalloc)/lib; otherwise skipped.
 set -eu
 cd "$(dirname "$0")"
-export NEWKOTLIN_RUNTIME=${NEWKOTLIN_RUNTIME:-$PWD/../compiler/runtime/runtime.c}
+export ZKOTLIN_RUNTIME=${ZKOTLIN_RUNTIME:-${NEWKOTLIN_RUNTIME:-$PWD/../compiler/runtime/runtime.c}}
 name=${1:-alloc-compare}
-NKC=../compiler/build/newkotlinc.kexe; [ -x "$NKC" ] || ../compiler/build.sh >/dev/null
+NKC=../compiler/build/zkotlinc.kexe; [ -x "$NKC" ] || ../compiler/build.sh >/dev/null
 J=${JEMALLOC_DIR:-$(brew --prefix jemalloc 2>/dev/null)/lib}
 VARS="sys mi"; [ -f "$J/libjemalloc.dylib" ] || [ -f "$J/libjemalloc.so" ] && VARS="sys je mi"
 [ -f data/words.txt ] || python3 gen_data.py >/dev/null

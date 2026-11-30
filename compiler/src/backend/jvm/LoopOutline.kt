@@ -1,4 +1,4 @@
-package newkotlin.jvm
+package zkotlin.jvm
 
 /*
  * Loop outlining for the jvm target: every loop nested in another loop moves into a method of its own.

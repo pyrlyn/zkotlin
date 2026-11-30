@@ -18,8 +18,8 @@ ZKotlin vendors GC sources under `native/gc/` (no `compiler/gc` git submodule).
 ```sh
 cd native/gc/zig && zig build gc-libs          # libgc-{epoch,perceus,incremental,compact,rc}.a
 cd native/gc && zig build smoke                # Debug/ReleaseFast via -Doptimize=
-bin/newkotlinc Main.kt -o main                 # default --gc-runtime=zig
-bin/newkotlinc --gc-runtime=c Main.kt -o main  # C collector .c sources
+bin/zkotlinc Main.kt -o main                 # default --gc-runtime=zig
+bin/zkotlinc --gc-runtime=c Main.kt -o main  # C collector .c sources
 ```
 
 ## Modules
@@ -40,5 +40,5 @@ Zig port parity is incomplete vs C (see `zig/docs/zig-port.md`); defaulting to Z
 
 ## Archive freshness (`libgc-*.a`)
 
-- **`bin/newkotlinc`** (Zig backend): always runs `zig build gc-libs` (Zig **0.17.1**) before the compiler so changed collector sources rebuild incrementally. Pass `-Dgc=<name>` when `--gc` / `--gc=<name>` selects one collector; otherwise all of them. `--gc-runtime=c` skips Zig entirely.
-- **Direct `compiler/build/newkotlinc.kexe`**: does **not** invoke Zig. It links `$NEWKOTLIN_GC_ZIG_LIB_DIR/libgc-<name>.a` if present, otherwise errors with build instructions. There is no silent use of a missing archive, but a **stale** archive is possible if you edit Zig sources and call the `.kexe` without rebuilding — run `cd native/gc/zig && zig build gc-libs` (or use `bin/newkotlinc`) first.
+- **`bin/zkotlinc`** (Zig backend): always runs `zig build gc-libs` (Zig **0.17.1**) before the compiler so changed collector sources rebuild incrementally. Pass `-Dgc=<name>` when `--gc` / `--gc=<name>` selects one collector; otherwise all of them. `--gc-runtime=c` skips Zig entirely.
+- **Direct `compiler/build/zkotlinc.kexe`**: does **not** invoke Zig. It links `$ZKOTLIN_GC_ZIG_LIB_DIR/libgc-<name>.a` if present, otherwise errors with build instructions. There is no silent use of a missing archive, but a **stale** archive is possible if you edit Zig sources and call the `.kexe` without rebuilding — run `cd native/gc/zig && zig build gc-libs` (or use `bin/zkotlinc`) first.

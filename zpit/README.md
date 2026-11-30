@@ -13,5 +13,5 @@ cd zpit && zig build test                       # zpit's own tests (needs llvm-a
 zpit/ci.sh                                      # pinned fixtures + --score-min (the CI gate)
 ```
 
-`newkotlinc --emit-llvm` / `-S` attach `!DILocation` so a mutant can report `loc = "line L"` in the Kotlin source.
+`zkotlinc --emit-llvm` / `-S` attach `!DILocation` so a mutant can report `loc = "line L"` in the Kotlin source.
 Operators: `icmp-flip`, `arith-swap`, `const-step`, `remove-store`, `remove-call`, `br-swap`, `select-swap`, `negate`.

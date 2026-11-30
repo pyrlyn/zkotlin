@@ -1,18 +1,18 @@
 @file:OptIn(kotlinx.cinterop.ExperimentalForeignApi::class)
 
-package newkotlin
+package zkotlin
 
 import kotlinx.cinterop.*
 import platform.posix.*
 
-private const val USAGE = """usage: newkotlinc <input.kt> -o <output> [options]
+private const val USAGE = """usage: zkotlinc <input.kt> -o <output> [options]
   --target <t>         native (default; LLVM, native binary), js (JavaScript for node, via wasm32 LLVM IR; Zig GC
                        bitcode from the wasm32-wasi lib directory below), wasm (same LLVM IR for wasm32-wasi,
                        linked with ${'$'}NK_WASM_CC or `zig cc -target wasm32-wasi`; GC perceus, --alloc pool; Zig GC
-                       archives from native/gc/zig/zig-out/wasm32-wasi/lib or ${'$'}NEWKOTLIN_GC_ZIG_WASM_LIB_DIR),
+                       archives from native/gc/zig/zig-out/wasm32-wasi/lib or ${'$'}ZKOTLIN_GC_ZIG_WASM_LIB_DIR),
                        jvm (executable jar; LLVM IR translated to JVM
                        bytecode, needs java 21+; GC perceus, --gc-runtime c, --alloc pool)
-  --runtime <file.c>   C runtime to link (default: ${'$'}NEWKOTLIN_RUNTIME or compiler/runtime/runtime.c)
+  --runtime <file.c>   C runtime to link (default: ${'$'}ZKOTLIN_RUNTIME or compiler/runtime/runtime.c)
   --emit-llvm          also keep <output>.ll
   --minify             --target=js: minify the output with esbuild or bun (whichever is on PATH; NK_MINIFIER)
   --cc <clang>         C compiler/linker (default: ${'$'}NK_CC, Apple clang, newest mise conda:clang, else clang)
@@ -22,16 +22,16 @@ private const val USAGE = """usage: newkotlinc <input.kt> -o <output> [options]
                        (llvm, then newest llvm@N), mise conda:llvm-tools and llvm installs
   --no-opt             skip the opt step (clang -O3 -flto still optimizes)
   --leak-check         count live runtime objects; report at exit, exit 3 on a leak
-  --alloc <mimalloc|malloc|pool> object allocator: mimalloc (default; found via ${'$'}NEWKOTLIN_MIMALLOC_DIR,
+  --alloc <mimalloc|malloc|pool> object allocator: mimalloc (default; found via ${'$'}ZKOTLIN_MIMALLOC_DIR,
                        pkg-config or Homebrew), system malloc/free, or free-list pool
-  --gc <name>          collector name (also --gc=<name>; default: ${'$'}NEWKOTLIN_GC or epoch):
+  --gc <name>          collector name (also --gc=<name>; default: ${'$'}ZKOTLIN_GC or epoch):
                        epoch (deferred RC + background cycle collection; alias "default"),
                        perceus (RC + synchronous cycle collector), incremental (budgeted
                        cycle steps), compact (RC + small synchronous cycle collector, made for
                        --target=js), rc (RC only, cycles leak). Caps/metadata from native/gc/c/<name>/.
                        --target=js: compact by default; epoch is not available (no threads).
   --gc-runtime <zig|c> collector implementation language (also --gc-runtime=; default:
-                       ${'$'}NEWKOTLIN_GC_RUNTIME or zig). zig links native/gc/zig/zig-out/lib/libgc-<name>.a
+                       ${'$'}ZKOTLIN_GC_RUNTIME or zig). zig links native/gc/zig/zig-out/lib/libgc-<name>.a
                        (experimental Zig port); c links native/gc/c/<name>/gc.c. Only the collector
                        backend changes; compiler/runtime/runtime.c is always linked.
   --link <arg>         extra linker input for `external fun` (FFI): a .c/.o/.a file, -l<lib>, -L<dir> or a
@@ -44,16 +44,22 @@ private fun hasLib(dir: String): Boolean =
 private fun pkgConfigLibdir(): String? =
     if (onPath("pkg-config") == null) null else execLine(listOf("pkg-config", "--variable=libdir", "mimalloc"))
 
-/** Directory with libmimalloc: ${'$'}NEWKOTLIN_MIMALLOC_DIR, pkg-config, then Homebrew/system paths (incl. Debian multiarch). */
+/** `ZKOTLIN_<suffix>`, or the deprecated `NEWKOTLIN_<suffix>` if the new name is unset or empty. */
+internal fun envZk(suffix: String): String? {
+    getenv("ZKOTLIN_$suffix")?.toKString()?.takeIf { it.isNotEmpty() }?.let { return it }
+    return getenv("NEWKOTLIN_$suffix")?.toKString()?.takeIf { it.isNotEmpty() }
+}
+
+/** Directory with libmimalloc: ${'$'}ZKOTLIN_MIMALLOC_DIR, pkg-config, then Homebrew/system paths (incl. Debian multiarch). */
 private fun findMimalloc(): String? {
-    getenv("NEWKOTLIN_MIMALLOC_DIR")?.toKString()?.let { return if (hasLib(it)) it else null }
+    envZk("MIMALLOC_DIR")?.let { return if (hasLib(it)) it else null }
     pkgConfigLibdir()?.let { if (hasLib(it)) return it }
     return listOf("/opt/homebrew/opt/mimalloc/lib", "/usr/local/opt/mimalloc/lib", "/usr/local/lib", "/usr/lib",
         "/usr/lib/x86_64-linux-gnu", "/usr/lib/aarch64-linux-gnu", "/usr/lib64")
         .firstOrNull { hasLib(it) }
 }
 
-/** Collector used when neither --gc nor NEWKOTLIN_GC is given (and what --gc=default means). */
+/** Collector used when neither --gc nor ZKOTLIN_GC is given (and what --gc=default means). */
 const val DEFAULT_GC = "epoch"
 
 /** Collector for --target=wasm when none is given: synchronous cycle collection, no threads. */
@@ -67,7 +73,7 @@ const val WASM_ZIG_PREFIX = "zig-out/wasm32-wasi"
 data class Options(
     val input: String? = null, val output: String? = null,
     val runtime: String? = null, val target: Target = Target.NATIVE,
-    /** `--gc` / `--gc=` (null: ${'$'}NEWKOTLIN_GC or the target's default). */ val gc: String? = null,
+    /** `--gc` / `--gc=` (null: ${'$'}ZKOTLIN_GC or the target's default). */ val gc: String? = null,
     /** `--gc-runtime` / `--gc-runtime=` (null: not given on the command line). */ val gcRuntime: String? = null,
     val alloc: String? = null, val leakCheck: Boolean = false, val emitLl: Boolean = false, val onlyIr: Boolean = false,
     val minify: Boolean = false, val cc: String? = null, val cflags: String = "-O3 -flto", val opt: String? = null,
@@ -136,12 +142,12 @@ fun stripLto(cflags: String): String = cflags.split(' ', '\t').filter { it.isNot
 fun hasLto(cflags: String): Boolean = cflags.split(' ', '\t').any { it == "-flto" || it.startsWith("-flto=") }
 
 private fun usageExit(msg: String): Nothing {
-    fprintf(stderr, "newkotlinc: %s\n%s\n", msg, USAGE); exit(2); throw IllegalStateException()
+    fprintf(stderr, "zkotlinc: %s\n%s\n", msg, USAGE); exit(2); throw IllegalStateException()
 }
 
-/** The `newkotlinc` command; see docs/usage.md for the options. I/O failures of the driver ([CompileError]) exit 1. */
+/** The `zkotlinc` command; see docs/usage.md for the options. I/O failures of the driver ([CompileError]) exit 1. */
 fun main(args: Array<String>) {
-    try { compile(args) } catch (e: CompileError) { fprintf(stderr, "newkotlinc: error: %s\n", e.message); exit(1) }
+    try { compile(args) } catch (e: CompileError) { fprintf(stderr, "zkotlinc: error: %s\n", e.message); exit(1) }
 }
 
 /** Sets [hostTriple] for the machine the driver runs on (the IR used to name arm64 macOS everywhere). */
@@ -157,13 +163,13 @@ private fun compile(args: Array<String>) {
     detectHostTriple()
     if (o.help) { println(USAGE); return }
     val input = o.input; val output = o.output
-    val runtime = o.runtime ?: getenv("NEWKOTLIN_RUNTIME")?.toKString() ?: "compiler/runtime/runtime.c"
+    val runtime = o.runtime ?: envZk("RUNTIME") ?: "compiler/runtime/runtime.c"
     val target = o.target
-    if (getenv("NEWKOTLIN_NO_BORROW_FIELD_LOCALS")?.toKString()?.let { it.isNotEmpty() && it != "0" } == true) borrowFieldLocals = false
-    var gc = o.gc ?: getenv("NEWKOTLIN_GC")?.toKString()?.takeIf { it.isNotEmpty() }
-    // --gc-runtime given on the command line (bin/newkotlinc always exports NEWKOTLIN_GC_RUNTIME)
+    if (envZk("NO_BORROW_FIELD_LOCALS")?.let { it != "0" } == true) borrowFieldLocals = false
+    var gc = o.gc ?: envZk("GC")
+    // --gc-runtime given on the command line (bin/zkotlinc always exports ZKOTLIN_GC_RUNTIME)
     val gcRuntimeSet = o.gcRuntime != null
-    var gcRuntime = o.gcRuntime ?: getenv("NEWKOTLIN_GC_RUNTIME")?.toKString()?.takeIf { it.isNotEmpty() }
+    var gcRuntime = o.gcRuntime ?: envZk("GC_RUNTIME")
     var alloc = o.alloc; val leakCheck = o.leakCheck; val emitLl = o.emitLl; val onlyIr = o.onlyIr; val minify = o.minify
     var cflags = o.cflags; val optPath = o.opt; val noOpt = o.noOpt
     val links = o.links
@@ -180,7 +186,7 @@ private fun compile(args: Array<String>) {
     val wasm32 = wasm || target == Target.JS
     if (target == Target.JS) llvmTarget = LlvmTarget.JS32
     // wasm32-wasi has no threads (epoch collects in the background); js uses the compact collector.
-    // js without --gc / NEWKOTLIN_GC: compact, or rc when the program allocates no possibly cyclic object (below).
+    // js without --gc / ZKOTLIN_GC: compact, or rc when the program allocates no possibly cyclic object (below).
     val jsAutoGc = gc == null && target == Target.JS
     if (gc == null) gc = if (wasm) WASM_GC else if (target == Target.JS) JS_DEFAULT_GC else DEFAULT_GC
     if (gc == "default") gc = DEFAULT_GC // "default" names whatever the default collector is (epoch); old one: perceus
@@ -208,12 +214,12 @@ private fun compile(args: Array<String>) {
     if (output == null) usageExit("no output file (-o <output>)")
     // GC: caps/metadata and C sources under <gcDir>; Zig static libs under <zigLibDir>/libgc-<name>.a.
     // Only the collector backend is zig|c; runtime.c is always the shared ZKotlin runtime.
-    val gcDir = getenv("NEWKOTLIN_GC_DIR")?.toKString() ?: (runtime.substringBeforeLast('/', ".") + "/../../native/gc/c")
+    val gcDir = envZk("GC_DIR") ?: (runtime.substringBeforeLast('/', ".") + "/../../native/gc/c")
     // The collector name is validated before its caps are read (it is a path component).
     fun checkGc(name: String): Boolean {
         if (name.isEmpty() || '/' in name || name == "." || name == "..") { fprintf(stderr, "unknown --gc %s\n", name); exit(2); return false }
         if (access("$gcDir/$name/caps", F_OK) != 0 && access("$gcDir/$name/gc.c", F_OK) != 0) {
-            fprintf(stderr, "unknown --gc %s: no %s/%s/caps or %s/%s/gc.c (set NEWKOTLIN_GC_DIR or use bin/newkotlinc)\n", name, gcDir, name, gcDir, name)
+            fprintf(stderr, "unknown --gc %s: no %s/%s/caps or %s/%s/gc.c (set ZKOTLIN_GC_DIR or use bin/zkotlinc)\n", name, gcDir, name, gcDir, name)
             exit(2); return false
         }
         return true
@@ -233,7 +239,7 @@ private fun compile(args: Array<String>) {
     // Same IR for compact and rc (neither defers RC); only the linked collector differs.
     if (jsAutoGc && !allocatesCyclic(ir)) { gc = JS_ACYCLIC_GC; if (!checkGc(gc)) return }
     // wasm32 archives (wasm) and bitcode (js) live under their own prefix so they never replace the host ones in zig-out/lib.
-    val zigLibDir = getenv(if (wasm32) "NEWKOTLIN_GC_ZIG_WASM_LIB_DIR" else "NEWKOTLIN_GC_ZIG_LIB_DIR")?.toKString()
+    val zigLibDir = envZk(if (wasm32) "GC_ZIG_WASM_LIB_DIR" else "GC_ZIG_LIB_DIR")
         ?: (runtime.substringBeforeLast('/', ".") + "/../../native/gc/zig/" + (if (wasm32) WASM_ZIG_PREFIX else "zig-out") + "/lib")
     val gcFlags = if (access("$gcDir/$gc/config.sh", F_OK) == 0) {
         exec(listOf("sh", "$gcDir/$gc/config.sh"), Io.Capture).takeIf { it.status == 0 }
@@ -256,10 +262,10 @@ private fun compile(args: Array<String>) {
         val lib = "$zigLibDir/libgc-$gc.a"
         if (access(lib, F_OK) != 0) {
             fprintf(stderr, "error: Zig GC archive missing: %s\n" +
-                "Direct newkotlinc.kexe does not rebuild libs. Use bin/newkotlinc (runs zig build gc-libs), or\n" +
+                "Direct zkotlinc.kexe does not rebuild libs. Use bin/zkotlinc (runs zig build gc-libs), or\n" +
                 "cd native/gc/zig && zig build gc-libs%s  (Zig 0.17.1), or set %s, or --gc-runtime=c\n", lib,
                 if (wasm) " -Dtarget=wasm32-wasi -p $WASM_ZIG_PREFIX" else "",
-                if (wasm) "NEWKOTLIN_GC_ZIG_WASM_LIB_DIR" else "NEWKOTLIN_GC_ZIG_LIB_DIR")
+                if (wasm) "ZKOTLIN_GC_ZIG_WASM_LIB_DIR" else "ZKOTLIN_GC_ZIG_LIB_DIR")
             exit(1); return
         }
         // libgc is LLVM machine code: Clang LTO cannot inspect a Zig archive.
@@ -282,7 +288,7 @@ private fun compile(args: Array<String>) {
         val dir = findMimalloc() ?: run {
             remove(ll)
             fprintf(stderr, "error: mimalloc not found (default --alloc mimalloc). Install it (brew install mimalloc), " +
-                "set NEWKOTLIN_MIMALLOC_DIR to the directory containing libmimalloc, or use --alloc malloc\n")
+                "set ZKOTLIN_MIMALLOC_DIR to the directory containing libmimalloc, or use --alloc malloc\n")
             exit(1); return
         }
         listOf("-L$dir", "-lmimalloc", "-Wl,-rpath,$dir")

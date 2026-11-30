@@ -95,7 +95,7 @@ internal fun NativeBackend.dbgMetadata(): String {
     head.append("!$DEBUG_ID_FLAG_INFO = !{i32 $DEBUG_FLAG_INFO_BEHAVIOR, !\"Debug Info Version\", i32 $DEBUG_INFO_VERSION}\n")
     head.append("!$DEBUG_ID_EMPTY = !{}\n")
     head.append("!$DEBUG_ID_FILE = !DIFile(filename: \"$file\", directory: \"$dir\")\n")
-    head.append("!$DEBUG_ID_CU = distinct !DICompileUnit(language: DW_LANG_C, file: !$DEBUG_ID_FILE, producer: \"newkotlinc\", ")
+    head.append("!$DEBUG_ID_CU = distinct !DICompileUnit(language: DW_LANG_C, file: !$DEBUG_ID_FILE, producer: \"zkotlinc\", ")
         .append("isOptimized: false, runtimeVersion: 0, emissionKind: LineTablesOnly, enums: !$DEBUG_ID_EMPTY)\n")
     head.append("!$DEBUG_ID_SUBTY = !DISubroutineType(types: !$DEBUG_ID_EMPTY)\n")
     return head.append(dbgDecls).toString()

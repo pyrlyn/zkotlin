@@ -1,4 +1,4 @@
-package newkotlin
+package zkotlin
 
 /**
  * Machine the LLVM IR emitted by [NativeBackend] is for. `--target=native`, `--target=wasm` and `--target=js` share

@@ -3,7 +3,7 @@
 # --target handling, and the benchmark sources, whose checksums must match Rust/Zig/Kotlin Native.
 set -u
 cd "$(dirname "$0")/.."
-NKC=${NKC:-compiler/build/newkotlinc.kexe}
+NKC=${NKC:-compiler/build/zkotlinc.kexe}
 [ -x "$NKC" ] || compiler/build.sh >/dev/null
 . compiler/tests/toolchain.sh
 kx_require_free_space || exit 1
@@ -95,7 +95,7 @@ G
 )
 bench ""
 # --target jvm (LLVM IR -> JVM bytecode): the golden tests and the benchmark checksums again, when java 21+ is on PATH.
-# It needs LLVM opt <= clang's version (NK_OPT, as bin/newkotlinc picks it from mise).
+# It needs LLVM opt <= clang's version (NK_OPT, as bin/zkotlinc picks it from mise).
 if command -v java >/dev/null 2>&1; then
   if [ -z "${NK_OPT:-}" ] && command -v mise >/dev/null 2>&1; then NK_OPT=$(mise which opt 2>/dev/null) && export NK_OPT; fi
   golden jvm_ --target jvm

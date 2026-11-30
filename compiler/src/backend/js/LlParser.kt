@@ -1,4 +1,4 @@
-package newkotlin
+package zkotlin
 
 /*
  * Reader for the textual LLVM IR that `opt` prints (the subset an optimized, linked ZKotlin program uses:

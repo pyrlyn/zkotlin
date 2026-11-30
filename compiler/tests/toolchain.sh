@@ -1,7 +1,7 @@
 # Sourced from the repo root by compiler/test.sh, compiler/tests/leaks/run.sh and native/gc/c/tests/archive/run.sh.
 #
 # Both suites run every compile serially, so the parallelism of the suites themselves is not a factor. What made
-# them flaky on a busy machine was the build volume filling up (other jobs' build output): clang and newkotlinc
+# them flaky on a busy machine was the build volume filling up (other jobs' build output): clang and zkotlinc
 # then fail or abort ("No space left on device", "mutex lock failed", "Uncaught Kotlin exception") and every
 # following test fails with them. kx_require_free_space turns that into one clear failure up front;
 # kx_wrap_toolchain retries a crashed compile (only a crash, see toolchain-retry.sh) and records it.
@@ -27,10 +27,10 @@ kx_wrap_toolchain() {
   root=$(pwd); dir="$root/compiler/build/toolchain"; mkdir -p "$dir" || return 1
   real_nkc="$(cd "$(dirname "$NKC")" && pwd)/$(basename "$NKC")"
   real_cc=${NK_CC:-$( [ -x /usr/bin/clang ] && echo /usr/bin/clang || command -v clang )}
-  printf '#!/bin/bash\nexec %q %q "$@"\n' "$root/compiler/tests/toolchain-retry.sh" "$real_nkc" > "$dir/newkotlinc"
+  printf '#!/bin/bash\nexec %q %q "$@"\n' "$root/compiler/tests/toolchain-retry.sh" "$real_nkc" > "$dir/zkotlinc"
   printf '#!/bin/bash\nexec %q %q "$@"\n' "$root/compiler/tests/toolchain-retry.sh" "$real_cc" > "$dir/cc"
-  chmod +x "$dir/newkotlinc" "$dir/cc"
-  export NKC="$dir/newkotlinc" NK_CC="$dir/cc" KX_TOOL_WRAPPED=1 KX_TOOL_WRAP_OWNER=$$
+  chmod +x "$dir/zkotlinc" "$dir/cc"
+  export NKC="$dir/zkotlinc" NK_CC="$dir/cc" KX_TOOL_WRAPPED=1 KX_TOOL_WRAP_OWNER=$$
   export KX_TOOL_RETRY_LOG=${KX_TOOL_RETRY_LOG:-$root/compiler/build/toolchain-retry.log}
   : > "$KX_TOOL_RETRY_LOG"
 }

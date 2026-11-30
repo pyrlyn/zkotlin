@@ -1,6 +1,6 @@
 # zpit: mutation testing on ZKotlin LLVM IR
 
-zpit is to the ZKotlin compiler what PIT is to JVM bytecode. It mutates the LLVM IR that `newkotlinc` emits,
+zpit is to the ZKotlin compiler what PIT is to JVM bytecode. It mutates the LLVM IR that `zkotlinc` emits,
 not the Kotlin sources. Each mutant is relinked and run, and zpit checks whether the tests notice.
 It answers two questions:
 - Which compiled behaviour is not pinned down by the golden tests (survivors = coverage gaps)?
@@ -12,7 +12,7 @@ zpit works on temporary copies only; sources and input `.ll` files are never mod
 ## Pipeline
 
 ```
-newkotlinc --emit-llvm --no-opt  ──>  X.ll  (+ baseline run, must equal tests/X.out)
+zkotlinc --emit-llvm --no-opt  ──>  X.ll  (+ baseline run, must equal tests/X.out)
         │
         ▼
 llvm-as (verify input)  ── invalid ──> reject (exit 2, "invalid input IR")
@@ -75,7 +75,7 @@ for the `sub` temporary). The `.ll` text format plus `llvm-as` verification is e
 
 Every mutant records its IR line and enclosing function (`k.<name>` = user code, `m.`/`k.ext$` = prelude).
 If the IR carries `!dbg !N` and `!N = !DILocation(line: L, ...)`, the mutant gets `loc = "line L"`.
-`newkotlinc --emit-llvm` and `newkotlinc -S` emit line-tables-only debug info (`DICompileUnit` with
+`zkotlinc --emit-llvm` and `zkotlinc -S` emit line-tables-only debug info (`DICompileUnit` with
 `emissionKind: LineTablesOnly`, one `DISubprogram` per user-facing function, `!dbg` on instructions
 that have a source line). Ordinary compiles (no `--emit-llvm` / `-S`) stay unchanged, so existing
 golden, wasm-size, and in-process `compileToIr` tests are not affected. Metadata ids start at 100 so

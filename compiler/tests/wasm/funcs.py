@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Function names and code sizes of a wasm module that has a name section (newkotlinc --target=wasm with
+"""Function names and code sizes of a wasm module that has a name section (zkotlinc --target=wasm with
 NK_WASM_CC=compiler/tests/wasm/cc-names.sh). Usage: funcs.py module.wasm -> lines "<bytes> <name>", largest first."""
 import sys
 

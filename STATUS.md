@@ -2,7 +2,7 @@
 
 ## Rows
 - Rust (rustc/cargo, opt-level 3), Zig 0.16 (ReleaseFast), Kotlin Native 2.4.21 (`-opt`).
-- ZKotlin compiler (Kotlin -> LLVM, ours): `compiler/` — newkotlinc, written in Kotlin (Kotlin/Native 2.4.21, debug build), emits LLVM IR text and links with `clang -O3 -flto` + `compiler/runtime/runtime.c`. Compiles the same `Main.kt` sources unchanged; all checksums match.
+- ZKotlin compiler (Kotlin -> LLVM, ours): `compiler/` — zkotlinc, written in Kotlin (Kotlin/Native 2.4.21, debug build), emits LLVM IR text and links with `clang -O3 -flto` + `compiler/runtime/runtime.c`. Compiles the same `Main.kt` sources unchanged; all checksums match.
 - `bench/zigjit/` is the old ZigJit participant, unused now (kept; deleting needs Ivan's yes).
 
 ## Cases (every program prints `checksum=` / `sum=` and `nanos=` for the timed kernel)
@@ -126,18 +126,18 @@ Kernel time ns (in-process clock), peak RSS (`/usr/bin/time -l`), CPU % = (user+
 cd bench   # benchmark commands below run from bench/; compiler/ paths are ../compiler there
 ./build.sh                         # all cases; generates data/ if missing
 ALL=1 CASES="alloc recursion file" ./run.sh && ./summarize.sh
-../compiler/build.sh && ../compiler/test.sh        # build newkotlinc (debug), run compiler tests
-ONLY=newkotlin ./build.sh                      # -> kllvm/<case>, kllvm/bench_kllvm (KLLVM_COMPILER overrides)
+../compiler/build.sh && ../compiler/test.sh        # build zkotlinc (debug), run compiler tests
+ONLY=zkotlin ./build.sh                      # -> kllvm/<case>, kllvm/bench_kllvm (KLLVM_COMPILER overrides)
 ./run.sh && ./summarize.sh                     # NewKotlin rows only
-../bin/newkotlinc X.kt -o X --emit-llvm --cflags "-O2"   # inspect IR / try flags
+../bin/zkotlinc X.kt -o X --emit-llvm --cflags "-O2"   # inspect IR / try flags
 ```
 Then copy the NewKotlin rows into `bench/table.md`.
 
 ## Status 2026-10-29
 - Cases: sum, alloc, recursion, file, strings, hashmap, sort, nbody, matmul, dispatch, closures, trees, free, refpass, cycles, lru, bigheap (Rust/Zig/Kotlin; Kotlin built by Kotlin Native and ZKotlin compiler).
 - ZKotlin compiler: frontend (`compiler/src/frontend`) + compile-time backends (`compiler/src/backend/{native,js,wasm,jvm}`); `--target=native` default; `--target=wasm` reuses the native backend (see the pipeline note above); `--target=js` implemented (LLVM IR -> JS, docs/js-target.md); `--target=jvm` implemented (all golden tests and bench checksums pass; bench/jvm/run.sh).
-- Allocation: mimalloc default (`--alloc mimalloc`, found via `$NEWKOTLIN_MIMALLOC_DIR`, pkg-config or Homebrew; `brew install mimalloc`; clear error if missing), `--alloc malloc` (system) and `--alloc pool` optional. Leak tests: leak-count on the default build; ASan and macOS `leaks` on `--alloc malloc` builds. Benchmarks: see README.md.
-- Memory manager: `native/gc/c` behind `kxgc.h`, selected with `newkotlinc --gc=epoch|perceus|incremental|compact|rc`
+- Allocation: mimalloc default (`--alloc mimalloc`, found via `$ZKOTLIN_MIMALLOC_DIR`, pkg-config or Homebrew; `brew install mimalloc`; clear error if missing), `--alloc malloc` (system) and `--alloc pool` optional. Leak tests: leak-count on the default build; ASan and macOS `leaks` on `--alloc malloc` builds. Benchmarks: see README.md.
+- Memory manager: `native/gc/c` behind `kxgc.h`, selected with `zkotlinc --gc=epoch|perceus|incremental|compact|rc`
   (default = epoch, `--gc=default` is an alias; perceus = RC + cycle collector, the pre-epoch default; compact =
   RC + small synchronous cycle collector, Zig only, the `--target=js` default). Tests: `native/gc/c/tests/zig` (`zig build ported`/`zig build gc`; legacy shell suite in `native/gc/c/tests/archive`); benchmarks: `bench/gc`.
 - **GC runtime backend (local `local/gc-extract-regression`):** default `--gc-runtime=zig` links `native/gc/zig/zig-out/lib/libgc-<name>.a` (experimental Zig port @2dea030 + ZKotlin patches + `runtime_host`); `--gc-runtime=c` compiles `native/gc/c/<name>/gc.c`. Shared `compiler/runtime/runtime.c` always. Zig port parity incomplete vs C (see `native/gc/zig/docs/zig-port.md`).
@@ -166,11 +166,11 @@ In-progress items are marked as such; numbers are only those already committed o
   (byte-for-byte identical output, small tolerances only for timing/floating point), new regular API tests,
   mutation tests of the GC C code and `llvm-cov` coverage: in progress (branch `test/gc-zig-port`, not pushed).
 - **zpit** (formerly pitx): PIT-style mutation testing on the LLVM IR emitted by
-  `newkotlinc`. Lives in `zpit/`. Works only on IR copies. Operators: `icmp-flip`, `arith-swap`,
+  `zkotlinc`. Lives in `zpit/`. Works only on IR copies. Operators: `icmp-flip`, `arith-swap`,
   `const-step`, `remove-store`, `remove-call`, `br-swap`, `select-swap`, `negate` (SSA insert of
   `sub 0, %v` before a use). A runner reports caught / survived / timeout / invalid mutants; `--suite`
   kills a shared-function mutant on the first test that notices it (PIT-style prioritisation).
-  `newkotlinc --emit-llvm` / `-S` emit `!DILocation` (line-tables-only). Optional `--post-opt` and a
+  `zkotlinc --emit-llvm` / `-S` emit `!DILocation` (line-tables-only). Optional `--post-opt` and a
   cached runtime/GC object for the link harness. CI: `.github/workflows/zpit.yml` runs `zpit/ci.sh`
   with a pinned-fixture score threshold. Tests use standalone IR fixtures (`cd zpit && zig build test`).
 - **PIT for compiler code** (in progress, branch `mutation-tests`, not pushed): the compiler is Kotlin/Native,

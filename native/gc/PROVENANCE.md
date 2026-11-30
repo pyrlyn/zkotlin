@@ -27,7 +27,7 @@ merge with the previous upstream commit as base keeps them).
 | `tests/native/suite.zig` | Tests for the patches above (`layoutCollect`, `rootBufferReuse`, the gray-record visit counts in `traversal`). |
 | `docs/zig-port.md` | ZKotlin notes (compact, `--target=js`). |
 
-ZKotlin wiring: `NEWKOTLIN_GC_DIR` → `native/gc/c`; default `--gc-runtime=zig` links `native/gc/zig/zig-out/lib/libgc-*.a`.
+ZKotlin wiring: `ZKOTLIN_GC_DIR` → `native/gc/c`; default `--gc-runtime=zig` links `native/gc/zig/zig-out/lib/libgc-*.a`.
 
 ## License
 

@@ -37,9 +37,9 @@ tasks.test {
 pitest {
     pitestVersion.set("1.30.2")
     junit5PluginVersion.set("1.2.3")
-    targetClasses.set(listOf("newkotlin.*"))
-    targetTests.set(listOf("newkotlin.mutation.*"))
-    excludedClasses.set(listOf("newkotlin.mutation.*"))
+    targetClasses.set(listOf("zkotlin.*"))
+    targetTests.set(listOf("zkotlin.mutation.*"))
+    excludedClasses.set(listOf("zkotlin.mutation.*"))
     // DEFAULTS = conditionals boundary, negate conditionals, math, increments, invert negatives, return values, void calls.
     mutators.set(listOf(System.getProperty("kx.pit.mutators") ?: "DEFAULTS"))
     threads.set((System.getProperty("kx.pit.threads") ?: "4").toInt())

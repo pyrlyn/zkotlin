@@ -1,4 +1,4 @@
-// Java runtime of the ZKotlin jvm target (newkotlinc --target jvm).
+// Java runtime of the ZKotlin jvm target (zkotlinc --target jvm).
 //
 // The translated program (one class, see compiler/src/backend/jvm/JvmBackend.kt) keeps the C memory model: pointers
 // are native addresses (long) accessed through jdk.internal.misc.Unsafe. This class provides what the C runtime
@@ -6,7 +6,7 @@
 // the translator calls for LLVM intrinsics. Every `public static` method named like a C function is callable from the
 // program; the compiler reads that list from this file. Single-threaded: the program runs on one thread.
 //
-// Build: javac --add-exports java.base/jdk.internal.misc=ALL-UNNAMED KxRt.java (done by newkotlinc; the jar
+// Build: javac --add-exports java.base/jdk.internal.misc=ALL-UNNAMED KxRt.java (done by zkotlinc; the jar
 // manifest carries Add-Exports, so `java -jar` needs no flags).
 
 import java.io.FileDescriptor;

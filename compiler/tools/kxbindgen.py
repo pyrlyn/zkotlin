@@ -7,7 +7,7 @@ The header is parsed by clang itself (`-Xclang -ast-dump=json -fsyntax-only`), s
 parser and no new dependency. Only declarations from <header.h> are bound (not from its #includes).
 Emitted: functions with C-scalar/pointer signatures, enum constants and integer #define macros as `const val`.
 Unsupported declarations (struct by value, varargs, function pointers, ...) are listed as comments.
-The link arguments are written to the file header (`// kx-link:`) for `newkotlinc --link`.
+The link arguments are written to the file header (`// kx-link:`) for `zkotlinc --link`.
 """
 import json, os, re, subprocess, sys
 

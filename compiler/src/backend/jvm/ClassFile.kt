@@ -1,6 +1,6 @@
-package newkotlin.jvm
+package zkotlin.jvm
 
-import newkotlin.CompileError
+import zkotlin.CompileError
 
 /*
  * Minimal JVM class file writer (no dependencies). Classes are written as version 49 (Java 5): the JVM verifies

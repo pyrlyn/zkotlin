@@ -1,6 +1,6 @@
 @file:OptIn(kotlinx.cinterop.ExperimentalForeignApi::class)
 
-package newkotlin
+package zkotlin
 
 import kotlinx.cinterop.*
 import kxproc.kx_fa_addclose
@@ -73,7 +73,7 @@ internal fun exec(argv: List<String>, stdout: Io = Io.Inherit, stderr: Io = Io.I
             if (capture) close(writeFd)
             if (rc != 0) {
                 if (capture) close(readFd)
-                if (stderr !is Io.Null && stderr !is Io.Capture) fprintf(platform.posix.stderr, "newkotlinc: cannot run %s: %s\n", argv[0], strerror(rc)?.toKString())
+                if (stderr !is Io.Null && stderr !is Io.Capture) fprintf(platform.posix.stderr, "zkotlinc: cannot run %s: %s\n", argv[0], strerror(rc)?.toKString())
                 return@memScoped Proc(127, "")
             }
             val out = ByteArrayBuilder()

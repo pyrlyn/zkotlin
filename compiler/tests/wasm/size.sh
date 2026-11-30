@@ -3,10 +3,10 @@
 # functions that must stay out of line or small (size-budget.txt), plus the KX_GC_STATS=1 report line. Needs Zig 0.17.1 and node. Exits 1 on any failure.
 cd "$(dirname "$0")/../../.."
 root=$PWD; d=compiler/tests/wasm
-NKC=${NKC:-$root/compiler/build/newkotlinc.kexe}
-export NEWKOTLIN_RUNTIME=${NEWKOTLIN_RUNTIME:-$root/compiler/runtime/runtime.c}
+NKC=${NKC:-$root/compiler/build/zkotlinc.kexe}
+export ZKOTLIN_RUNTIME=${ZKOTLIN_RUNTIME:-${NEWKOTLIN_RUNTIME:-$root/compiler/runtime/runtime.c}}
 out=$(mktemp -d); fail=0
-"$root/bin/newkotlinc" --gc-libs-only --target=wasm >/dev/null || exit 1
+"$root/bin/zkotlinc" --gc-libs-only --target=wasm >/dev/null || exit 1
 while read -r kind a b c; do
   case "$kind" in
     size)

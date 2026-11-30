@@ -1,6 +1,6 @@
-package newkotlin.jvm
+package zkotlin.jvm
 
-import newkotlin.CompileError
+import zkotlin.CompileError
 
 /*
  * Textual LLVM IR (as printed by `opt -S`) -> a small in-memory model for the JVM backend.
