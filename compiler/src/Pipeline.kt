@@ -11,9 +11,12 @@ private const val SUSPEND_MAIN_NAME = "kxSuspendMain"
  * merge the prelude and `Any` support, then generate code. The rewrites work on tokens, so string literals and
  * comments that merely contain `suspend fun main()` or `X.serializer()` are left alone.
  */
-fun compileToIr(src: String): String {
+fun compileToIr(src: String, sourceFile: String = DEBUG_DEFAULT_FILE, sourceDir: String = DEBUG_DEFAULT_DIR, emitDebugInfo: Boolean = false): String {
     val previous = compilationContext
     compilationContext = CompilationContext()
+    compilationContext.sourceFile = sourceFile
+    compilationContext.sourceDir = sourceDir
+    compilationContext.emitDebugInfo = emitDebugInfo
     return try { compileInContext(src) } finally { compilationContext = previous }
 }
 
