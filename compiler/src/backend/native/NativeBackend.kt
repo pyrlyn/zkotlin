@@ -684,26 +684,69 @@ class NativeBackend(internal val prog: Program, internal val genericClasses: Map
         funcs.append(allocas).append(body).append("}\n\n")
     }
 
+    /** C-ABI scalars and CPointer: the types an `external fun` or a `staticCFunction` target passes unchanged. */
+    internal val cAbiScalars = setOf<Ty>(Ty.I8, Ty.I32, Ty.I64, Ty.U32, Ty.U64, Ty.I1, Ty.F32, Ty.F64, Ty.RawPtr)
+
+    /** C `bool` is passed zero-extended; Byte is a signed char. */
+    internal fun cAbiParam(t: Ty) = when (t) { Ty.I1 -> "i1 zeroext"; Ty.I8 -> "i8 signext"; else -> t.llvm }
+    internal fun cAbiRet(t: Ty) = when (t) { Ty.I1 -> "zeroext i1"; Ty.I8 -> "signext i8"; else -> t.llvm }
+
     /**
      * `external fun`: `declare` the C symbol and a `@k.<name>` thunk that call sites use like any Kotlin function.
-     * The thunk is alwaysinline, so after opt the call is a direct C call. Only C-ABI scalars cross the boundary:
+     * The thunk is alwaysinline, so after opt the call is a direct C call. C-ABI scalars cross the boundary:
      * Byte/Int/Long/UInt/ULong/Boolean/Float/Double/Unit and CPointer (opaque pointer, never managed by the GC).
+     * A `String` parameter is passed as its NUL-terminated UTF-8 bytes (`const char *`), borrowed for the call: C must
+     * copy it to keep it. A `String` / `String?` result is a `const char *` copied into a new Kotlin String
+     * (`rt_str_from_c`, NULL becomes null); the C memory stays owned by C and is not freed.
      */
     internal fun genExtern(f: FunD) {
         val sig = sigs.getValue(f.name); line = f.line
         beginFunctionDbg("k.${f.name}", f.line)
-        val ok = setOf<Ty>(Ty.I8, Ty.I32, Ty.I64, Ty.U32, Ty.U64, Ty.I1, Ty.F32, Ty.F64, Ty.RawPtr)
-        sig.params.forEach { if (it !in ok) fail("external fun ${f.name}: parameter type $it is not supported (C scalars and CPointer only)") }
-        if (sig.ret !in ok && sig.ret != Ty.Unit) fail("external fun ${f.name}: return type ${sig.ret} is not supported (C scalars, CPointer, Unit)")
-        // C `bool` is passed zero-extended; Byte is a signed char.
-        fun cty(t: Ty) = when (t) { Ty.I1 -> "i1 zeroext"; Ty.I8 -> "i8 signext"; else -> t.llvm }
+        sig.params.forEach { if (it !in cAbiScalars && it != Ty.Str) fail("external fun ${f.name}: parameter type $it is not supported (C scalars, CPointer and String only)") }
+        if (sig.ret !in cAbiScalars && sig.ret != Ty.Unit && sig.ret != Ty.Str) fail("external fun ${f.name}: return type ${sig.ret} is not supported (C scalars, CPointer, String, Unit)")
         val ps = sig.params.mapIndexed { i, t -> "${t.llvm} %a$i" }
-        val cps = sig.params.mapIndexed { i, t -> "${cty(t)} %a$i" }
-        val cret = if (sig.ret == Ty.I1) "zeroext i1" else if (sig.ret == Ty.I8) "signext i8" else sig.ret.llvm
-        funcs.append("declare $cret @${f.name}(${sig.params.joinToString(", ") { cty(it) }})\n\n")
+        val cps = sig.params.mapIndexed { i, t -> "${cAbiParam(t)} %a$i" }
+        val cret = cAbiRet(sig.ret)
+        funcs.append("declare $cret @${f.name}(${sig.params.joinToString(", ") { cAbiParam(it) }})\n\n")
         funcs.append("define internal ${sig.ret.llvm} @k.${f.name}(${ps.joinToString(", ")}) alwaysinline nounwind${dbgSuffix()} {\nentry:\n")
-        if (sig.ret == Ty.Unit) funcs.append("  ").append(withDbg("call void @${f.name}(${cps.joinToString(", ")})")).append("\n  ").append(withDbg("ret void")).append("\n}\n\n")
-        else funcs.append("  ").append(withDbg("%r = call $cret @${f.name}(${cps.joinToString(", ")})")).append("\n  ").append(withDbg("ret ${sig.ret.llvm} %r")).append("\n}\n\n")
+        when (sig.ret) {
+            Ty.Unit -> funcs.append("  ").append(withDbg("call void @${f.name}(${cps.joinToString(", ")})")).append("\n  ").append(withDbg("ret void")).append("\n}\n\n")
+            Ty.Str -> {
+                funcs.append("  ").append(withDbg("%c = call ptr @${f.name}(${cps.joinToString(", ")})")).append("\n  ")
+                funcs.append(withDbg("%r = call ptr @rt_str_from_c(ptr %c)")).append("\n  ").append(withDbg("ret ptr %r")).append("\n}\n\n")
+            }
+            else -> funcs.append("  ").append(withDbg("%r = call $cret @${f.name}(${cps.joinToString(", ")})")).append("\n  ").append(withDbg("ret ${sig.ret.llvm} %r")).append("\n}\n\n")
+        }
+    }
+
+    /** Top-level functions already given a C-ABI entry point by [genStaticCFunction]. */
+    internal val cFunEntries = HashSet<String>()
+
+    /**
+     * `staticCFunction(::f)`: the address of a C-ABI entry point `@kx.cfun.f` that calls the top-level function `f`, as
+     * a CPointer C can call through a function pointer. `f` takes and returns C-ABI scalars or CPointer only, captures
+     * nothing, and must not throw into C (an exception that reaches the entry point ends the program).
+     */
+    internal fun genStaticCFunction(e: CallE): Val {
+        val a = e.args.singleOrNull()
+        if (a !is UnE || a.op != UnOp.REF || a.e !is NullL) fail("staticCFunction needs a reference to a top-level function: staticCFunction(::f)")
+        val name = a.ref!!
+        val fd = funDecls[name] ?: fail("staticCFunction: no top-level function '$name'")
+        if (name in Externs.names) fail("staticCFunction: '$name' is already a C function; pass it as CPointer from C")
+        if (fd.typeParams.isNotEmpty() || fd.recv != null) fail("staticCFunction: '$name' must have no type parameters or receiver")
+        val sig = sigs[name] ?: fail("staticCFunction: '$name' has no signature yet (give it explicit types)")
+        sig.params.forEach { if (it !in cAbiScalars) fail("staticCFunction: parameter type $it of '$name' is not a C-ABI scalar or CPointer") }
+        if (sig.ret !in cAbiScalars && sig.ret != Ty.Unit) fail("staticCFunction: return type ${sig.ret} of '$name' is not a C-ABI scalar, CPointer or Unit")
+        val entry = "@kx.cfun.$name"
+        if (cFunEntries.add(name)) {
+            val cps = sig.params.mapIndexed { i, t -> "${cAbiParam(t)} %a$i" }
+            val kps = sig.params.mapIndexed { i, t -> "${t.llvm} %a$i" }
+            val call = "call ${sig.ret.llvm} @k.$name(${kps.joinToString(", ")})"
+            val sb = StringBuilder("define internal ${cAbiRet(sig.ret)} $entry(${cps.joinToString(", ")}) {\nentry:\n")
+            if (sig.ret == Ty.Unit) sb.append("  $call\n  ret void\n}\n\n") else sb.append("  %r = $call\n  ret ${sig.ret.llvm} %r\n}\n\n")
+            funcs.append(sb)
+        }
+        return Val(entry, Ty.RawPtr)
     }
 
     internal fun declare(name: String, t: Ty, isVar: Boolean, ownsRef: Boolean): Local {
@@ -2463,6 +2506,7 @@ class NativeBackend(internal val prog: Program, internal val genericClasses: Map
         if (callee is MemberE && !callee.safe && callee.recv is NameE && (callee.recv).n == "super") return superCall(callee.n, e)
         val qn = flatten(callee)
         if (qn != null && qn in NANOS) return Val(emitT("call i64 @rt_nanos()"), Ty.I64)
+        if (callee is NameE && callee.n == "staticCFunction" && lookup(callee.n) == null && callee.n !in funDecls) return genStaticCFunction(e)
         if (qn != null && (qn == "kotlin.math.sqrt" || qn == "kotlin.math.abs")) return genNamedCall(qn, e)
         scopeFn(e)?.let { return genBlockBody(it, true) }
         if (callee is NameE && (callee.n == "\$typeHint" || callee.n == "\$classHint")) return Val("", Ty.Unit)
