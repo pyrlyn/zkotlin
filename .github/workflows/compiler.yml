@@ -3,10 +3,10 @@
 name: compiler
 on:
   pull_request:
-    paths: ["compiler/**", "native/gc/**", "bench/gc", "bench/wasm/**", "bin/newkotlinc", "mutation/**", ".github/workflows/compiler.yml"]
+    paths: ["compiler/**", "native/gc/**", "bench/gc", "bench/wasm/**", "bin/zkotlinc", "bin/newkotlinc", "mutation/**", ".github/workflows/compiler.yml"]
   push:
     branches: [main]
-    paths: ["compiler/**", "native/gc/**", "bench/gc", "bench/wasm/**", "bin/newkotlinc", "mutation/**", ".github/workflows/compiler.yml"]
+    paths: ["compiler/**", "native/gc/**", "bench/gc", "bench/wasm/**", "bin/zkotlinc", "bin/newkotlinc", "mutation/**", ".github/workflows/compiler.yml"]
 concurrency:
   group: compiler-${{ github.ref }}
   cancel-in-progress: true
@@ -47,7 +47,7 @@ jobs:
           bash native/gc/ensure_pkg.sh
           ( cd native/gc/zig && zig build gc-libs )
       - name: Build compiler
-        run: NEWKOTLIN_KN_FLAGS=-opt compiler/build.sh
+        run: ZKOTLIN_KN_FLAGS=-opt compiler/build.sh
       - name: compiler/test.sh
         run: compiler/test.sh
       # --target=wasm: golden tests under node's WASI, the module size budget and the relative performance checks
@@ -58,11 +58,11 @@ jobs:
       - name: Runtime unit tests
         run: compiler/tests/runtime/run.sh
       - name: Upstream tests
-        run: python3 compiler/tests/upstream/run.py --nkc compiler/build/newkotlinc.kexe --jobs 3
+        run: python3 compiler/tests/upstream/run.py --nkc compiler/build/zkotlinc.kexe --jobs 3
       # Known leaks are listed in leak-baseline-macos.txt: a new LEAK (or any other new non-PASS) fails the job,
       # a fixed one is reported so the baseline can shrink.
       - name: Upstream tests under --leak-check (against the baseline)
-        run: python3 compiler/tests/upstream/run.py --leak-check --nkc compiler/build/newkotlinc.kexe --jobs 3 --baseline compiler/tests/upstream/leak-baseline-macos.txt
+        run: python3 compiler/tests/upstream/run.py --leak-check --nkc compiler/build/zkotlinc.kexe --jobs 3 --baseline compiler/tests/upstream/leak-baseline-macos.txt
   linux:
     runs-on: ubuntu-26.04
     timeout-minutes: 90
@@ -106,11 +106,11 @@ jobs:
           bash native/gc/ensure_pkg.sh
           ( cd native/gc/zig && zig build gc-libs )
       - name: Build compiler
-        run: NEWKOTLIN_KN_FLAGS=-opt compiler/build.sh
+        run: ZKOTLIN_KN_FLAGS=-opt compiler/build.sh
       - name: compiler/test.sh
         run: compiler/test.sh
       - name: Upstream tests
-        run: python3 compiler/tests/upstream/run.py --nkc compiler/build/newkotlinc.kexe --jobs 4
+        run: python3 compiler/tests/upstream/run.py --nkc compiler/build/zkotlinc.kexe --jobs 4
   mutation-jvm:
     runs-on: ubuntu-26.04
     timeout-minutes: 30
@@ -124,4 +124,4 @@ jobs:
       # The JVM build compiles compiler/src (minus driver/); the order-independence test needs no C compiler.
       - name: Build and order-independence test
         working-directory: mutation/jvm
-        run: gradle --no-daemon test --tests 'newkotlin.mutation.GoldenTest.compilationOrderDoesNotAffectIr'
+        run: gradle --no-daemon test --tests 'zkotlin.mutation.GoldenTest.compilationOrderDoesNotAffectIr'

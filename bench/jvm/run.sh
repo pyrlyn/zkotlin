@@ -1,5 +1,5 @@
 #!/bin/bash
-# Speed and file size of `newkotlinc --target jvm` (LLVM IR -> JVM bytecode) against ZKotlin native,
+# Speed and file size of `zkotlinc --target jvm` (LLVM IR -> JVM bytecode) against ZKotlin native,
 # Kotlin/Native and Kotlin/JVM, on the bench sources (bench/kotlin, bench/cases/*/kotlin).
 #
 #   bench/jvm/run.sh [case...]      default: every case
@@ -8,8 +8,8 @@
 #   NOBUILD=1                       reuse the builds in bench/jvm/out
 #
 # Rows (equal-conditions policy of bench/build.sh: release builds, no -march/-mcpu=native):
-#   kxjvm     newkotlinc --target jvm: executable jar (sh prefix + jar), needs java 21+
-#   kxnative  newkotlinc with native defaults (builds the Zig GC libs: set ZIG to an official Zig 0.17.1)
+#   kxjvm     zkotlinc --target jvm: executable jar (sh prefix + jar), needs java 21+
+#   kxnative  zkotlinc with native defaults (builds the Zig GC libs: set ZIG to an official Zig 0.17.1)
 #   kn        Kotlin/Native kotlinc-native -opt
 #   kjvm      Kotlin/JVM kotlinc; java -Xss1g -cp <jar>:kotlin-stdlib.jar (posix/cinterop cases are skipped;
 #             -Xss1g matches the 1 GiB thread stack kxjvm runs main on, for the deep recursion case)
@@ -19,7 +19,7 @@
 set -u
 cd "$(dirname "$0")/.."
 root=$(cd .. && pwd)
-NKC=$root/bin/newkotlinc
+NKC=$root/bin/zkotlinc
 KN=${KONANC:-$HOME/.konan/kotlin-native-prebuilt-macos-aarch64-2.4.21/bin/kotlinc-native}
 KOTLINC=${KOTLINC:-$HOME/.local/share/mise/installs/kotlin/2.4.21/kotlinc/bin/kotlinc}
 STDLIB=$(dirname "$KOTLINC")/../lib/kotlin-stdlib.jar
@@ -94,8 +94,8 @@ kb() { awk -v n="$1" 'BEGIN{printf "%.0f", n/1024}'; }
     echo "$(date '+%Y-%m-%d'), $(sysctl -n machdep.cpu.brand_string 2>/dev/null), $(java -version 2>&1 | head -1)."
     echo "Median of $RUNS runs; built and run by bench/jvm/run.sh. Rows:"
     echo
-    echo "- kxjvm: newkotlinc --target jvm (Kotlin -> LLVM IR -> JVM bytecode), one executable jar"
-    echo "- kxnative: newkotlinc, native defaults"
+    echo "- kxjvm: zkotlinc --target jvm (Kotlin -> LLVM IR -> JVM bytecode), one executable jar"
+    echo "- kxnative: zkotlinc, native defaults"
     echo "- kn: Kotlin/Native kotlinc-native -opt"
     echo "- kjvm: Kotlin/JVM kotlinc + kotlin-stdlib.jar, java -Xss1g (cases using posix/cinterop: n/a)"
     echo

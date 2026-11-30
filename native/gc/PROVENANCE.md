@@ -12,7 +12,7 @@ hash with `zig fetch`.** `KXGC_API_VERSION` is 1.
 A submodule at `compiler/gc` was used briefly (#184) and replaced the same day (#185)
 because every build and CI checkout had to fetch it. A `build.zig.zon` URL plus
 content hash is fetched once into Zig's global cache; after that `zig build` and
-`bin/newkotlinc` are offline. `native/gc/ensure_pkg.sh` materializes the cached
+`bin/zkotlinc` are offline. `native/gc/ensure_pkg.sh` materializes the cached
 package at `native/gc/pkg` and writes the `native/gc/zig` and `native/gc/c/<collector>`
 symlinks the compiler and the path-adapted C tests already expect.
 

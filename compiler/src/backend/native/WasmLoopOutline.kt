@@ -1,4 +1,4 @@
-package newkotlin
+package zkotlin
 
 /**
  * `--target=wasm`: moves each loop nested in a loop of the program entry (`__main_argc_argv`, or `k.main` when opt

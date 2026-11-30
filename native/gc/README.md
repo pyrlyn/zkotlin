@@ -7,12 +7,12 @@ Collectors come from a pinned [pyrlyn/zgc](https://github.com/pyrlyn/zgc) packag
 native/gc/ensure_pkg.sh                 # fetch once, then offline; writes pkg/ + symlinks
 cd native/gc/zig && zig build gc-libs   # libgc-{epoch,perceus,incremental,compact,rc}.a
 cd native/gc && zig build smoke
-bin/newkotlinc Main.kt -o main          # default --gc-runtime=zig, --gc=epoch
-bin/newkotlinc --gc-runtime=c Main.kt -o main
+bin/zkotlinc Main.kt -o main          # default --gc-runtime=zig, --gc=epoch
+bin/zkotlinc --gc-runtime=c Main.kt -o main
 ```
 
-`bin/newkotlinc` calls `ensure_pkg.sh` and `zig build gc-libs` (or `gc-bc` for
-`--target=js`) itself. Direct `compiler/build/newkotlinc.kexe` does not.
+`bin/zkotlinc` calls `ensure_pkg.sh` and `zig build gc-libs` (or `gc-bc` for
+`--target=js`) itself. Direct `compiler/build/zkotlinc.kexe` does not.
 
 Toolchain: official **Zig 0.17.1**. The legacy C-via-Zig suite under `c/tests/zig`
 still expects Zig **0.16.x**.

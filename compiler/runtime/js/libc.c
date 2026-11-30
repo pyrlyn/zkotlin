@@ -1,4 +1,4 @@
-// libc subset for newkotlinc --target=js, compiled to wasm32 LLVM IR (wasi-libc headers; driver/JsDriver.kt) and
+// libc subset for zkotlinc --target=js, compiled to wasm32 LLVM IR (wasi-libc headers; driver/JsDriver.kt) and
 // translated to JavaScript together with the program, compiler/runtime/runtime.c and the GC. The rest of libc (stdio,
 // strings, time, exit) lives in compiler/runtime/js/runtime.js. Memory comes from js_sbrk (the end of the JS
 // ArrayBuffer heap).

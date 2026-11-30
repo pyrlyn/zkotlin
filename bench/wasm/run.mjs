@@ -1,4 +1,4 @@
-// Runs a wasm32-wasi module built by `newkotlinc --target=wasm` under Node's WASI (preview1).
+// Runs a wasm32-wasi module built by `zkotlinc --target=wasm` under Node's WASI (preview1).
 // Usage: node run.mjs <module.wasm> [args...]; the current directory is preopened (bench/data for the file case).
 import { WASI } from 'node:wasi';
 import { readFileSync } from 'node:fs';

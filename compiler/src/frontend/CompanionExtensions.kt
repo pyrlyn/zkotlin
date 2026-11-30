@@ -1,4 +1,4 @@
-package newkotlin
+package zkotlin
 
 // Token-level rewrite of companion extensions run before parsing (split out of Parser.kt).
 

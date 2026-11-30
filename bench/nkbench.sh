@@ -7,7 +7,7 @@
 # otherwise the working tree compiler is used.
 set -eu
 cd "$(dirname "$0")"
-export NEWKOTLIN_RUNTIME=${NEWKOTLIN_RUNTIME:-$PWD/../compiler/runtime/runtime.c}
+export ZKOTLIN_RUNTIME=${ZKOTLIN_RUNTIME:-${NEWKOTLIN_RUNTIME:-$PWD/../compiler/runtime/runtime.c}}
 name=$1; ref=${2:-}
 mkdir -p results/nk ../compiler/build/nk
 if [ -n "$ref" ]; then
@@ -19,15 +19,15 @@ if [ -n "$ref" ]; then
   # git), so the ref's native/gc and the launcher that builds those archives come along with compiler/.
   git -C "$(git rev-parse --show-toplevel)" archive "$sha" compiler native/gc bin | tar -x -C "$d"
   (cd "$d/compiler" && ./build.sh >/dev/null 2>&1) || { echo "nkbench: building the compiler at $ref failed" >&2; exit 1; }
-  "$d/bin/newkotlinc" --gc-libs-only ${NKFLAGS:-} >/dev/null 2>&1 || { echo "nkbench: building the GC libraries at $ref failed" >&2; exit 1; }
-  NKC=$d/compiler/build/newkotlinc.kexe; RT=$d/compiler/runtime/runtime.c
+  "$d/bin/zkotlinc" --gc-libs-only ${NKFLAGS:-} >/dev/null 2>&1 || { echo "nkbench: building the GC libraries at $ref failed" >&2; exit 1; }
+  NKC=$d/compiler/build/zkotlinc.kexe; RT=$d/compiler/runtime/runtime.c
 else
-  [ -x ../compiler/build/newkotlinc.kexe ] || ../compiler/build.sh >/dev/null
-  NKC=../compiler/build/newkotlinc.kexe; RT=../compiler/runtime/runtime.c
+  [ -x ../compiler/build/zkotlinc.kexe ] || ../compiler/build.sh >/dev/null
+  NKC=../compiler/build/zkotlinc.kexe; RT=../compiler/runtime/runtime.c
 fi
 [ -f data/words.txt ] || python3 gen_data.py >/dev/null
 cat data/words.txt > /dev/null
-gc=$(echo " ${NKFLAGS:-} " | grep -oE -- '--gc[= ][a-z0-9_-]+' | tail -1 | sed -E 's/--gc[= ]//'); gc=${gc:-${NEWKOTLIN_GC:-epoch}}
+gc=$(echo " ${NKFLAGS:-} " | grep -oE -- '--gc[= ][a-z0-9_-]+' | tail -1 | sed -E 's/--gc[= ]//'); gc=${gc:-${ZKOTLIN_GC:-${NEWKOTLIN_GC:-epoch}}}
 out=results/nk/$name.txt; : > "$out"
 echo "# $name ${ref:-working tree} $(date '+%Y-%m-%d %H:%M %Z') load: $(sysctl -n vm.loadavg)" >> "$out"
 # NKBENCH_BUILD_ONLY=1: only build (through the nkbuild.sh cache) and exit, nothing is run or recorded.

@@ -5,7 +5,7 @@
 set -eu
 here=$(cd "$(dirname "$0")" && pwd); root=$(cd "$here/.." && pwd)
 f=$1; gcs=$2; max=$3; jobs=${4:-1}; shift $(( $# < 4 ? $# : 4 ))
-[ -x "$root/compiler/build/newkotlinc.kexe" ] || "$root/compiler/build.sh"
+[ -x "$root/compiler/build/zkotlinc.kexe" ] || "$root/compiler/build.sh"
 work=${MUT_WORK:-$HOME/Grok/mutation-tests/runs}/kx-$(echo "$f" | tr / _)
 export TMPDIR=${TMPDIR:-$work/tmp}
 exec nice -n 10 python3 "$here/mutate.py" run --root "$root" --file "$f" --work "$work" --max "$max" --jobs "$jobs" \

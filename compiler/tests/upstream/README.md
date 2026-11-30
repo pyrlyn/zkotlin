@@ -4,7 +4,7 @@ Tests are imported automatically from JetBrains/kotlin (pinned commit) — never
 
 - `import.py` — sparse/blobless/shallow fetch at `PINNED_COMMIT`, selects single-file tests from
   `compiler/testData/codegen/{box,boxInline}`, `native/native.tests/testData`, `kotlin-native/backend.native/tests`,
-  applies `patches/<path>.patch`, runs everything on newkotlinc and keeps only PASSING tests in `box/` and `native/`;
+  applies `patches/<path>.patch`, runs everything on zkotlinc and keeps only PASSING tests in `box/` and `native/`;
   writes `manifest.json` (commit, every candidate with status/category/detail).
   `python3 compiler/tests/upstream/import.py [--cache DIR] [--nkc PATH]`
 - `run.py` — re-runs the kept tests: `python3 compiler/tests/upstream/run.py` (box tests: driver calls `box()`, pass = `OK`;

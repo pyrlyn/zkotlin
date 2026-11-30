@@ -1,4 +1,4 @@
-package newkotlin
+package zkotlin
 
 sealed class Ty {
     object I8 : Ty() { override fun toString() = "Byte" }

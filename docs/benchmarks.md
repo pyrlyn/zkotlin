@@ -3,7 +3,7 @@
 ```
 cd bench
 ./build.sh && ./round.sh && RESULTS=results/round ./summarize.sh   # all languages
-ONLY=newkotlin ./build.sh && ./run.sh && ./summarize.sh            # ZKotlin compiler rows only
+ONLY=zkotlin ./build.sh && ./run.sh && ./summarize.sh            # ZKotlin compiler rows only
 ./nkbench.sh mytest                                                 # -> bench/results/nk/mytest.txt
 ```
 

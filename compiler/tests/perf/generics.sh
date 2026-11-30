@@ -1,9 +1,9 @@
 #!/bin/bash
 # Compile time of N functions each using a distinct generic class instance (discovered during code generation).
-# Usage: compiler/tests/perf/generics.sh [nkc] [N...]   (default: compiler/build/newkotlinc.kexe, 25 50 100 200)
+# Usage: compiler/tests/perf/generics.sh [nkc] [N...]   (default: compiler/build/zkotlinc.kexe, 25 50 100 200)
 set -e
 cd "$(dirname "$0")/../../.."
-NKC=${1:-compiler/build/newkotlinc.kexe}; shift || true
+NKC=${1:-compiler/build/zkotlinc.kexe}; shift || true
 SIZES=${*:-25 50 100 200}
 W=$(mktemp -d); trap 'rm -rf "$W"' EXIT
 for n in $SIZES; do

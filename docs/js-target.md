@@ -1,6 +1,6 @@
 # `--target=js`: Kotlin -> LLVM IR -> JavaScript
 
-`newkotlinc --target=js Main.kt -o main.js` writes one JavaScript file that runs under node (`node main.js`).
+`zkotlinc --target=js Main.kt -o main.js` writes one JavaScript file that runs under node (`node main.js`).
 It reuses the whole native pipeline up to LLVM IR and translates the optimized IR to JavaScript, the way
 Emscripten's old "fastcomp" asm.js backend did: the same frontend, `NativeBackend`, `runtime.c` and garbage
 collector as the native target, so programs behave the same (same output, same checksums in `bench/`).
@@ -22,7 +22,7 @@ collector as the native target, so programs behave the same (same output, same c
    The runtime's datalayout gets native integer width `n32` only, so opt keeps loop counters in `i32`.
 3. `llvm-link` the runtime, libc, program and the Zig collector's wasm32 bitcode
    `native/gc/zig/zig-out/wasm32-wasi/lib/libgc-<gc>.bc` (`zig build gc-bc -Dgc=<gc> -Dtarget=wasm32-wasi
-   -p zig-out/wasm32-wasi` in `native/gc/zig`; `bin/newkotlinc` builds it; `$NEWKOTLIN_GC_ZIG_WASM_LIB_DIR` overrides
+   -p zig-out/wasm32-wasi` in `native/gc/zig`; `bin/zkotlinc` builds it; `$ZKOTLIN_GC_ZIG_WASM_LIB_DIR` overrides
    the directory). The bitcode is ReleaseSmall (about 12% less JavaScript); the hot helpers
    of `perceus` and `incremental` (`PtrStack.push`, the trial-deletion claims) are `inline fn`, so they run as fast as
    ReleaseFast.
@@ -43,7 +43,7 @@ collector as the native target, so programs behave the same (same output, same c
   `runtime.js` loses its comments and indentation. Locals are declared once per function (`let a,b,...;`, no
   initializers), and SSA values with disjoint live ranges share one variable of the same JS type (`allocateLocals`
   in `JsGen.kt`): fewer, recurring names, so gzip matches inlined copies of the same code. Constant-offset addresses (a field of an object in a variable) are
-  inlined into every load and store and folded into the heap index (`I32[p+20>>2]`). `JsBackend.translate(compact = false)` (`LL2JS_PRETTY=1` in the environment of `newkotlinc`) keeps
+  inlined into every load and store and folded into the heap index (`I32[p+20>>2]`). `JsBackend.translate(compact = false)` (`LL2JS_PRETTY=1` in the environment of `zkotlinc`) keeps
   LLVM names and one statement per line, for profiling.
 - `--minify` runs esbuild or bun (`NK_MINIFIER`, else whichever is on `PATH`) over the output: about 21% smaller
   raw and about 14% smaller gzipped on the bench cases (mostly runtime.js locals and expression rewrites).
@@ -83,7 +83,7 @@ collector as the native target, so programs behave the same (same output, same c
   enough (it usually pins the native target's opt to the C compiler's LLVM), then the usual search
   ([toolchain.md](toolchain.md)). `llvm-link` is taken from the same directory as `opt`.
 - `zig cc` (or `$NK_WASM_CC`, or `--cc`) compiling for wasm32-wasi; another target is rejected.
-- Collector: without `--gc` (and `NEWKOTLIN_GC`), `rc` when the program never allocates a possibly cyclic object
+- Collector: without `--gc` (and `ZKOTLIN_GC`), `rc` when the program never allocates a possibly cyclic object
   (no `rt_alloc_trace` call in its IR, see `allocatesCyclic` in `driver/JsDriver.kt`; nothing could reach a cycle
   collector, so plain reference counting behaves the same and drops the collector code), else `compact` (`native/gc/zig/src/compact.zig`: reference counting plus a small synchronous cycle
   collector, written for this target's size and speed); `incremental`, `perceus` and `rc` also work. `epoch` needs a

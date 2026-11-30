@@ -1,4 +1,4 @@
-package newkotlin
+package zkotlin
 
 /**
  * Library code written in ZKotlin compiler itself, merged into a program that uses it: ranges and progressions as values

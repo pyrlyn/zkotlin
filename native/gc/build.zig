@@ -64,5 +64,5 @@ pub fn build(b: *std.Build) void {
     const smoke = b.step("smoke", "Run C and Zig module smokes");
     smoke.dependOn(c_step);
     smoke.dependOn(zig_step);
-    // zig-runtime-smoke needs libgc-epoch.a; run it after `bin/newkotlinc --gc-libs-only`.
+    // zig-runtime-smoke needs libgc-epoch.a; run it after `bin/zkotlinc --gc-libs-only`.
 }
