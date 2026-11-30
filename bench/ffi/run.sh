@@ -5,8 +5,23 @@
 set -eu
 here="$(cd "$(dirname "$0")" && pwd)"; root="$here/../.."
 RUNS=${RUNS:-5}; MANY=${MANY:-1000}
-KN_HOME=${KN_HOME:-$HOME/.konan/kotlin-native-prebuilt-macos-aarch64-2.4.21}
-CC=${CC:-/usr/bin/clang}
+case "$(uname -s)" in
+  Darwin) kn_os=macos ;;
+  Linux) kn_os=linux ;;
+  *) echo "unsupported host OS: $(uname -s)" >&2; exit 1 ;;
+esac
+case "$(uname -m)" in
+  arm64|aarch64) kn_arch=aarch64 ;;
+  x86_64|amd64) kn_arch=x86_64 ;;
+  *) echo "unsupported host CPU: $(uname -m)" >&2; exit 1 ;;
+esac
+KN_HOME=${KN_HOME:-$HOME/.konan/kotlin-native-prebuilt-$kn_os-$kn_arch-2.4.21}
+CC=${CC:-clang}
+if [ "$(uname -s)" = "Darwin" ]; then
+  time_cmd() { /usr/bin/time -l "$@"; }
+else
+  time_cmd() { /usr/bin/time -v "$@"; }
+fi
 out=${OUT:-$root/compiler/build/ffi-bench}; rm -rf "$out"; mkdir -p "$out"
 python3 "$here/gen.py" "$out" "$MANY"
 "$CC" -O2 -c "$here/ffi_bench.c" -o "$out/ffi_bench.o"
@@ -28,34 +43,42 @@ printf '@file:OptIn(kotlinx.cinterop.ExperimentalForeignApi::class)\nimport fb.*
 for r in $(seq "$RUNS"); do
   for v in kx kn; do
     e="$out/$v"; [ -x "$e.kexe" ] && e="$e.kexe"
-    /usr/bin/time -l "$e" >"$out/$v.$r.out" 2>"$out/$v.$r.time"
+    time_cmd "$e" >"$out/$v.$r.out" 2>"$out/$v.$r.time"
   done
 done
 python3 - "$out" "$RUNS" <<'P'
 import sys, re, os, statistics as st, subprocess, time
 out, runs = sys.argv[1], int(sys.argv[2])
 def exe(v): return f"{out}/{v}.kexe" if os.path.exists(f"{out}/{v}.kexe") else f"{out}/{v}"
+def rss_bytes(tm):
+    # macOS `time -l` reports bytes; GNU `time -v` reports kibibytes.
+    m = re.search(r"(\d+)\s+maximum resident", tm)
+    if m: return int(m.group(1))
+    m = re.search(r"Maximum resident set size \(kbytes\):\s*(\d+)", tm)
+    if m: return int(m.group(1)) * 1024
+    raise SystemExit("no resident-set size in time output:\n" + tm)
 res = {}
 for v in ("kx", "kn"):
     d = {}
     for r in range(1, runs + 1):
         o = open(f"{out}/{v}.{r}.out").read(); tm = open(f"{out}/{v}.{r}.time").read()
         for k, x in re.findall(r"(\w+_ns)=([\d.]+)", o): d.setdefault(k, []).append(float(x))
-        d.setdefault("rss_mib", []).append(int(re.search(r"(\d+)\s+maximum resident", tm).group(1)) / 2**20)
+        d.setdefault("rss_mib", []).append(rss_bytes(tm) / 2**20)
         d.setdefault("check", []).append(re.search(r"check=(.*)", o).group(1))
     starts = []
     for _ in range(30):
         t = time.perf_counter(); subprocess.run([exe(v + "_start")], stdout=subprocess.DEVNULL); starts.append((time.perf_counter() - t) * 1000)
-    p = subprocess.run(["/usr/bin/time", "-l", exe(v + "_start")], capture_output=True, text=True)
+    time_bin = ["/usr/bin/time", "-l"] if sys.platform == "darwin" else ["/usr/bin/time", "-v"]
+    p = subprocess.run(time_bin + [exe(v + "_start")], capture_output=True, text=True)
     res[v] = {k: (st.median(x) if k != "check" else x[0]) for k, x in d.items()}
     res[v]["start_ms"] = st.median(starts)
-    res[v]["start_rss_mib"] = int(re.search(r"(\d+)\s+maximum resident", p.stderr).group(1)) / 2**20
+    res[v]["start_rss_mib"] = rss_bytes(p.stderr) / 2**20
     res[v]["size_kib"] = os.path.getsize(exe(v)) / 1024
     res[v]["start_size_kib"] = os.path.getsize(exe(v + "_start")) / 1024
 assert res["kx"]["check"] == res["kn"]["check"], (res["kx"]["check"], res["kn"]["check"])
 print(f"check: {res['kx']['check']} (identical)")
 print(f"{'metric':<16}{'ZKotlin':>12}{'K/N':>12}{'KX/KN':>8}")
-for k in ("add_ns", "scale_ns", "bigptr_ns", "many_ns", "rss_mib", "size_kib", "start_ms", "start_rss_mib", "start_size_kib"):
+for k in ("add_ns", "scale_ns", "bigptr_ns", "many_ns", "pt_ns", "cb_ns", "str_ns", "rss_mib", "size_kib", "start_ms", "start_rss_mib", "start_size_kib"):
     a, b = res["kx"][k], res["kn"][k]
     print(f"{k:<16}{a:>12.3f}{b:>12.3f}{a / b:>8.2f}")
 P
