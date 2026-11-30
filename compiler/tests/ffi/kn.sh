@@ -4,15 +4,27 @@
 set -u
 root="$(cd "$(dirname "$0")/../../.." && pwd)"
 cd "$root"
+# KN_HOME overrides. Otherwise use KN_VERSION (default 2.4.21, same pin as compiler/build.sh)
+# under ~/.konan. A glob of every prebuilt would pick the oldest install first.
 KN=""
+KN_VERSION=${KN_VERSION:-2.4.21}
 if [ -n "${KN_HOME:-}" ] && [ -x "$KN_HOME/bin/kotlinc-native" ]; then
   KN="$KN_HOME/bin/kotlinc-native"
-elif command -v kotlinc-native >/dev/null 2>&1; then
-  KN=$(command -v kotlinc-native)
 else
-  for c in "$HOME"/.konan/kotlin-native-prebuilt-*/bin/kotlinc-native; do
-    if [ -x "$c" ]; then KN=$c; break; fi
-  done
+  case "$(uname -s)" in Darwin) kn_os=macos;; Linux) kn_os=linux;; *) kn_os="";; esac
+  case "$(uname -m)" in arm64|aarch64) kn_arch=aarch64;; x86_64|amd64) kn_arch=x86_64;; *) kn_arch="";; esac
+  if [ -n "$kn_os" ] && [ -n "$kn_arch" ]; then
+    cand="$HOME/.konan/kotlin-native-prebuilt-$kn_os-$kn_arch-$KN_VERSION/bin/kotlinc-native"
+    [ -x "$cand" ] && KN=$cand
+  fi
+  if [ -z "$KN" ] && command -v kotlinc-native >/dev/null 2>&1; then
+    KN=$(command -v kotlinc-native)
+  fi
+  if [ -z "$KN" ]; then
+    for c in "$HOME"/.konan/kotlin-native-prebuilt-*/bin/kotlinc-native; do
+      if [ -x "$c" ]; then KN=$c; break; fi
+    done
+  fi
 fi
 if [ -z "$KN" ]; then
   echo "SKIP kxbindgen-kn: kotlinc-native not found"

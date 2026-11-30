@@ -100,7 +100,9 @@ external fun demo_add(a: Int, b: Int): Int
 
 `CPointer` in that file is `COpaquePointer`. Link the C object with `kotlinc-native -linker-option file.o`
 (cinterop is not required). `compiler/tests/ffi/kn.sh` compiles and runs `gen_demo` and the edge fixture this
-way, and skips when `kotlinc-native` is not on the machine.
+way, and skips when `kotlinc-native` is not on the machine. It uses `KN_HOME` when
+set, otherwise the Kotlin/Native release `KN_VERSION` (default 2.4.21, the same pin
+as `compiler/build.sh`) under `~/.konan`.
 
 ### Tests
 
@@ -126,3 +128,4 @@ Plan:
 `bench/ffi/run.sh` (RUNS=5, MANY=1000): ZKotlin `external fun` vs Kotlin/Native 2.4.21 cinterop (`-opt`), the same
 C object (`clang -O2`, no LTO, so neither side can inline the callee), 100M calls per case, warm-up, median of
 interleaved runs, results checked for equality. Also binary size, peak RSS, startup and compile time.
+Results from an Apple M3 Max (macOS 27.0.1, arm64) are in `bench/results/ffi/macos-arm64-m3max.md`.

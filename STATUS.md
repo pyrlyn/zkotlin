@@ -178,7 +178,7 @@ In-progress items are marked as such; numbers are only those already committed o
   mutation script (`mutation/mutate.py`) covers native-only code. No scores published yet.
 - **FFI** (in tree): `external fun` declarations become LLVM `declare`s; C implementations are linked with
   `--link <file.c|.o|.a|-l<lib>|-L<dir>>` (repeatable). `main`'s `args[i]` reads `argv[i + 1]`. Tests in
-  `compiler/tests/ffi`. Benchmark: `bench/ffi/run.sh` (ZKotlin vs Kotlin/Native cinterop). See `compiler/docs/ffi.md`.
+  `compiler/tests/ffi`. Benchmark: `bench/ffi/run.sh` (ZKotlin vs Kotlin/Native cinterop); results in `bench/results/ffi/`. See `compiler/docs/ffi.md`.
 - **FFI bindings generator**: `compiler/tools/kxbindgen` (Kotlin, compiled by zkotlinc; `kxbindgen.py` is the
   reference). One header in, one file of `external fun` / `const val` out, via clang's JSON AST. `--kn` emits
   `@SymbolName` / `COpaquePointer` for stock Kotlin/Native. Structs by value and callbacks are still comments.
