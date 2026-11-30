@@ -78,7 +78,7 @@ for v in ("kx", "kn"):
 assert res["kx"]["check"] == res["kn"]["check"], (res["kx"]["check"], res["kn"]["check"])
 print(f"check: {res['kx']['check']} (identical)")
 print(f"{'metric':<16}{'ZKotlin':>12}{'K/N':>12}{'KX/KN':>8}")
-for k in ("add_ns", "scale_ns", "bigptr_ns", "many_ns", "rss_mib", "size_kib", "start_ms", "start_rss_mib", "start_size_kib"):
+for k in ("add_ns", "scale_ns", "bigptr_ns", "many_ns", "pt_ns", "cb_ns", "str_ns", "rss_mib", "size_kib", "start_ms", "start_rss_mib", "start_size_kib"):
     a, b = res["kx"][k], res["kn"][k]
     print(f"{k:<16}{a:>12.3f}{b:>12.3f}{a / b:>8.2f}")
 P
