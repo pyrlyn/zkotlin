@@ -177,8 +177,12 @@ In-progress items are marked as such; numbers are only those already committed o
   so PIT runs on a JVM build of the compiler sources against the golden tests (`mutation/jvm`); a source-level
   mutation script (`mutation/mutate.py`) covers native-only code. No scores published yet.
 - **FFI** (in tree): `external fun` declarations become LLVM `declare`s; C implementations are linked with
-  `--link <file.c|.o|.a|-l<lib>|-L<dir>>` (repeatable). `main`'s `args[i]` reads `argv[i + 1]`. Tests in
-  `compiler/tests/ffi`. Benchmark: `bench/ffi/run.sh` (ZKotlin vs Kotlin/Native cinterop); results in `bench/results/ffi/`. See `compiler/docs/ffi.md`.
+  `--link <file.c|.o|.a|-l<lib>|-L<dir>>` (repeatable). `String` parameters are borrowed `const char *`;
+  `String` / `String?` results are copied with `rt_str_from_c`. `staticCFunction(::f)` exposes a top-level
+  function as a C function pointer. `main`'s `args[i]` reads `argv[i + 1]`. Tests in `compiler/tests/ffi`.
+  Benchmark: `bench/ffi/run.sh` (ZKotlin vs Kotlin/Native cinterop); results in `bench/results/ffi/`. See `compiler/docs/ffi.md`.
 - **FFI bindings generator**: `compiler/tools/kxbindgen` (Kotlin, compiled by zkotlinc; `kxbindgen.py` is the
   reference). One header in, one file of `external fun` / `const val` out, via clang's JSON AST. `--kn` emits
-  `@SymbolName` / `COpaquePointer` for stock Kotlin/Native. Structs by value and callbacks are still comments.
+  `@SymbolName` / `COpaquePointer` for stock Kotlin/Native. Opt-in `--strings`, `--structs`, `--callbacks`
+  cover `const char *`, struct views / by-value through a C shim, and synchronous callbacks; both generators
+  emit the same text. Default output without those flags is unchanged.
