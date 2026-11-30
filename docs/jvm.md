@@ -1,7 +1,7 @@
 # `--target jvm`
 
 ```bash
-bin/newkotlinc --target jvm hello.kt -o hello
+bin/zkotlinc --target jvm hello.kt -o hello
 ./hello                      # or: java <the launcher's JVM options> -jar hello
 ```
 
@@ -56,7 +56,7 @@ Defaults differ from native:
 program's IR), `<out>.linked.bc` (the linked module) and `<out>.opt.ll` (the module the backend translates).
 
 The tool versions must match. `opt` and `llvm-link` must not be newer than `clang`, since the IR from a newer LLVM
-uses a different `llvm.coro.end` signature. `bin/newkotlinc` takes `opt` from `mise.toml` (LLVM 21).
+uses a different `llvm.coro.end` signature. `bin/zkotlinc` takes `opt` from `mise.toml` (LLVM 21).
 
 ## Tests and benchmark
 

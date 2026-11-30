@@ -5,11 +5,11 @@
 set -u
 cd "$(dirname "$0")/.."
 REF=${1:-main}
-B=compiler/build/newkotlinc.kexe; [ -x "$B" ] || compiler/build.sh >/dev/null
+B=compiler/build/zkotlinc.kexe; [ -x "$B" ] || compiler/build.sh >/dev/null
 old=compiler/build/ab-ref; mkdir -p "$old" compiler/build/ab
 git archive "$REF" compiler | tar -x -C "$old"
 (cd "$old/compiler" && ./build.sh >/dev/null 2>&1) || { echo "cannot build $REF"; exit 1; }
-A=$old/compiler/build/newkotlinc.kexe
+A=$old/compiler/build/zkotlinc.kexe
 export BENCH_DATA=bench/data/words.txt; [ -f bench/data/words.txt ] || python3 bench/gen_data.py >/dev/null
 cat bench/data/words.txt > /dev/null
 echo "load: $(sysctl -n vm.loadavg)"

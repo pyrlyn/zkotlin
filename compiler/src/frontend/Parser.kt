@@ -1,4 +1,4 @@
-package newkotlin
+package zkotlin
 
 private val ASSIGN_OPS = setOf("=", "+=", "-=", "*=", "/=", "%=")
 private val IN_OPS = setOf("in", "!in")

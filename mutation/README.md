@@ -13,8 +13,8 @@ python3 mutation/mutate.py list --root . --file compiler/gc/epoch/gc.c --max 20 
 python3 mutation/report.py ~/Grok/mutation-tests/runs/kx-*                         # summary table
 ```
 
-- `gc-setup.sh` builds a mutant tree: copies of `compiler/gc` and `compiler/runtime` (newkotlinc
-  resolves the GC dir relative to the runtime), the prebuilt `compiler/build/newkotlinc.kexe` symlinked.
+- `gc-setup.sh` builds a mutant tree: copies of `compiler/gc` and `compiler/runtime` (zkotlinc
+  resolves the GC dir relative to the runtime), the prebuilt `compiler/build/zkotlinc.kexe` symlinked.
 - Tests: `compiler/gc/tests/archive/run.sh` with `GCS=<gcs>`: unit C tests, the Kotlin GC tests, `--leak-check`
   and ASan builds, the epoch queue, paced-free and madvise checks.
 - Operators: comparison flips (`== != < <= > >=`), `&&`/`||`, `+`/`-`, `++`/`--`, constants
@@ -55,7 +55,7 @@ of `compiler/src` except `driver/Main.kt` (posix file I/O, clang driver) is plai
 cd mutation/jvm
 gradle -Dkx.writeBaseline=true test           # once: every golden test through clang, records IR hashes
 gradle pitest                                 # report: build/reports/pitest/index.html (+ mutations.xml/csv)
-gradle pitest -Dkx.pit.classes='newkotlin.Lexer*' -Dkx.pit.threads=2 -Dkx.pit.mutators=STRONGER
+gradle pitest -Dkx.pit.classes='zkotlin.Lexer*' -Dkx.pit.threads=2 -Dkx.pit.mutators=STRONGER
 gradle pitest -Dkx.skip=name1,name2           # leave out golden tests that fail on the current main
 ```
 

@@ -1,4 +1,4 @@
-package newkotlin
+package zkotlin
 
 // LLVM module prelude of the native backend: TBAA metadata, target header and runtime declarations.
 

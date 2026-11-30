@@ -1,11 +1,11 @@
 @file:OptIn(kotlinx.cinterop.ExperimentalForeignApi::class)
 
-package newkotlin
+package zkotlin
 
 import kotlinx.cinterop.convert
 import kotlinx.cinterop.toKString
 import platform.posix.*
-import newkotlin.jvm.JvmBackend
+import zkotlin.jvm.JvmBackend
 
 /*
  * `--target jvm` link step. The program IR, compiler/runtime/runtime.c, the collector's gc.c and

@@ -12,7 +12,7 @@ python3 "$here/gen.py" "$out" "$MANY"
 "$CC" -O2 -c "$here/ffi_bench.c" -o "$out/ffi_bench.o"
 "$CC" -O2 -c "$out/many.c" -I"$out" -o "$out/many.o"
 ms() { python3 -c 'import time;print(int(time.time()*1000))'; }
-t=$(ms); "$root/bin/newkotlinc" "$out/kx.kt" --link "$out/ffi_bench.o" --link "$out/many.o" -o "$out/kx"; kx_ct=$(( $(ms) - t ))
+t=$(ms); "$root/bin/zkotlinc" "$out/kx.kt" --link "$out/ffi_bench.o" --link "$out/many.o" -o "$out/kx"; kx_ct=$(( $(ms) - t ))
 t=$(ms)
 "$KN_HOME/bin/cinterop" -def "$out/fb.def" -o "$out/fb" >/dev/null 2>&1
 "$KN_HOME/bin/kotlinc-native" -opt "$out/kn.kt" -l "$out/fb.klib" -linker-option "$out/ffi_bench.o" -linker-option "$out/many.o" -o "$out/kn" >/dev/null 2>&1
@@ -23,7 +23,7 @@ external fun fb_add(acc: Long, x: Long): Long
 fun main() { println(fb_add(1L, 2L)) }
 K
 printf '@file:OptIn(kotlinx.cinterop.ExperimentalForeignApi::class)\nimport fb.*\nfun main() { println(fb_add(1L, 2L)) }\n' > "$out/kn_start.kt"
-"$root/bin/newkotlinc" "$out/kx_start.kt" --link "$out/ffi_bench.o" -o "$out/kx_start"
+"$root/bin/zkotlinc" "$out/kx_start.kt" --link "$out/ffi_bench.o" -o "$out/kx_start"
 "$KN_HOME/bin/kotlinc-native" -opt "$out/kn_start.kt" -l "$out/fb.klib" -linker-option "$out/ffi_bench.o" -o "$out/kn_start" >/dev/null 2>&1
 for r in $(seq "$RUNS"); do
   for v in kx kn; do

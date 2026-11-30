@@ -1,4 +1,4 @@
-package newkotlin
+package zkotlin
 
 // Value/type model, lookup tables and restart signals shared by NativeBackend (split out of NativeBackend.kt).
 /** An SSA value (or constant) with its type. `owned` = caller holds a +1 reference (ref types only). */
@@ -82,7 +82,7 @@ internal val SIGNED_OPS = mapOf(BinOp.PLUS to "add", BinOp.MINUS to "sub", BinOp
  */
 var deferredRc = false
 
-/** Borrowed field-read locals (see `borrowableFieldLocal`); NEWKOTLIN_NO_BORROW_FIELD_LOCALS=1 turns them off (A/B, tests). */
+/** Borrowed field-read locals (see `borrowableFieldLocal`); ZKOTLIN_NO_BORROW_FIELD_LOCALS=1 turns them off (A/B, tests). */
 var borrowFieldLocals = true
 
 /** Lambda-with-receiver bodies with `this` added as first parameter; kept across code-generation restarts (stable ids). */

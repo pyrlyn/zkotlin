@@ -5,12 +5,12 @@
 # (XPASS when they pass: the listed failure is undefined behaviour that can pass by luck, so neither fails the run). Output files: $OUT (default a temp dir).
 cd "$(dirname "$0")/../../.."
 root=$PWD
-export NKC=${NKC:-$root/compiler/build/newkotlinc.kexe}
-export NEWKOTLIN_RUNTIME=${NEWKOTLIN_RUNTIME:-$root/compiler/runtime/runtime.c}
+export NKC=${NKC:-$root/compiler/build/zkotlinc.kexe}
+export ZKOTLIN_RUNTIME=${ZKOTLIN_RUNTIME:-${NEWKOTLIN_RUNTIME:-$root/compiler/runtime/runtime.c}}
 export OUT=${OUT:-$(mktemp -d)}
 export ROOT=$root
 # Zig GC archives for wasm32-wasi (default --gc-runtime=zig), built once before the parallel compiles.
-"$root/bin/newkotlinc" --gc-libs-only --target=wasm || exit 1
+"$root/bin/zkotlinc" --gc-libs-only --target=wasm || exit 1
 
 one() {
   local f=$1 b o out; b=$(basename "$f" .kt); o=${f%.kt}.out

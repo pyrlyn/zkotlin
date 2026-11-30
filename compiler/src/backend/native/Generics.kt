@@ -1,4 +1,4 @@
-package newkotlin
+package zkotlin
 
 /**
  * Generic classes are monomorphized: `class Box<T>` is never compiled itself; every type-argument list used by the

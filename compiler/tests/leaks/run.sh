@@ -8,7 +8,7 @@
 #   3. macOS `leaks --atExit` on a --alloc malloc build: "0 leaks" (leaks cannot inspect the mimalloc heap).
 set -u
 cd "$(dirname "$0")/../../.."
-NKC=${NKC:-compiler/build/newkotlinc.kexe}
+NKC=${NKC:-compiler/build/zkotlinc.kexe}
 . compiler/tests/leaks/at_exit.sh
 [ -x "$NKC" ] || compiler/build.sh >/dev/null
 . compiler/tests/toolchain.sh
@@ -26,7 +26,7 @@ for t in compiler/tests/leaks/*.kt; do
   if [ -f "compiler/tests/leaks/$n.regions" ]; then
     # `region:` lines come from C collector accounting in runtime/gc.c. Experimental Zig collectors
     # do not emit them yet (parity gap). Skip the check when the Zig backend is active.
-    rt="${NEWKOTLIN_GC_RUNTIME:-zig}"
+    rt="${ZKOTLIN_GC_RUNTIME:-${NEWKOTLIN_GC_RUNTIME:-zig}}"
     case "$rt" in
       c|C)
         ok=1; while IFS= read -r line; do grep -qF -- "$line" "$out/$n.lcerr" || { ok=0; echo "  missing: $line"; }; done < "compiler/tests/leaks/$n.regions"
@@ -52,5 +52,5 @@ for t in compiler/tests/leaks/*.kt; do
 done
 # Repeated `leaks` check with 4 collector threads: slab memory reachable only through interior pointers
 # used to be reported as a ROOT LEAK in ~20% of dlist runs (epoch GC, loaded machine); 72 runs, 6 at a time, catch it (measured: HEAD before the fix failed 2 of 36, 30 of 80; after 0 of 228).
-if [ "${NEWKOTLIN_GC:-default}" = epoch ] && command -v leaks >/dev/null 2>&1; then NKC="$NKC" KX_GC_THREADS=4 compiler/tests/leaks/stress.sh dlist 72 || fail=1; fi
+if [ "${ZKOTLIN_GC:-${NEWKOTLIN_GC:-default}}" = epoch ] && command -v leaks >/dev/null 2>&1; then NKC="$NKC" KX_GC_THREADS=4 compiler/tests/leaks/stress.sh dlist 72 || fail=1; fi
 [ $fail -eq 0 ] && echo "LEAKS ALL PASSED" || { echo "LEAKS FAILED"; exit 1; }

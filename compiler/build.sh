@@ -1,6 +1,7 @@
 #!/bin/bash
-# Builds the ZKotlin compiler (newkotlinc) with Kotlin/Native into compiler/build/ (debug build;
-# set NEWKOTLIN_KN_FLAGS=-opt for an optimized compiler binary). Warnings are errors (-Werror).
+# Builds the ZKotlin compiler (zkotlinc) with Kotlin/Native into compiler/build/ (debug build;
+# set ZKOTLIN_KN_FLAGS=-opt for an optimized compiler binary, with deprecated NEWKOTLIN_KN_FLAGS
+# as a fallback). Warnings are errors (-Werror).
 set -e
 cd "$(dirname "$0")"
 # Kotlin/Native for the host (KONANC overrides; KN_VERSION picks the release under ~/.konan).
@@ -16,5 +17,5 @@ case "$KN" in */*) CINTEROP=${CINTEROP:-$(dirname "$KN")/cinterop};; *) CINTEROP
 if [ ! -f build/kxproc.klib ] || [ interop/kxproc.def -nt build/kxproc.klib ]; then
   "$CINTEROP" -def interop/kxproc.def -o build/kxproc >/dev/null
 fi
-"$KN" $(find src -name "*.kt" | sort) -l build/kxproc.klib -e newkotlin.main -Werror ${NEWKOTLIN_KN_FLAGS:-} -o build/newkotlinc
-echo "built compiler/build/newkotlinc.kexe"
+"$KN" $(find src -name "*.kt" | sort) -l build/kxproc.klib -e zkotlin.main -Werror ${ZKOTLIN_KN_FLAGS:-${NEWKOTLIN_KN_FLAGS:-}} -o build/zkotlinc
+echo "built compiler/build/zkotlinc.kexe"

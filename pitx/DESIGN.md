@@ -1,6 +1,6 @@
 # pitx: mutation testing on ZKotlin LLVM IR
 
-pitx is to the ZKotlin compiler what PIT is to JVM bytecode. It mutates the LLVM IR that `newkotlinc` emits,
+pitx is to the ZKotlin compiler what PIT is to JVM bytecode. It mutates the LLVM IR that `zkotlinc` emits,
 not the Kotlin sources. Each mutant is relinked and run, and pitx checks whether the tests notice.
 It answers two questions:
 - Which compiled behaviour is not pinned down by the golden tests (survivors = coverage gaps)?
@@ -12,7 +12,7 @@ pitx works on temporary copies only; sources and input `.ll` files are never mod
 ## Pipeline
 
 ```
-newkotlinc --emit-llvm --no-opt  ──>  X.ll  (+ baseline run, must equal tests/X.out)
+zkotlinc --emit-llvm --no-opt  ──>  X.ll  (+ baseline run, must equal tests/X.out)
         │
         ▼
 llvm-as (verify input)  ── invalid ──> reject (exit 2, "invalid input IR")
@@ -71,7 +71,7 @@ rewrites (negate, remove-with-uses) will use a small `opt` pass plugin or a mini
 
 Every mutant records its IR line and enclosing function (`k.<name>` = user code, `m.`/`k.ext$` = prelude).
 If the IR carries `!dbg !N` and `!N = !DILocation(line: L, ...)`, the mutant gets `loc = "line L"`.
-newkotlinc does not emit debug info yet; adding it is a next step. Until then, the function name is the link.
+zkotlinc does not emit debug info yet; adding it is a next step. Until then, the function name is the link.
 
 ## Reporting
 
@@ -98,6 +98,6 @@ newkotlinc does not emit debug info yet; adding it is a next step. Until then, t
 1. Remaining operators (const-step, remove-store/call, br/select swap).
 2. A multi-test runner: the mutants of a shared function are killed by any golden test that reaches it.
    Run tests per mutant until the first kill, like PIT's test prioritisation.
-3. Emit `!DILocation` from newkotlinc for Kotlin line mapping.
+3. Emit `!DILocation` from zkotlinc for Kotlin line mapping.
 4. Optional post-`opt` mode; a cache of the baseline object for the runtime/GC so a relink only compiles the module.
 5. A CI job on a handful of tests, with a score threshold.

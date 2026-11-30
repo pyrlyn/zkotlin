@@ -1,5 +1,5 @@
 # Performance checks for compiler/tests/wasm/perf.sh: <name> <bench case> <a> <b> <limit>; fails when
-# median(a) / median(b) > limit. a, b: a build (default = newkotlinc defaults, malloc = --alloc malloc with the
+# median(a) / median(b) > limit. a, b: a build (default = zkotlinc defaults, malloc = --alloc malloc with the
 # wasi-libc malloc archive), optionally :<node flags> with ',' for spaces. Limits leave room for a loaded machine;
 # the ratio measured when each check was added is in the comment above it.
 # --alloc pool (wasm default) against wasi-libc malloc: 0.50x on bigheap, 0.82x on alloc (Apple M3 Max, node 26).
