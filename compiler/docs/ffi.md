@@ -69,7 +69,15 @@ copied into a String, which is what the tool's command line uses.
 
 The Python script is the reference. On `compiler/tests/ffi/gen_demo.h` and `compiler/tests/ffi/fixtures/*.h`
 the two outputs match except the tool name in the first comment (`compiler/tests/ffi/compare.sh` rewrites that
-one token before diffing). Three bugs are fixed in both, so the text stays aligned and `gen_demo` does not
+one token before diffing, for both the default file and `--kn`).
+
+Both tools walk the AST once and call a `BindingBackend`. `ZKotlinBackend` and `KnBackend` only override
+the pointer type (`CPointer` / `COpaquePointer`), the `external fun` declaration (`@SymbolName` on `--kn`),
+and the file imports. The file header, `// kx-link:` hint, `const val` text, type walk, and skipped-struct
+wording live on the base. Hooks for C strings, structs and callbacks (`mapString` / `emitStruct` /
+`emitCallback`) are already on the base so a later feature is added once and both targets receive it.
+
+Three bugs are fixed in both, so the text stays aligned and `gen_demo` does not
 change:
 
 - a leading minus on a probed `#define` (`#define N -3` was emitted as `3`)
