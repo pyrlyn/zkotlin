@@ -11,11 +11,10 @@
 // `@SymbolName` plus `COpaquePointer`. The ZKotlin text does not change in that mode.
 //
 // BindingBackend is the contract both targets implement. generate() walks the AST once
-// and calls the backend; ZKotlinBackend and KnBackend only override what differs
-// (pointer type, function declaration, file imports). Shared work (file header, link
-// hint, const val, type walk, skipped-struct wording) lives on the base class. New
-// mapping hooks (mapString, emitStruct, emitCallback) are on the base so both targets
-// get a feature when the driver starts calling them.
+// and calls the backend; ZKotlinBackend and KnBackend only override pointer type,
+// function declaration, file imports, and how strings cross. Shared work (file header,
+// link and shim hints, const val, type walk, struct views, callback trampolines, the
+// C shim) lives on the base class, so both targets get each feature.
 
 external fun kx_write(blob: CPointer, n: Long): Int
 external fun kx_realpath(blob: CPointer): Int
@@ -220,7 +219,7 @@ fun die(msg: String) {
 
 fun usage() {
     eprint("kxbindgen: C header -> Kotlin bindings for ZKotlin, or stock Kotlin/Native with --kn\n")
-    eprint("Usage: kxbindgen <header.h> -o <out.kt> [--link <arg>]... [--cc clang] [--kn] [-- <extra clang args>]\n")
+    eprint("Usage: kxbindgen <header.h> -o <out.kt> [--link <arg>]... [--cc clang] [--kn] [--strings] [--structs] [--callbacks] [-- <extra clang args>]\n")
     kx_exit(1)
 }
 
@@ -554,13 +553,120 @@ fun findValue(n: Json): String? {
 }
 
 
+const val SHIM_SUFFIX = ".shim.c"
+const val KT_SUFFIX = ".kt"
+const val FN_PTR_MARK = "(*)"
+// Struct field names that would clash with the view's own members.
+const val VIEW_MEMBER_LIST = " ptr free "
+const val ARG_PLAIN = 0
+const val ARG_STR = 1
+const val ARG_STRUCT = 2
+const val ARG_CB = 3
+const val FIELD_PLAIN = 0
+const val FIELD_STRUCT = 1
+const val FIELD_ARRAY = 2
+const val STRUCT_PREFIX = "struct "
+
+fun isSpace(c: Char): Boolean = c == ' ' || c == '\t' || c == '\n' || c == '\r'
+
+fun squash(t: String): String {
+    val sb = StringBuilder()
+    var pending = false
+    var i = 0
+    while (i < t.length) {
+        val c = t[i]
+        if (isSpace(c)) {
+            if (sb.length > 0) pending = true
+        } else {
+            if (pending) { sb.append(' '); pending = false }
+            sb.append(c)
+        }
+        i++
+    }
+    return sb.toString()
+}
+
+fun isConstCharPtr(raw: String): Boolean {
+    val t = squash(raw)
+    return t == "const char *" || t == "char const *"
+}
+
+fun isDigits(s: String): Boolean {
+    if (s.length == 0) return false
+    var i = 0
+    while (i < s.length) {
+        if (s[i] < '0' || s[i] > '9') return false
+        i++
+    }
+    return true
+}
+
+fun appendAll(dst: ArrayList<String>, src: ArrayList<String>) {
+    var i = 0
+    while (i < src.size) { dst.add(src[i]); i++ }
+}
+
+fun splitComma(s: String): ArrayList<String> {
+    val out = ArrayList<String>()
+    var start = 0
+    var i = 0
+    while (i < s.length) {
+        if (s[i] == ',') {
+            out.add(s.substring(start, i))
+            start = i + 1
+        }
+        i++
+    }
+    out.add(s.substring(start, s.length))
+    return out
+}
+
+fun joinWith(xs: ArrayList<String>, sep: String): String {
+    val sb = StringBuilder()
+    var i = 0
+    while (i < xs.size) {
+        if (i > 0) sb.append(sep)
+        sb.append(xs[i])
+        i++
+    }
+    return sb.toString()
+}
+
+fun addIndented(out: ArrayList<String>, xs: ArrayList<String>) {
+    var i = 0
+    while (i < xs.size) { out.add("    " + xs[i]); i++ }
+}
+
+// One parameter or result. kind is ARG_PLAIN (kt), ARG_STR, ARG_STRUCT (struct) or ARG_CB
+// (cbRet, cbArgs). cType is the C spelling used by the shim.
+class Arg(val kind: Int, val kt: String, val struct: String, val cbRet: String, val cbArgs: ArrayList<String>, val cType: String) {
+    var name = ""
+}
+
+// kind is FIELD_PLAIN (kt), FIELD_STRUCT (nested view) or FIELD_ARRAY (kt element, count).
+class Field(val name: String, val kind: Int, val kt: String, val struct: String, val count: String, val cElem: String)
+
+class StructInfo(val name: String, val cType: String) {
+    val fields = ArrayList<Field>()
+}
+
 // File header, type mapping and declaration text for one target (ZKotlin or --kn).
 // Abstract class rather than an interface: the zkotlinc subset supports both, and a
-// class holds the shared preamble / const / link / skip implementations once.
+// class holds the shared preamble / const / link / skip / struct / wrapper text once.
 abstract class BindingBackend {
     abstract fun pointerType(): String
     abstract fun funDecl(cName: String, params: String, ret: String): String
     abstract fun imports(): String
+    // How a String crosses: the raw parameter / result type of the C symbol, whether a
+    // Kotlin wrapper must convert, and the conversion text.
+    abstract fun stringParamRaw(): String
+    abstract fun stringRetRaw(): String
+    abstract fun stringsNeedWrapper(): Boolean
+    abstract fun stringArg(name: String): String
+    abstract fun stringRet(expr: String): String
+    abstract fun argScopeBegin(): ArrayList<String>
+    abstract fun argScopeEnd(): ArrayList<String>
+    abstract fun featureImports(): String
 
     fun mapType(t: String): String? {
         if (t == "") return null
@@ -568,29 +674,18 @@ abstract class BindingBackend {
         return scalar(t)
     }
 
-    // Hooks for later features (C strings, structs, callbacks). The driver does not
-    // call them yet, so existing fixture text stays unchanged.
-    fun mapString(t: String): String? = null
-    fun emitStruct(name: String): String? = null
-    fun emitCallback(name: String): String? = null
-
     fun linkHint(links: ArrayList<String>): String {
         val sb = StringBuilder()
         sb.append("// kx-link:")
         if (links.size > 0) {
             sb.append(" ")
-            var k = 0
-            while (k < links.size) {
-                if (k > 0) sb.append(" ")
-                sb.append(links[k])
-                k++
-            }
+            sb.append(joinWith(links, " "))
         }
         sb.append("\n")
         return sb.toString()
     }
 
-    fun fileHeader(toolName: String, headerBase: String, links: ArrayList<String>): String {
+    fun fileHeader(toolName: String, headerBase: String, links: ArrayList<String>, shimBase: String, features: Boolean): String {
         val sb = StringBuilder()
         sb.append("// Generated by ")
         sb.append(toolName)
@@ -598,7 +693,9 @@ abstract class BindingBackend {
         sb.append(headerBase)
         sb.append(". Do not edit.\n")
         sb.append(linkHint(links))
+        if (shimBase != "") sb.append("// kx-shim: " + shimBase + "\n")
         sb.append(imports())
+        if (features) sb.append(featureImports())
         return sb.toString()
     }
 
@@ -613,6 +710,217 @@ abstract class BindingBackend {
     fun skippedStruct(name: String): String {
         return "struct " + name + ": structs are opaque (pass as CPointer)"
     }
+
+    fun fnType(ret: String, args: ArrayList<String>): String = "(" + joinWith(args, ", ") + ") -> " + ret
+
+    // Raw accessor externs, the view class, its allocator and array sizes (Kotlin lines).
+    fun structView(s: StructInfo): ArrayList<String> {
+        val p = pointerType()
+        val n = s.name
+        val cls = ident(n)
+        val out = ArrayList<String>()
+        out.add(funDecl("kx_" + n + "_alloc", "", p))
+        out.add(funDecl("kx_" + n + "_free", "p: " + p, "Unit"))
+        var i = 0
+        while (i < s.fields.size) {
+            val f = s.fields[i]
+            if (f.kind == FIELD_PLAIN) {
+                out.add(funDecl("kx_" + n + "_get_" + f.name, "p: " + p, f.kt))
+                out.add(funDecl("kx_" + n + "_set_" + f.name, "p: " + p + ", value: " + f.kt, "Unit"))
+            } else if (f.kind == FIELD_STRUCT) {
+                out.add(funDecl("kx_" + n + "_addr_" + f.name, "p: " + p, p))
+            } else {
+                out.add(funDecl("kx_" + n + "_at_" + f.name, "p: " + p + ", index: Int", f.kt))
+                out.add(funDecl("kx_" + n + "_put_" + f.name, "p: " + p + ", index: Int, value: " + f.kt, "Unit"))
+            }
+            i++
+        }
+        out.add("class " + cls + "(val ptr: " + p + ") {")
+        i = 0
+        while (i < s.fields.size) {
+            val f = s.fields[i]
+            val fid = ident(f.name)
+            if (f.kind == FIELD_PLAIN) {
+                out.add("    var " + fid + ": " + f.kt)
+                out.add("        get() = kx_" + n + "_get_" + f.name + "(ptr)")
+                out.add("        set(value) { kx_" + n + "_set_" + f.name + "(ptr, value) }")
+            } else if (f.kind == FIELD_STRUCT) {
+                out.add("    val " + fid + ": " + ident(f.struct))
+                out.add("        get() = " + ident(f.struct) + "(kx_" + n + "_addr_" + f.name + "(ptr))")
+            } else {
+                val size = n + "_" + f.name + "_SIZE"
+                val check = "        if (index < 0 || index >= " + size + ") throw IndexOutOfBoundsException(\"" + n + "." + f.name + "[\" + index + \"]\")"
+                out.add("    fun get_" + f.name + "(index: Int): " + f.kt + " {")
+                out.add(check)
+                out.add("        return kx_" + n + "_at_" + f.name + "(ptr, index)")
+                out.add("    }")
+                out.add("    fun set_" + f.name + "(index: Int, value: " + f.kt + ") {")
+                out.add(check)
+                out.add("        kx_" + n + "_put_" + f.name + "(ptr, index, value)")
+                out.add("    }")
+            }
+            i++
+        }
+        out.add("    fun free() { kx_" + n + "_free(ptr) }")
+        out.add("}")
+        out.add("fun alloc_" + n + "(): " + cls + " = " + cls + "(kx_" + n + "_alloc())")
+        i = 0
+        while (i < s.fields.size) {
+            val f = s.fields[i]
+            if (f.kind == FIELD_ARRAY) out.add("const val " + n + "_" + f.name + "_SIZE: Int = " + f.count)
+            i++
+        }
+        return out
+    }
+
+    fun structShim(s: StructInfo): ArrayList<String> {
+        val c = s.cType
+        val n = s.name
+        val out = ArrayList<String>()
+        out.add("void *kx_" + n + "_alloc(void) { return calloc(1, sizeof(" + c + ")); }")
+        out.add("void kx_" + n + "_free(void *p) { free(p); }")
+        var i = 0
+        while (i < s.fields.size) {
+            val f = s.fields[i]
+            if (f.kind == FIELD_PLAIN) {
+                out.add(f.cElem + " kx_" + n + "_get_" + f.name + "(const void *p) { return ((const " + c + " *)p)->" + f.name + "; }")
+                out.add("void kx_" + n + "_set_" + f.name + "(void *p, " + f.cElem + " value) { ((" + c + " *)p)->" + f.name + " = value; }")
+            } else if (f.kind == FIELD_STRUCT) {
+                out.add("void *kx_" + n + "_addr_" + f.name + "(void *p) { return &((" + c + " *)p)->" + f.name + "; }")
+            } else {
+                out.add(f.cElem + " kx_" + n + "_at_" + f.name + "(const void *p, int index) { return ((const " + c + " *)p)->" + f.name + "[index]; }")
+                out.add("void kx_" + n + "_put_" + f.name + "(void *p, int index, " + f.cElem + " value) { ((" + c + " *)p)->" + f.name + "[index] = value; }")
+            }
+            i++
+        }
+        return out
+    }
+
+    fun rawType(a: Arg): String {
+        if (a.kind == ARG_PLAIN) return a.kt
+        if (a.kind == ARG_STR) return stringParamRaw()
+        return pointerType()
+    }
+
+    fun kotlinType(a: Arg): String {
+        if (a.kind == ARG_PLAIN) return a.kt
+        if (a.kind == ARG_STR) return "String"
+        if (a.kind == ARG_STRUCT) return ident(a.struct)
+        return fnType(a.cbRet, a.cbArgs)
+    }
+
+    // Callback slots and trampolines, the raw shim extern, and the Kotlin wrapper (Kotlin lines).
+    fun wrapper(fn: String, args: ArrayList<Arg>, ret: Arg): ArrayList<String> {
+        val out = ArrayList<String>()
+        var i = 0
+        while (i < args.size) {
+            val a = args[i]
+            if (a.kind == ARG_CB) {
+                val slot = "kx_slot_" + fn + "_" + i
+                val tramp = "kx_tramp_" + fn + "_" + i
+                val ps = ArrayList<String>()
+                val names = ArrayList<String>()
+                var k = 0
+                while (k < a.cbArgs.size) { ps.add("p" + k + ": " + a.cbArgs[k]); names.add("p" + k); k++ }
+                val call = slot + "!!(" + joinWith(names, ", ") + ")"
+                out.add("var " + slot + ": (" + fnType(a.cbRet, a.cbArgs) + ")? = null")
+                if (a.cbRet == "Unit") out.add("fun " + tramp + "(" + joinWith(ps, ", ") + "): Unit { " + call + " }")
+                else out.add("fun " + tramp + "(" + joinWith(ps, ", ") + "): " + a.cbRet + " { return " + call + " }")
+            }
+            i++
+        }
+        val rawPs = ArrayList<String>()
+        if (ret.kind == ARG_STRUCT) rawPs.add("kx_out: " + pointerType())
+        i = 0
+        while (i < args.size) { rawPs.add(ident(args[i].name) + ": " + rawType(args[i])); i++ }
+        val rawRet = if (ret.kind == ARG_STRUCT) "Unit" else if (ret.kind == ARG_STR) stringRetRaw() else ret.kt
+        out.add(funDecl("kx_w_" + fn, joinWith(rawPs, ", "), rawRet))
+        val kRet = if (ret.kind == ARG_STRUCT) ident(ret.struct) else if (ret.kind == ARG_STR) "String?" else ret.kt
+        val kPs = ArrayList<String>()
+        var hasStr = false
+        i = 0
+        while (i < args.size) {
+            kPs.add(ident(args[i].name) + ": " + kotlinType(args[i]))
+            if (args[i].kind == ARG_STR) hasStr = true
+            i++
+        }
+        out.add("fun " + ident(fn) + "(" + joinWith(kPs, ", ") + "): " + kRet + " {")
+        if (hasStr) addIndented(out, argScopeBegin())
+        i = 0
+        while (i < args.size) {
+            if (args[i].kind == ARG_CB) {
+                out.add("    val kx_prev_" + i + " = kx_slot_" + fn + "_" + i)
+                out.add("    kx_slot_" + fn + "_" + i + " = " + ident(args[i].name))
+            }
+            i++
+        }
+        val callArgs = ArrayList<String>()
+        if (ret.kind == ARG_STRUCT) {
+            out.add("    val kx_r = alloc_" + ret.struct + "()")
+            callArgs.add("kx_r.ptr")
+        }
+        i = 0
+        while (i < args.size) {
+            val a = args[i]
+            if (a.kind == ARG_STR) callArgs.add(stringArg(ident(a.name)))
+            else if (a.kind == ARG_STRUCT) callArgs.add(ident(a.name) + ".ptr")
+            else if (a.kind == ARG_CB) callArgs.add("staticCFunction(::kx_tramp_" + fn + "_" + i + ")")
+            else callArgs.add(ident(a.name))
+            i++
+        }
+        val call = "kx_w_" + fn + "(" + joinWith(callArgs, ", ") + ")"
+        if (ret.kind == ARG_STRUCT || ret.kt == "Unit") out.add("    " + call)
+        else if (ret.kind == ARG_STR) out.add("    val kx_res = " + stringRet(call))
+        else out.add("    val kx_res = " + call)
+        i = 0
+        while (i < args.size) {
+            if (args[i].kind == ARG_CB) out.add("    kx_slot_" + fn + "_" + i + " = kx_prev_" + i)
+            i++
+        }
+        if (hasStr) addIndented(out, argScopeEnd())
+        if (ret.kind == ARG_STRUCT) out.add("    return kx_r")
+        else if (ret.kt != "Unit" || ret.kind == ARG_STR) out.add("    return kx_res")
+        out.add("}")
+        return out
+    }
+
+    fun wrapperShim(fn: String, args: ArrayList<Arg>, ret: Arg, retC: String): ArrayList<String> {
+        val ps = ArrayList<String>()
+        if (ret.kind == ARG_STRUCT) ps.add(retC + " *kx_out")
+        val callArgs = ArrayList<String>()
+        var i = 0
+        while (i < args.size) {
+            val a = args[i]
+            val n = a.name
+            if (a.kind == ARG_STRUCT) {
+                ps.add("const " + a.cType + " *" + n)
+                callArgs.add("*" + n)
+            } else if (a.kind == ARG_CB) {
+                val at = a.cType.indexOf(FN_PTR_MARK)
+                ps.add(a.cType.substring(0, at) + "(*" + n + ")" + a.cType.substring(at + FN_PTR_MARK.length))
+                callArgs.add(n)
+            } else {
+                ps.add(a.cType + " " + n)
+                callArgs.add(n)
+            }
+            i++
+        }
+        val call = fn + "(" + joinWith(callArgs, ", ") + ")"
+        val sig = if (ps.size > 0) joinWith(ps, ", ") else "void"
+        val out = ArrayList<String>()
+        if (ret.kind == ARG_STRUCT) out.add("void kx_w_" + fn + "(" + sig + ") { *kx_out = " + call + "; }")
+        else if (ret.kind == ARG_PLAIN && ret.kt == "Unit") out.add("void kx_w_" + fn + "(" + sig + ") { " + call + "; }")
+        else out.add(retC + " kx_w_" + fn + "(" + sig + ") { return " + call + "; }")
+        return out
+    }
+
+    fun shimHeader(toolName: String, headerBase: String, headerPath: String): ArrayList<String> {
+        val out = ArrayList<String>()
+        out.add("/* Generated by " + toolName + " from " + headerBase + ". Do not edit. */")
+        out.add("#include <stdlib.h>")
+        out.add("#include \"" + headerPath + "\"")
+        return out
+    }
 }
 
 class ZKotlinBackend : BindingBackend() {
@@ -621,6 +929,14 @@ class ZKotlinBackend : BindingBackend() {
         return "external fun " + ident(cName) + "(" + params + "): " + ret
     }
     override fun imports(): String = ""
+    override fun stringParamRaw(): String = "String"
+    override fun stringRetRaw(): String = "String?"
+    override fun stringsNeedWrapper(): Boolean = false
+    override fun stringArg(name: String): String = name
+    override fun stringRet(expr: String): String = expr
+    override fun argScopeBegin(): ArrayList<String> = ArrayList<String>()
+    override fun argScopeEnd(): ArrayList<String> = ArrayList<String>()
+    override fun featureImports(): String = ""
 }
 
 class KnBackend : BindingBackend() {
@@ -635,6 +951,22 @@ class KnBackend : BindingBackend() {
             "import kotlinx.cinterop.COpaquePointer\n" +
             "import kotlinx.cinterop.ExperimentalForeignApi\n"
     }
+    override fun stringParamRaw(): String = "COpaquePointer"
+    override fun stringRetRaw(): String = "COpaquePointer?"
+    override fun stringsNeedWrapper(): Boolean = true
+    override fun stringArg(name: String): String = name + ".cstr.getPointer(kx_arena)"
+    override fun stringRet(expr: String): String = expr + "?.reinterpret<ByteVar>()?.toKString()"
+    override fun argScopeBegin(): ArrayList<String> {
+        val r = ArrayList<String>()
+        r.add("val kx_arena = Arena()")
+        return r
+    }
+    override fun argScopeEnd(): ArrayList<String> {
+        val r = ArrayList<String>()
+        r.add("kx_arena.clear()")
+        return r
+    }
+    override fun featureImports(): String = "import kotlinx.cinterop.*\n"
 }
 
 class Gen(val backend: BindingBackend) {
@@ -682,6 +1014,126 @@ class Gen(val backend: BindingBackend) {
             i++
         }
     }
+    val structs = HashMap<String, StructInfo>()
+    var optStrings = false
+    var optStructs = false
+    var optCallbacks = false
+    var why = ""
+    fun structNamed(t0: String): StructInfo? {
+        var t = cleanType(t0)
+        if (t.startsWith(STRUCT_PREFIX)) t = t.substring(STRUCT_PREFIX.length)
+        if (structs.containsKey(t)) return structs.get(t)
+        return null
+    }
+    fun structOf(qual: String?, desugared: String?): StructInfo? {
+        if (qual != null) {
+            val s = structNamed(qual)
+            if (s != null) return s
+        }
+        if (desugared != null) return structNamed(desugared)
+        return null
+    }
+    // Follow typedefs to the underlying C spelling.
+    fun resolve(t0: String): String {
+        var t = t0
+        var depth = 0
+        while (depth <= TYPEDEF_CHAIN_MAX && typedefs.containsKey(cleanType(t))) {
+            t = typedefs.get(cleanType(t))
+            depth++
+        }
+        return t
+    }
+    // `RET (*)(ARGS)` with scalar/pointer types, as a callback argument.
+    fun fnPtr(qual: String?, desugared: String?): Arg? {
+        val cands = ArrayList<String>()
+        if (desugared != null) cands.add(desugared)
+        if (qual != null) cands.add(qual)
+        var c = 0
+        while (c < cands.size) {
+            val t = squash(resolve(cands[c]))
+            val i = t.indexOf(FN_PTR_MARK)
+            if (i < 0 || !t.endsWith(")")) { c++; continue }
+            val ret = ktType(t.substring(0, i).trim(), null)
+            var inner = t.substring(i + FN_PTR_MARK.length).trim()
+            if (!(inner.startsWith("(") && inner.endsWith(")"))) return null
+            inner = inner.substring(1, inner.length - 1).trim()
+            val args = ArrayList<String>()
+            if (inner != "" && inner != "void") {
+                val parts = splitComma(inner)
+                var k = 0
+                while (k < parts.size) {
+                    val p = parts[k].trim()
+                    if (p.contains(FN_PTR_MARK) || p.contains("...")) return null
+                    val kt = ktType(p, null)
+                    if (kt == null || kt == "Unit") return null
+                    args.add(kt)
+                    k++
+                }
+            }
+            if (ret == null) return null
+            return Arg(ARG_CB, "", "", ret, args, t)
+        }
+        return null
+    }
+    fun classify(qual: String, desugared: String?, isParam: Boolean): Arg? {
+        if (optStrings && isConstCharPtr(qual)) return Arg(ARG_STR, "", "", "", ArrayList<String>(), "const char *")
+        val t = ktType(qual, desugared)
+        if (t != null) return Arg(ARG_PLAIN, t, "", "", ArrayList<String>(), squash(qual))
+        if (optStructs) {
+            val s = structOf(qual, desugared)
+            if (s != null) return Arg(ARG_STRUCT, "", s.name, "", ArrayList<String>(), s.cType)
+        }
+        if (optCallbacks && isParam) return fnPtr(qual, desugared)
+        return null
+    }
+    // One struct field, or null with `why` set.
+    fun fieldOf(f: Json): Field? {
+        val name = fieldText(f, "name")
+        val ty = f.child("type")
+        val q = if (ty.kind == JSON_OBJ) fieldText(ty, "qualType") else null
+        val dq = if (ty.kind == JSON_OBJ) fieldText(ty, "desugaredQualType") else null
+        if (name == null || name == "") { why = "unnamed field"; return null }
+        if (VIEW_MEMBER_LIST.contains(" " + name + " ") || isKeyword(name)) { why = "field name " + name; return null }
+        if (q == null) { why = "no type"; return null }
+        val qq = squash(q)
+        if (qq.endsWith("]") && qq.contains("[")) {
+            val b = qq.indexOf("[")
+            val elem = qq.substring(0, b).trim()
+            val count = qq.substring(b + 1, qq.length - 1).trim()
+            if (!isDigits(count)) { why = "array " + qq; return null }
+            val k = ktType(elem, null)
+            if (k == null || k == "Unit") { why = "array element " + elem; return null }
+            return Field(name, FIELD_ARRAY, k, "", stripZeros(count), elem)
+        }
+        val k = ktType(q, dq)
+        if (k != null && k != "Unit") return Field(name, FIELD_PLAIN, k, "", "", qq)
+        val s = structOf(q, dq)
+        if (s != null) return Field(name, FIELD_STRUCT, "", s.name, "", "")
+        why = "type " + qq
+        return null
+    }
+    fun emitStruct(rec: Json, name: String, cType: String, items: ArrayList<Item>, skipped: ArrayList<String>, shim: ArrayList<String>) {
+        val s = StructInfo(name, cType)
+        val inner = rec.child("inner")
+        if (inner.kind == JSON_ARR) {
+            var i = 0
+            while (i < inner.kids.size) {
+                val f = inner.kids[i]
+                if (kindOf(f) == "FieldDecl") {
+                    val fld = fieldOf(f)
+                    if (fld == null) {
+                        val fn = fieldText(f, "name")
+                        val shown = if (fn == null || fn == "") "<anon>" else fn
+                        skipped.add("field " + name + "." + shown + ": unsupported " + why)
+                    } else s.fields.add(fld)
+                }
+                i++
+            }
+        }
+        structs.put(name, s)
+        items.add(Item(ITEM_FUN, joinWith(backend.structView(s), "\n")))
+        appendAll(shim, backend.structShim(s))
+    }
     fun locFile(loc: Json): String? {
         val f = fieldText(loc, "file")
         if (f != null) return f
@@ -703,7 +1155,7 @@ fun envString(name: String): String {
     return p.toKString()
 }
 
-fun generate(header: String, outPath: String, links: ArrayList<String>, cc: String, extra: ArrayList<String>, kn: Boolean) {
+fun generate(header: String, outPath: String, links: ArrayList<String>, cc: String, extra: ArrayList<String>, kn: Boolean, strings: Boolean, structs: Boolean, callbacks: Boolean) {
     val hpath = realpathOf(header)
     if (hpath == "") die("not found: " + header)
     val astPath = outPath + ".ast.json"
@@ -730,11 +1182,16 @@ fun generate(header: String, outPath: String, links: ArrayList<String>, cc: Stri
     val root = Parser(astText).parse()
     val backend: BindingBackend = if (kn) KnBackend() else ZKotlinBackend()
     val g = Gen(backend)
+    g.optStrings = strings
+    g.optStructs = structs
+    g.optCallbacks = callbacks
     g.realCache.put(hpath, hpath)
     g.collectTypedefs(root)
     val items = ArrayList<Item>()
     val skipped = ArrayList<String>()
     val macros = ArrayList<String>()
+    val shim = ArrayList<String>()
+    var pendingAnon: Json? = null
     var cur = ""
     val inner = root.child("inner")
     if (inner.kind == JSON_ARR) {
@@ -749,6 +1206,14 @@ fun generate(header: String, outPath: String, links: ArrayList<String>, cc: Stri
             if (fromInclude || other || flag(decl, "isImplicit")) { d++; continue }
             val kind = kindOf(decl)
             val name = fieldText(decl, "name")
+            if (kind == "TypedefDecl" && pendingAnon != null) {
+                val rec = pendingAnon!!
+                pendingAnon = null
+                if (g.optStructs && name != null) g.emitStruct(rec, name, name, items, skipped, shim)
+                d++
+                continue
+            }
+            pendingAnon = null
             if (kind == "FunctionDecl") {
                 val tyNode = decl.child("type")
                 val ty = fieldText(tyNode, "qualType")
@@ -758,12 +1223,11 @@ fun generate(header: String, outPath: String, links: ArrayList<String>, cc: Stri
                 else {
                     val paren = ty.indexOf("(")
                     val retQ = if (paren < 0) ty.trim() else ty.substring(0, paren).trim()
-                    val ret = g.ktType(retQ, null)
+                    val ret = g.classify(retQ, null, false)
                     val ps = decl.child("inner")
                     var bad = ""
-                    val argSb = StringBuilder()
+                    val fargs = ArrayList<Arg>()
                     var argc = 0
-                    var first = true
                     if (ps.kind == JSON_ARR) {
                         var p = 0
                         while (p < ps.kids.size && bad == "") {
@@ -771,19 +1235,16 @@ fun generate(header: String, outPath: String, links: ArrayList<String>, cc: Stri
                             if (kindOf(parm) == "ParmVarDecl") {
                                 val pq = fieldText(parm.child("type"), "qualType")
                                 val pd = fieldText(parm.child("type"), "desugaredQualType")
-                                val pt = if (pq == null) null else g.ktType(pq, pd)
+                                val pa = if (pq == null) null else g.classify(pq, pd, true)
                                 val raw = fieldText(parm, "name")
                                 val pname = if (raw == null || raw == "") "p" + argc else raw
                                 val label = if (raw == null || raw == "") "" + argc else raw
-                                if (pt == null || pt == "Unit") {
+                                if (pa == null || (pa.kind == ARG_PLAIN && pa.kt == "Unit")) {
                                     val shownTy = if (pq == null) "?" else pq
                                     bad = "parameter " + label + ": " + shownTy
                                 } else {
-                                    if (!first) argSb.append(", ")
-                                    first = false
-                                    argSb.append(ident(pname))
-                                    argSb.append(": ")
-                                    argSb.append(pt)
+                                    pa.name = pname
+                                    fargs.add(pa)
                                 }
                                 argc++
                             }
@@ -793,8 +1254,26 @@ fun generate(header: String, outPath: String, links: ArrayList<String>, cc: Stri
                     if (bad == "" && ret == null) bad = "return type " + retQ
                     if (bad != "") skipped.add(shown + ": unsupported " + bad)
                     else {
-                        val text = g.backend.funDecl(shown, argSb.toString(), ret!!)
-                        items.add(Item(ITEM_FUN, text))
+                        val r = ret!!
+                        var special = r.kind == ARG_STRUCT
+                        var strs = r.kind == ARG_STR
+                        var q = 0
+                        while (q < fargs.size) {
+                            val k = fargs[q].kind
+                            if (k == ARG_STRUCT || k == ARG_CB) special = true
+                            if (k == ARG_STR) strs = true
+                            q++
+                        }
+                        if (special || (strs && g.backend.stringsNeedWrapper())) {
+                            items.add(Item(ITEM_FUN, joinWith(g.backend.wrapper(shown, fargs, r), "\n")))
+                            appendAll(shim, g.backend.wrapperShim(shown, fargs, r, retQ))
+                        } else {
+                            val pts = ArrayList<String>()
+                            q = 0
+                            while (q < fargs.size) { pts.add(ident(fargs[q].name) + ": " + g.backend.rawType(fargs[q])); q++ }
+                            val rText = if (r.kind == ARG_STR) g.backend.stringRetRaw() else r.kt
+                            items.add(Item(ITEM_FUN, g.backend.funDecl(shown, joinWith(pts, ", "), rText)))
+                        }
                     }
                 }
             } else if (kind == "EnumDecl") {
@@ -818,8 +1297,15 @@ fun generate(header: String, outPath: String, links: ArrayList<String>, cc: Stri
                     }
                 }
             } else if (kind == "RecordDecl" && flag(decl, "completeDefinition")) {
-                val sn = if (name == null || name == "") "<anon>" else name
-                skipped.add(g.backend.skippedStruct(sn))
+                val tag = fieldText(decl, "tagUsed")
+                val isStruct = tag == null || tag == "struct"
+                if (isStruct && g.optStructs) {
+                    if (name != null && name != "") g.emitStruct(decl, name, STRUCT_PREFIX + name, items, skipped, shim)
+                    else pendingAnon = decl
+                } else {
+                    val sn = if (name == null || name == "") "<anon>" else name
+                    skipped.add(g.backend.skippedStruct(sn))
+                }
             }
             d++
         }
@@ -877,7 +1363,10 @@ fun generate(header: String, outPath: String, links: ArrayList<String>, cc: Stri
         }
     }
     val out = StringBuilder()
-    out.append(g.backend.fileHeader(TOOL_NAME, baseName(hpath), links))
+    val stem = if (outPath.endsWith(KT_SUFFIX)) outPath.substring(0, outPath.length - KT_SUFFIX.length) else outPath
+    val shimPath = stem + SHIM_SUFFIX
+    val shimBase = if (shim.size > 0) baseName(shimPath) else ""
+    out.append(g.backend.fileHeader(TOOL_NAME, baseName(hpath), links, shimBase, strings || structs || callbacks))
     var s = 0
     while (s < skipped.size) {
         out.append("// skipped: ")
@@ -914,6 +1403,11 @@ fun generate(header: String, outPath: String, links: ArrayList<String>, cc: Stri
         mi++
     }
     writeText(outPath, out.toString())
+    if (shim.size > 0) {
+        val all = g.backend.shimHeader(TOOL_NAME, baseName(hpath), hpath)
+        appendAll(all, shim)
+        writeText(shimPath, joinWith(all, "\n") + "\n")
+    }
     cleanupTemps()
     println(outPath + ": " + nf + " functions, " + nc + " constants, " + skipped.size + " skipped")
 }
@@ -923,6 +1417,9 @@ fun main(args: Array<String>) {
     var out = ""
     var cc = ""
     var kn = false
+    var strings = false
+    var structs = false
+    var callbacks = false
     var dash = false
     val links = ArrayList<String>()
     val extra = ArrayList<String>()
@@ -939,6 +1436,9 @@ fun main(args: Array<String>) {
             else if (a == "--link") links.add(v)
             else cc = v
         } else if (a == "--kn") kn = true
+        else if (a == "--strings") strings = true
+        else if (a == "--structs") structs = true
+        else if (a == "--callbacks") callbacks = true
         else if (a == "-h" || a == "--help") usage()
         else if (a.startsWith("-")) die("unknown option: " + a)
         else header = a
@@ -947,5 +1447,5 @@ fun main(args: Array<String>) {
     if (cc == "") cc = envString("CC")
     if (cc == "") cc = "clang"
     if (header == "" || out == "") usage()
-    generate(header, out, links, cc, extra, kn)
+    generate(header, out, links, cc, extra, kn, strings, structs, callbacks)
 }

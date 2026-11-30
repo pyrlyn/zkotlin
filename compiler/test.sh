@@ -70,18 +70,29 @@ done
 # Python is the reference; the Kotlin port must compile and run to the same output. compare.sh diffs the text.
 bind_run() { # bind_run <label> <header> <main> <expected> <c-source> <generator...>
   local label=$1 header=$2 main=$3 expect=$4 csrc=$5; shift 5
-  local stem; stem=$(basename "$header" .h)
-  if "$@" "$header" -o "$out/$stem.$label.kt" >/dev/null; then
+  local stem flags=() links=() raw rc
+  stem=$(basename "$header" .h)
+  if [ -f "${header%.h}.flags" ]; then read -r -a flags < "${header%.h}.flags"; fi
+  if "$@" "$header" ${flags[@]+"${flags[@]}"} -o "$out/$stem.$label.kt" >/dev/null; then
     cat "$out/$stem.$label.kt" "$main" > "$out/$stem.$label.all.kt"
-    if "$NKC" "$out/$stem.$label.all.kt" --link "$csrc" -o "$out/$stem.$label" 2>"$out/$stem.$label.err"; then
-      check "kxbindgen-$label" "$("$out/$stem.$label" 2>&1)" "$(cat "$expect")"
+    links+=(--link "$csrc")
+    if [ -f "$out/$stem.$label.shim.c" ]; then links+=(--link "$out/$stem.$label.shim.c"); fi
+    if "$NKC" "$out/$stem.$label.all.kt" --leak-check "${links[@]}" -o "$out/$stem.$label" 2>"$out/$stem.$label.err"; then
+      raw=$("$out/$stem.$label" 2>&1); rc=$?
+      check "kxbindgen-$label" "$(printf '%s\n' "$raw" | grep -v -e '^leak-check: ' -e '^region: ')" "$(cat "$expect")"
+      if [ $rc -ne 0 ] && ! printf '%s\n' "$raw" | grep -q '^Exception in thread'; then
+        echo "FAIL kxbindgen-$label: leak-check exit $rc: $(printf '%s\n' "$raw" | grep -E '^leak-check: .* live=[1-9]' | tr '\n' ' ')"; fail=1
+      fi
     else echo "FAIL kxbindgen-$label: compile: $(cat "$out/$stem.$label.err")"; fail=1; fi
   else echo "FAIL kxbindgen-$label: generator failed"; fail=1; fi
 }
 bind_run py compiler/tests/ffi/gen_demo.h compiler/tests/ffi/gen_demo.main.kt compiler/tests/ffi/gen_demo.out compiler/tests/ffi/gen_demo.c python3 compiler/tools/kxbindgen.py
 bind_run kt compiler/tests/ffi/gen_demo.h compiler/tests/ffi/gen_demo.main.kt compiler/tests/ffi/gen_demo.out compiler/tests/ffi/gen_demo.c compiler/tools/kxbindgen
-bind_run edge-py compiler/tests/ffi/fixtures/edge.h compiler/tests/ffi/fixtures/edge.main.kt compiler/tests/ffi/fixtures/edge.out compiler/tests/ffi/fixtures/edge.c python3 compiler/tools/kxbindgen.py
-bind_run edge-kt compiler/tests/ffi/fixtures/edge.h compiler/tests/ffi/fixtures/edge.main.kt compiler/tests/ffi/fixtures/edge.out compiler/tests/ffi/fixtures/edge.c compiler/tools/kxbindgen
+for h in compiler/tests/ffi/fixtures/*.h; do
+  stem=$(basename "$h" .h)
+  bind_run "$stem-py" "$h" "${h%.h}.main.kt" "${h%.h}.out" "${h%.h}.c" python3 compiler/tools/kxbindgen.py
+  bind_run "$stem-kt" "$h" "${h%.h}.main.kt" "${h%.h}.out" "${h%.h}.c" compiler/tools/kxbindgen
+done
 compiler/tests/ffi/compare.sh || fail=1
 compiler/tests/ffi/kn.sh || fail=1
 # args[i] (compiler/tests/cli is outside the golden glob: that loop does not pass argv).
