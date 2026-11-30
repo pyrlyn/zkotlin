@@ -1,4 +1,4 @@
-package newkotlin
+package zkotlin
 
 /** Default file name when the compilation has no path (tests that pass source text only). */
 internal const val DEBUG_DEFAULT_FILE = "input.kt"
