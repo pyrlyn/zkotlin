@@ -19,7 +19,8 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       # Native Zig GC port / gc-libs need 0.17.1. Legacy native/gc/c/tests/zig was written for 0.16.x.
-      # GC is vendored under native/gc/ (path deps); no compiler/gc git submodule.
+      # Collectors come from the pinned pyrlyn/zgc package (native/gc/build.zig.zon);
+      # ensure_pkg.sh materializes it and the native/gc/zig symlink (not in git).
       - uses: mlugg/setup-zig@v2
         with:
           version: 0.17.1
@@ -43,6 +44,7 @@ jobs:
       - name: Build Zig GC static libs
         run: |
           zig version
+          bash native/gc/ensure_pkg.sh
           ( cd native/gc/zig && zig build gc-libs )
       - name: Build compiler
         run: ZKOTLIN_KN_FLAGS=-opt compiler/build.sh
@@ -100,7 +102,9 @@ jobs:
           mkdir -p ~/.konan
           curl -fsSL "https://github.com/JetBrains/kotlin/releases/download/v${KN_VERSION}/kotlin-native-prebuilt-linux-x86_64-${KN_VERSION}.tar.gz" | tar xz -C ~/.konan
       - name: Build Zig GC static libs
-        run: ( cd native/gc/zig && zig build gc-libs )
+        run: |
+          bash native/gc/ensure_pkg.sh
+          ( cd native/gc/zig && zig build gc-libs )
       - name: Build compiler
         run: ZKOTLIN_KN_FLAGS=-opt compiler/build.sh
       - name: compiler/test.sh

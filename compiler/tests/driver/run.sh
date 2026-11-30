@@ -69,6 +69,8 @@ fi
 if command -v node >/dev/null 2>&1 && command -v zig >/dev/null 2>&1 && ls "$root"/native/gc/zig/zig-out/wasm32-wasi/lib/libgc-*.bc >/dev/null 2>&1; then
   if "$NKC" --target js "$weird/in put.kt" -o "$argv_dir/j;s \$HOME.js" 2>"$out/err" && [ "$(node "$argv_dir/j;s \$HOME.js")" = hi ] \
       && [ ! -e "$out/PWNED" ]; then pass argv-js
+  # Linux/macOS CI often pin opt to the clang major (20–21); Zig bitcode needs LLVM 22+.
+  elif grep -qE "LLVM opt [0-9]+\+|Zig GC bitcode missing" "$out/err"; then echo "SKIP driver-argv-js ($(head -1 "$out/err"))"
   else bad argv-js "$(head -c 300 "$out/err")"; fi
 fi
 

@@ -6,16 +6,16 @@
     .paths = .{
         "build.zig",
         "build.zig.zon",
-        "c",
-        "zig",
         "smoke",
         "README.md",
         "PROVENANCE.md",
-        "c.sha",
-        "zig.sha",
+        "ensure_pkg.sh",
     },
     .dependencies = .{
-        // Vendored in-tree Zig collectors (pyrlyn/zgc@2dea030 + ZKotlin patches, see PROVENANCE.md). Path dep keeps the PR self-contained.
-        .kxgc_zig = .{ .path = "zig" },
+        // pyrlyn/zgc#14 squash-merge on main (5180e36).
+        .kxgc = .{
+            .url = "git+https://github.com/pyrlyn/zgc#5180e3625fddf86ec0a2e01efcc575c1d61318cf",
+            .hash = "kxgc-0.1.0-qQGyHj-NBgBNIKpm_Z6MfoQofQv4RxdvTBaBg2mfAPnu",
+        },
     },
 }
