@@ -93,6 +93,8 @@ for h in compiler/tests/ffi/fixtures/*.h; do
   bind_run "$stem-py" "$h" "${h%.h}.main.kt" "${h%.h}.out" "${h%.h}.c" python3 compiler/tools/kxbindgen.py
   bind_run "$stem-kt" "$h" "${h%.h}.main.kt" "${h%.h}.out" "${h%.h}.c" compiler/tools/kxbindgen
 done
+bind_run combined-mode-py compiler/tests/ffi/fixtures/combined.h compiler/tests/ffi/fixtures/combined.main.kt compiler/tests/ffi/fixtures/combined.out compiler/tests/ffi/fixtures/combined.c python3 compiler/tools/kxbindgen.py --combined
+bind_run combined-mode-kt compiler/tests/ffi/fixtures/combined.h compiler/tests/ffi/fixtures/combined.main.kt compiler/tests/ffi/fixtures/combined.out compiler/tests/ffi/fixtures/combined.c compiler/tools/kxbindgen --combined
 compiler/tests/ffi/compare.sh || fail=1
 compiler/tests/ffi/kn.sh || fail=1
 # args[i] (compiler/tests/cli is outside the golden glob: that loop does not pass argv).

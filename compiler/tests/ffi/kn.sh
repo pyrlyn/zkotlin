@@ -54,10 +54,11 @@ flags_of() {
   local f="${1%.h}.flags"
   if [ -f "$f" ]; then cat "$f"; fi
 }
-run_one() { # label header main expected c-source
+run_one() { # label header main expected c-source [gen-flag]
   local label=$1 header=$2 main=$3 expect=$4 csrc=$5
+  local gen=${6:---kn}
   local flags; flags=$(flags_of "$header")
-  if ! "${kt[@]}" "$header" --kn $flags -o "$tmp/$label.kt" >"$tmp/$label.gen"; then
+  if ! "${kt[@]}" "$header" $gen $flags -o "$tmp/$label.kt" >"$tmp/$label.gen"; then
     echo "FAIL kn-$label: generator"; cat "$tmp/$label.gen"; fail=1; return
   fi
   cat "$tmp/$label.kt" "$main" > "$tmp/$label.all.kt"
@@ -83,5 +84,9 @@ for h in compiler/tests/ffi/fixtures/*.h; do
   base=$(basename "$h" .h)
   run_one "$base" "$h" "${h%.h}.main.kt" "${h%.h}.out" "${h%.h}.c"
 done
+# One shared combined file, compiled by kotlinc-native as-is (//@zk lines are comments).
+run_one combined-mode compiler/tests/ffi/fixtures/combined.h \
+  compiler/tests/ffi/fixtures/combined.main.kt compiler/tests/ffi/fixtures/combined.out \
+  compiler/tests/ffi/fixtures/combined.c --combined
 rm -rf "$tmp"
 exit "$fail"

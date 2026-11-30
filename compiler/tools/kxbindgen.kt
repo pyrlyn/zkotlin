@@ -9,6 +9,8 @@
 //
 // Default output is ZKotlin (`CPointer`, no annotations). `--kn` is stock Kotlin/Native:
 // `@SymbolName` plus `COpaquePointer`. The ZKotlin text does not change in that mode.
+// `--combined` stitches both: every ZKotlin line prefixed with `//@zk ` (empty lines as
+// `//@zk`) and the Kotlin/Native text between `// kx:kn-begin` and `// kx:kn-end`.
 //
 // BindingBackend is the contract both targets implement. generate() walks the AST once
 // and calls the backend; ZKotlinBackend and KnBackend only override pointer type,
@@ -219,7 +221,8 @@ fun die(msg: String) {
 
 fun usage() {
     eprint("kxbindgen: C header -> Kotlin bindings for ZKotlin, or stock Kotlin/Native with --kn\n")
-    eprint("Usage: kxbindgen <header.h> -o <out.kt> [--link <arg>]... [--cc clang] [--kn] [--strings] [--structs] [--callbacks] [-- <extra clang args>]\n")
+    eprint("Usage: kxbindgen <header.h> -o <out.kt> [--link <arg>]... [--cc clang] [--kn | --combined] [--strings] [--structs] [--callbacks] [-- <extra clang args>]\n")
+    eprint("       kxbindgen --extract-zk|--extract-kn <file.kt>\n")
     kx_exit(1)
 }
 
@@ -555,6 +558,11 @@ fun findValue(n: Json): String? {
 
 const val SHIM_SUFFIX = ".shim.c"
 const val KT_SUFFIX = ".kt"
+// Combined-mode markers. Must match compiler/tools/kxbindgen.py and the zkotlinc stripper.
+const val ZK_LINE_PREFIX = "//@zk "
+const val ZK_EMPTY_LINE = "//@zk"
+const val KN_BEGIN = "// kx:kn-begin"
+const val KN_END = "// kx:kn-end"
 const val FN_PTR_MARK = "(*)"
 // Struct field names that would clash with the view's own members.
 const val VIEW_MEMBER_LIST = " ptr free "
@@ -1155,14 +1163,106 @@ fun envString(name: String): String {
     return p.toKString()
 }
 
-fun generate(header: String, outPath: String, links: ArrayList<String>, cc: String, extra: ArrayList<String>, kn: Boolean, strings: Boolean, structs: Boolean, callbacks: Boolean) {
+
+fun prefixZkLine(line: String): String {
+    if (line.length == 0) return ZK_EMPTY_LINE
+    return ZK_LINE_PREFIX + line
+}
+
+fun prefixZk(text: String): String {
+    val sb = StringBuilder()
+    var i = 0
+    val n = text.length
+    while (i < n) {
+        var j = i
+        while (j < n && text[j] != '\n') j++
+        if (j == n) {
+            sb.append(prefixZkLine(text.substring(i, j)))
+            break
+        }
+        sb.append(prefixZkLine(text.substring(i, j)))
+        sb.append("\n")
+        i = j + 1
+    }
+    return sb.toString()
+}
+
+fun combineBindings(zk: String, kn: String): String {
+    var z = prefixZk(zk)
+    if (z.length > 0 && !z.endsWith("\n")) z = z + "\n"
+    var k = kn
+    if (k.length > 0 && !k.endsWith("\n")) k = k + "\n"
+    return z + KN_BEGIN + "\n" + k + KN_END + "\n"
+}
+
+fun stripZkPrefix(line: String): String {
+    if (line == ZK_EMPTY_LINE) return ""
+    if (line.startsWith(ZK_LINE_PREFIX)) return line.substring(ZK_LINE_PREFIX.length)
+    return line
+}
+
+fun extractZk(text: String): String {
+    val sb = StringBuilder()
+    var i = 0
+    val n = text.length
+    var inKn = false
+    while (i < n) {
+        var j = i
+        while (j < n && text[j] != '\n') j++
+        val line = text.substring(i, j)
+        val hasNl = j < n
+        if (inKn) {
+            if (line == KN_END) inKn = false
+        } else if (line == KN_BEGIN) {
+            inKn = true
+        } else {
+            sb.append(stripZkPrefix(line))
+            if (hasNl) sb.append("\n")
+        }
+        i = if (hasNl) j + 1 else n
+    }
+    if (inKn) die("unclosed " + KN_BEGIN)
+    return sb.toString()
+}
+
+fun extractKn(text: String): String {
+    val sb = StringBuilder()
+    var i = 0
+    val n = text.length
+    var inKn = false
+    while (i < n) {
+        var j = i
+        while (j < n && text[j] != '\n') j++
+        val line = text.substring(i, j)
+        val hasNl = j < n
+        if (!inKn) {
+            if (line == KN_BEGIN) inKn = true
+        } else if (line == KN_END) {
+            inKn = false
+        } else {
+            sb.append(line)
+            if (hasNl) sb.append("\n")
+        }
+        i = if (hasNl) j + 1 else n
+    }
+    if (inKn) die("unclosed " + KN_BEGIN)
+    return sb.toString()
+}
+
+fun unlinkPath(path: String) {
+    val b = cstr(path)
+    b.usePinned { kx_unlink(it.addressOf(0)) }
+}
+
+fun generate(header: String, outPath: String, links: ArrayList<String>, cc: String, extra: ArrayList<String>, kn: Boolean, strings: Boolean, structs: Boolean, callbacks: Boolean, writePath: String) {
+    val dest = if (writePath == "") outPath else writePath
     val hpath = realpathOf(header)
     if (hpath == "") die("not found: " + header)
-    val astPath = outPath + ".ast.json"
-    val astErr = outPath + ".ast.err"
-    val probeC = outPath + ".probe.c"
-    val probeOut = outPath + ".probe.json"
-    val probeErr = outPath + ".probe.err"
+    val astPath = dest + ".ast.json"
+    val astErr = dest + ".ast.err"
+    val probeC = dest + ".probe.c"
+    val probeOut = dest + ".probe.json"
+    val probeErr = dest + ".probe.err"
     pendingTemps.add(astPath)
     pendingTemps.add(astErr)
     pendingTemps.add(probeC)
@@ -1402,14 +1502,14 @@ fun generate(header: String, outPath: String, links: ArrayList<String>, cc: Stri
         }
         mi++
     }
-    writeText(outPath, out.toString())
+    writeText(dest, out.toString())
     if (shim.size > 0) {
         val all = g.backend.shimHeader(TOOL_NAME, baseName(hpath), hpath)
         appendAll(all, shim)
         writeText(shimPath, joinWith(all, "\n") + "\n")
     }
     cleanupTemps()
-    println(outPath + ": " + nf + " functions, " + nc + " constants, " + skipped.size + " skipped")
+    println(dest + ": " + nf + " functions, " + nc + " constants, " + skipped.size + " skipped")
 }
 
 fun main(args: Array<String>) {
@@ -1417,6 +1517,8 @@ fun main(args: Array<String>) {
     var out = ""
     var cc = ""
     var kn = false
+    var combined = false
+    var extract = ""
     var strings = false
     var structs = false
     var callbacks = false
@@ -1436,7 +1538,13 @@ fun main(args: Array<String>) {
             else if (a == "--link") links.add(v)
             else cc = v
         } else if (a == "--kn") kn = true
-        else if (a == "--strings") strings = true
+        else if (a == "--combined") combined = true
+        else if (a == "--extract-zk" || a == "--extract-kn") {
+            if (i + 1 >= args.size) die("option " + a + " needs a value")
+            i++
+            extract = if (a == "--extract-zk") "zk" else "kn"
+            header = args[i]
+        } else if (a == "--strings") strings = true
         else if (a == "--structs") structs = true
         else if (a == "--callbacks") callbacks = true
         else if (a == "-h" || a == "--help") usage()
@@ -1446,6 +1554,25 @@ fun main(args: Array<String>) {
     }
     if (cc == "") cc = envString("CC")
     if (cc == "") cc = "clang"
+    if (extract != "") {
+        val src = readFile(header)
+        val text = if (extract == "zk") extractZk(src) else extractKn(src)
+        writeText("/dev/stdout", text)
+        return
+    }
     if (header == "" || out == "") usage()
-    generate(header, out, links, cc, extra, kn, strings, structs, callbacks)
+    if (combined && kn) die("--combined and --kn cannot be used together")
+    if (combined) {
+        val zkPart = out + ".part.zk.kt"
+        val knPart = out + ".part.kn.kt"
+        generate(header, out, links, cc, extra, false, strings, structs, callbacks, zkPart)
+        val zk = readFile(zkPart)
+        unlinkPath(zkPart)
+        generate(header, out, links, cc, extra, true, strings, structs, callbacks, knPart)
+        val knText = readFile(knPart)
+        unlinkPath(knPart)
+        writeText(out, combineBindings(zk, knText))
+    } else {
+        generate(header, out, links, cc, extra, kn, strings, structs, callbacks, "")
+    }
 }

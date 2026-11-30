@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
 """kxbindgen (prototype): one C header -> a Kotlin file of `external fun` declarations for ZKotlin FFI.
 
-Usage: kxbindgen.py <header.h> -o <out.kt> [--link <arg>]... [--cc clang] [--kn]
+Usage: kxbindgen.py <header.h> -o <out.kt> [--link <arg>]... [--cc clang] [--kn | --combined]
                     [--strings] [--structs] [--callbacks] [-- <extra clang args>]
+       kxbindgen.py --extract-zk|--extract-kn <file.kt>
 
 The header is parsed by clang itself (`-Xclang -ast-dump=json -fsyntax-only`), so there is no hand-written C
 parser and no new dependency. Only declarations from <header.h> are bound (not from its #includes).
@@ -11,7 +12,9 @@ Unsupported declarations (struct by value, varargs, function pointers, ...) are 
 The link arguments are written to the file header (`// kx-link:`) for `zkotlinc --link`.
 
 `--kn` is stock Kotlin/Native (`@SymbolName`, `COpaquePointer`, opt-in imports). The default ZKotlin text
-does not change in that mode.
+does not change in that mode. `--combined` writes one file: every ZKotlin line prefixed with `//@zk `
+(empty lines as `//@zk`) and the Kotlin/Native text between `// kx:kn-begin` and `// kx:kn-end`.
+`--extract-zk` / `--extract-kn` print one half of such a file to stdout.
 
 Opt-in features (off by default, so existing output is unchanged):
 - `--strings`: a `const char *` parameter is a Kotlin `String` (UTF-8, NUL-terminated, borrowed for the call)
@@ -39,6 +42,11 @@ INT_LIMIT = 2**31  # exclusive upper bound of a Kotlin Int
 TYPEDEF_CHAIN_MAX = 16
 PROBE_PREFIX = "__kx_"
 TOOL_NAME = "compiler/tools/kxbindgen.py"
+# Combined-mode markers. Must match compiler/tools/kxbindgen.kt and the zkotlinc stripper.
+ZK_LINE_PREFIX = "//@zk "
+ZK_EMPTY_LINE = "//@zk"
+KN_BEGIN = "// kx:kn-begin"
+KN_END = "// kx:kn-end"
 SHIM_SUFFIX = ".shim.c"
 KT_SUFFIX = ".kt"
 FN_PTR_MARK = "(*)"
@@ -388,10 +396,90 @@ class Driver:
         if s is not None: return Field(name, "struct", struct=s.name), None
         return None, f"type {qq}"
 
+def prefix_zk_line(line):
+    return ZK_EMPTY_LINE if line == "" else ZK_LINE_PREFIX + line
+
+def prefix_zk(text):
+    parts = []
+    i, n = 0, len(text)
+    while i < n:
+        j = text.find("\n", i)
+        if j < 0:
+            parts.append(prefix_zk_line(text[i:]))
+            break
+        parts.append(prefix_zk_line(text[i:j]))
+        parts.append("\n")
+        i = j + 1
+    return "".join(parts)
+
+def combine_bindings(zk, kn):
+    z = prefix_zk(zk)
+    if z and not z.endswith("\n"):
+        z += "\n"
+    if kn and not kn.endswith("\n"):
+        kn += "\n"
+    return z + KN_BEGIN + "\n" + kn + KN_END + "\n"
+
+def strip_zk_prefix(line):
+    if line == ZK_EMPTY_LINE:
+        return ""
+    if line.startswith(ZK_LINE_PREFIX):
+        return line[len(ZK_LINE_PREFIX):]
+    return line
+
+def _each_line(text):
+    i, n = 0, len(text)
+    while i < n:
+        j = text.find("\n", i)
+        if j < 0:
+            yield text[i:], False
+            return
+        yield text[i:j], True
+        i = j + 1
+
+def extract_zk(text):
+    out = []
+    in_kn = False
+    for line, has_nl in _each_line(text):
+        if in_kn:
+            if line == KN_END:
+                in_kn = False
+        elif line == KN_BEGIN:
+            in_kn = True
+        else:
+            out.append(strip_zk_prefix(line))
+            if has_nl:
+                out.append("\n")
+    if in_kn:
+        sys.exit(f"kxbindgen: unclosed {KN_BEGIN}")
+    return "".join(out)
+
+def extract_kn(text):
+    out = []
+    in_kn = False
+    for line, has_nl in _each_line(text):
+        if not in_kn:
+            if line == KN_BEGIN:
+                in_kn = True
+        elif line == KN_END:
+            in_kn = False
+        else:
+            out.append(line)
+            if has_nl:
+                out.append("\n")
+    if in_kn:
+        sys.exit(f"kxbindgen: unclosed {KN_BEGIN}")
+    return "".join(out)
+
+
+def load_ast(cc, extra, hpath):
+    return json.loads(subprocess.run([cc, "-x", "c", "-Xclang", "-ast-dump=json", "-fsyntax-only", *extra, hpath],
+                                    check=True, capture_output=True, text=True).stdout)
+
 def main():
     a = sys.argv[1:]
     extra = a[a.index("--") + 1:] if "--" in a else []; a = a[:a.index("--")] if "--" in a else a
-    header, out, links, cc, kn = None, None, [], os.environ.get("CC", "clang"), False
+    header, out, links, cc, kn, combined, extract = None, None, [], os.environ.get("CC", "clang"), False, False, None
     opts = {"strings": False, "structs": False, "callbacks": False}
     i = 0
     while i < len(a):
@@ -399,14 +487,41 @@ def main():
         elif a[i] == "--link": links.append(a[i + 1]); i += 1
         elif a[i] == "--cc": cc = a[i + 1]; i += 1
         elif a[i] == "--kn": kn = True
+        elif a[i] == "--combined": combined = True
+        elif a[i] in ("--extract-zk", "--extract-kn"):
+            extract = a[i][len("--extract-"):]
+            if i + 1 >= len(a): sys.exit(f"kxbindgen: {a[i]} needs a file")
+            header = a[i + 1]; i += 1
         elif a[i] in ("--strings", "--structs", "--callbacks"): opts[a[i][2:]] = True
         else: header = a[i]
         i += 1
+    if extract:
+        src = open(header, newline="").read()
+        sys.stdout.write(extract_zk(src) if extract == "zk" else extract_kn(src))
+        return
     if not header or not out: sys.exit(__doc__)
-    backend = KnBackend() if kn else ZKotlinBackend()
+    if combined and kn: sys.exit("kxbindgen: --combined and --kn cannot be used together")
     hpath = os.path.realpath(header)
-    ast = json.loads(subprocess.run([cc, "-x", "c", "-Xclang", "-ast-dump=json", "-fsyntax-only", *extra, hpath],
-                                    check=True, capture_output=True, text=True).stdout)
+    ast = load_ast(cc, extra, hpath)
+    if combined:
+        zk_text, zk_shim, nf, nc, nskip = emit_bindings(ZKotlinBackend(), ast, hpath, out, links, cc, extra, opts)
+        kn_text, kn_shim, _, _, _ = emit_bindings(KnBackend(), ast, hpath, out, links, cc, extra, opts)
+        open(out, "w", newline="\n").write(combine_bindings(zk_text, kn_text))
+        shim = zk_shim or kn_shim
+        if shim:
+            shim_path = (out[:-len(KT_SUFFIX)] if out.endswith(KT_SUFFIX) else out) + SHIM_SUFFIX
+            open(shim_path, "w", newline="\n").write(shim)
+        print(f"{out}: {nf} functions, {nc} constants, {nskip} skipped")
+        return
+    backend = KnBackend() if kn else ZKotlinBackend()
+    text, shim, nf, nc, nskip = emit_bindings(backend, ast, hpath, out, links, cc, extra, opts)
+    open(out, "w", newline="\n").write(text)
+    if shim:
+        shim_path = (out[:-len(KT_SUFFIX)] if out.endswith(KT_SUFFIX) else out) + SHIM_SUFFIX
+        open(shim_path, "w", newline="\n").write(shim)
+    print(f"{out}: {nf} functions, {nc} constants, {nskip} skipped")
+
+def emit_bindings(backend, ast, hpath, out, links, cc, extra, opts):
     typedefs = {}
     for d in ast.get("inner", []):
         if d.get("kind") != "TypedefDecl": continue
@@ -491,11 +606,13 @@ def main():
     hdr = backend.file_header_lines(TOOL_NAME, os.path.basename(hpath), links,
                                     os.path.basename(shim_path) if shim else None, features)
     hdr += [f"// skipped: {s}" for s in skipped]
-    open(out, "w").write("\n".join(hdr + [b for b in body if b]) + "\n")
+    text = "\n".join(hdr + [b for b in body if b]) + "\n"
+    shim_text = None
     if shim:
-        open(shim_path, "w").write("\n".join(backend.shim_header(TOOL_NAME, os.path.basename(hpath), hpath) + shim) + "\n")
-    print(f"{out}: {sum(1 for b in body if b and 'external fun' in b)} functions, "
-          f"{sum(1 for b in body if b and b.startswith('const'))} constants, {len(skipped)} skipped")
+        shim_text = "\n".join(backend.shim_header(TOOL_NAME, os.path.basename(hpath), hpath) + shim) + "\n"
+    nf = sum(1 for b in body if b and "external fun" in b)
+    nc = sum(1 for b in body if b and b.startswith("const"))
+    return text, shim_text, nf, nc, len(skipped)
 
 def emit_struct(drv, rec, name, c_type, lines, skipped, shim):
     s = StructInfo(name, c_type)
