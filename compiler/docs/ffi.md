@@ -51,14 +51,18 @@ the header is turned into plain `external fun` text instead, see kxbindgen below
 - C functions must not hold Kotlin references past the call; there is no GC safepoint/thread-state contract yet
   (fine for the epoch GC's background thread since only scalars, raw pointers and borrowed/copied strings cross).
 - Stored or asynchronous C callbacks (a `user_data` plus `StableRef` dispose) are not generated.
+- In a `--combined` file, zkotlinc drops the kn block before lexing, so diagnostic line numbers after that
+  block do not match the combined source. A source that already uses `//@zk` or `// kx:kn-begin` as ordinary
+  comments is rewritten the same way.
 
 ## kxbindgen
 
 ```sh
-compiler/tools/kxbindgen header.h -o bindings.kt [--link lib.c] [--cc clang] [--kn] \
+compiler/tools/kxbindgen header.h -o bindings.kt [--link lib.c] [--cc clang] [--kn | --combined] \
     [--strings] [--structs] [--callbacks] [-- clang args]
-python3 compiler/tools/kxbindgen.py header.h -o bindings.kt [--link lib.c] [--cc clang] [--kn] \
+python3 compiler/tools/kxbindgen.py header.h -o bindings.kt [--link lib.c] [--cc clang] [--kn | --combined] \
     [--strings] [--structs] [--callbacks] [-- clang args]
+compiler/tools/kxbindgen --extract-zk|--extract-kn file.kt
 ```
 
 Both tools parse the header with clang's own JSON AST (`clang -Xclang -ast-dump=json -fsyntax-only`; no new
@@ -77,9 +81,9 @@ three. There is no JSON library, so the tool has its own parser. `main(args: Arr
 copied into a String, which is what the tool's command line uses.
 
 The Python script is the reference. On `compiler/tests/ffi/gen_demo.h` and `compiler/tests/ffi/fixtures/*.h`
-the two outputs match except the tool name in the first comment (`compiler/tests/ffi/compare.sh` rewrites that
-one token before diffing, for both the default file and `--kn`, and for a generated `.shim.c` when there is one).
-Feature flags, when present, come from `<header>.flags`.
+the two outputs match except the tool name (`compiler/tests/ffi/compare.sh` rewrites `kxbindgen.kt` to
+`kxbindgen.py` globally before diffing, for the default file, `--kn`, `--combined`, and a generated `.shim.c`
+when there is one). Feature flags, when present, come from `<header>.flags`.
 
 `--strings`, `--structs` and `--callbacks` are off by default, so existing fixture text stays unchanged. Each
 flag is implemented in both generators and the text they emit is the same (apart from the tool name).
@@ -169,12 +173,56 @@ the Kotlin/Native release `KN_VERSION` (default 2.4.21, the same pin as `compile
 When `kotlinc-native` is missing it skips, unless `KN_STRICT=1` or `GITHUB_ACTIONS` is set: then 2.4.21 is
 required and a missing or different toolchain is a failure. In CI, do not fall back to another install.
 
+
+### Combined file (`--combined`)
+
+`--combined` writes one Kotlin file that both zkotlinc and stock Kotlin/Native 2.4.21 can compile:
+
+- every line of the default ZKotlin output is prefixed with `//@zk ` (an empty line becomes `//@zk` with no
+  trailing space)
+- the `--kn` output is wrapped between `// kx:kn-begin` and `// kx:kn-end`, inclusive of those marker lines
+
+Those four marker strings are named constants in both generators and in the compiler (`ZK_LINE_PREFIX`,
+`ZK_EMPTY_LINE`, `KN_BEGIN`, `KN_END`). `--combined` cannot be used with `--kn`. The default and `--kn`
+outputs are unchanged. Feature flags (`--strings`, `--structs`, `--callbacks`) apply to both halves the same
+way they do in the separate modes. A generated `.shim.c`, when there is one, is still written next to the
+Kotlin file.
+
+For Kotlin/Native the `//@zk …` lines are comments, so the kn block is the live code (`@file:` annotations
+remain valid after leading comments). For zkotlinc, `compileToIr` runs `stripCombinedBindings` on the user
+program (not on prelude text) before lexing: it drops every line from `// kx:kn-begin` through `// kx:kn-end`
+and strips the `//@zk ` prefix. A source with neither marker is left byte-for-byte unchanged. An unclosed
+`// kx:kn-begin` is a compile error. After a dropped block, diagnostic line numbers do not match the combined
+file.
+
+`--extract-zk` / `--extract-kn` print one half of a combined file to stdout (the kn extract is the inner
+body, not the marker lines). `compare.sh` checks, for every fixture and both generators, that
+extract-zk(combined) equals the default file and extract-kn(combined) equals `--kn`, byte-for-byte, and that
+the two tools' combined files match each other.
+
+`compiler/tests/ffi/fixtures/combined.*` is a shared scalar fixture (no feature flags). The same
+`combined.kt` + main is compiled by zkotlinc and by kotlinc-native 2.4.21 and must print the same
+`combined.out`. `compiler/test.sh` and `kn.sh` (`KN_STRICT`) both run that case. `compiler/tests/combined_bindings.kt`
+is a golden test that the stripper drops kn-only syntax (`COpaquePointer`, `@file:OptIn`) and unprefixes the
+ZKotlin half.
+
+To build a combined file:
+
+```sh
+compiler/tools/kxbindgen header.h --combined -o bindings.kt [--link lib.c] [--strings] [--structs] [--callbacks]
+```
+
+Omit `--combined` (or `--kn`) for the default ZKotlin file only. There is no other disable flag: a source
+without the markers is compiled as usual.
+
 ### Tests
 
 `compiler/test.sh` runs both generators on `gen_demo` and on every `fixtures/*.h` (reading `<header>.flags`,
-linking a generated shim, under `--leak-check`), diffs them (`compare.sh`, including `--kn` and shims),
-runs `kn.sh`, and checks `args[i]` (`compiler/tests/cli/args.kt`, outside the `tests/*.kt` golden glob
-because that loop does not pass argv). New feature fixtures are `strings`, `structs` and `callbacks`.
+linking a generated shim, under `--leak-check`), diffs them (`compare.sh`, including `--kn`, `--combined`,
+extract-zk / extract-kn, and shims), runs `kn.sh`, and checks `args[i]` (`compiler/tests/cli/args.kt`, outside
+the `tests/*.kt` golden glob because that loop does not pass argv). It also compiles the `combined` fixture
+with `--combined` (zkotlinc strips the kn block). New feature fixtures are `strings`, `structs`, `callbacks`
+and `combined`.
 
 The `compiler` workflow's macOS `test` job runs `compiler/test.sh` (with `KN_STRICT=1`). A separate job
 `kn.sh (Kotlin/Native 2.4.21)` runs `kn.sh` alone, also strict on 2.4.21, so it can be a required check of
