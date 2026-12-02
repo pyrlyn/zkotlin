@@ -33,6 +33,6 @@ bin/zkotlinc /tmp/hello.kt -o /tmp/hello   # works from any directory
 
 ## License
 
-ZKotlin is licensed under the [GNU General Public License v3.0](LICENSE) (Copyright 2026 pyrlyn). The vendored collectors
-under `native/gc/` come from [pyrlyn/zgc](https://github.com/pyrlyn/zgc), which does not declare a license yet; see
+ZKotlin is licensed under the [Apache License 2.0](LICENSE) (Copyright 2026 pyrlyn). The collectors
+come from [pyrlyn/zgc](https://github.com/pyrlyn/zgc), also under Apache License 2.0; see
 [`native/gc/PROVENANCE.md`](native/gc/PROVENANCE.md#license).
