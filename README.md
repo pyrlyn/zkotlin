@@ -12,11 +12,19 @@ with a Perceus-style reference-counting runtime. Moved from `listepo/mini-bench`
 
 ZKotlin (`zkotlinc` at `origin/main`) versus stock [Kotlin/Native 2.5.0](https://github.com/JetBrains/kotlin/releases/tag/v2.5.0) on the same 17 Kotlin sources under [`bench/`](bench/). On the 14 workloads where the default collector finished, ZKotlin's median run time is a **0.43× geometric mean** of Kotlin/Native (range 0.12×–0.98×, never slower) and peak RSS is a **0.47× geometric mean**. Stripped binaries are about **0.35×** the size. Three workloads (`bigheap`, `cycles`, `lru`) crash with the default `epoch` GC on this Linux aarch64 VM; `--gc perceus` runs them, and those results are shown separately.
 
-Placeholder charts (final art: [`docs/benchmarks/CHARTS.md`](docs/benchmarks/CHARTS.md)). Lower than 1.0 means ZKotlin is faster or leaner. The overview omits the three crashed default-`epoch` runs.
+The final charts are [`overview`](docs/benchmarks/charts/overview.svg), [`run-time`](docs/benchmarks/charts/run-time.svg), [`run-time-ratio`](docs/benchmarks/charts/run-time-ratio.svg), [`peak-rss`](docs/benchmarks/charts/peak-rss.svg) and [`binary-size`](docs/benchmarks/charts/binary-size.svg). Lower than 1.0 means ZKotlin is faster or leaner. `bigheap`, `cycles` and `lru` use `--gc perceus` (the default `epoch` collector crashed) and are excluded from the n=14 geometric means. Compile time is not charted: Kotlin/Native ran under Rosetta 2, so those times are not comparable.
 
 ![Geometric mean of ZKotlin / Kotlin/Native median ratios](docs/benchmarks/charts/overview.svg)
 
-Machine-readable data: [`docs/benchmarks/results.json`](docs/benchmarks/results.json), [`docs/benchmarks/summary.csv`](docs/benchmarks/summary.csv) (median, min, max, run count, units). Per-workload placeholders are in [`docs/benchmarks/charts/`](docs/benchmarks/charts/). The harness is [`bench/vs_kn/`](bench/vs_kn/).
+![Run time, ZKotlin vs Kotlin/Native 2.5.0](docs/benchmarks/charts/run-time.svg)
+
+![Run-time ratio, ZKotlin / Kotlin/Native](docs/benchmarks/charts/run-time-ratio.svg)
+
+![Peak RSS, ZKotlin vs Kotlin/Native 2.5.0](docs/benchmarks/charts/peak-rss.svg)
+
+![Stripped binary size, ZKotlin vs Kotlin/Native 2.5.0](docs/benchmarks/charts/binary-size.svg)
+
+Machine-readable data: [`docs/benchmarks/results.json`](docs/benchmarks/results.json), [`docs/benchmarks/summary.csv`](docs/benchmarks/summary.csv) (median, min, max, run count, units). The harness is [`bench/vs_kn/`](bench/vs_kn/).
 
 ### Run time and peak memory
 

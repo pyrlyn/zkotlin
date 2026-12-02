@@ -1,7 +1,12 @@
 # Benchmarks
 
-The committed ZKotlin vs stock Kotlin/Native 2.5.0 comparison (results, summary, placeholder charts and the
-chart spec) lives in [`docs/benchmarks/`](benchmarks/). The scripts that produced it are `bench/vs_kn/`.
+The committed ZKotlin vs stock Kotlin/Native 2.5.0 comparison lives in [`docs/benchmarks/`](benchmarks/):
+[`results.json`](benchmarks/results.json), [`summary.csv`](benchmarks/summary.csv), and the final charts
+[`overview`](benchmarks/charts/overview.svg), [`run-time`](benchmarks/charts/run-time.svg),
+[`run-time-ratio`](benchmarks/charts/run-time-ratio.svg), [`peak-rss`](benchmarks/charts/peak-rss.svg) and
+[`binary-size`](benchmarks/charts/binary-size.svg). `bigheap`, `cycles` and `lru` use `--gc perceus` and are
+excluded from the n=14 geometric means. Compile time is not charted (Kotlin/Native ran under Rosetta 2).
+The scripts that produced the numbers are `bench/vs_kn/`.
 
 How to run the in-repo language-comparison suite (`bench/nkbench.sh` and friends):
 
