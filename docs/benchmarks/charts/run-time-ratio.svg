@@ -1,0 +1,86 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="960" height="755" viewBox="0 0 960 755" role="img" aria-label="ZKotlin vs Kotlin/Native 2.5.0: run time ratio" font-family="'IBM Plex Mono', 'JetBrains Mono', ui-monospace, 'SF Mono', SFMono-Regular, Menlo, Consolas, 'DejaVu Sans Mono', 'Liberation Mono', monospace">
+<title>ZKotlin vs Kotlin/Native 2.5.0: run time ratio</title>
+<text x="32" y="40.0" font-size="10.5" font-family="Inter, ui-sans-serif, system-ui, -apple-system, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif" font-weight="700" letter-spacing="0.8" fill="#3B7DF0">ZKOTLIN · BENCHMARKS</text>
+<text x="32" y="70.0" font-size="24" font-family="Inter, ui-sans-serif, system-ui, -apple-system, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif" font-weight="700" fill="#727B87">ZKotlin vs Kotlin/Native 2.5.0: run time ratio</text>
+<text x="32" y="94.0" font-size="13" font-family="Inter, ui-sans-serif, system-ui, -apple-system, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif" fill="#727B87">ZKotlin (zkotlinc defaults, epoch GC) vs Kotlin/Native 2.5.0 (kotlinc-native -opt). 17 workloads, lower is better.</text>
+<rect x="32.5" y="114.5" width="82.7" height="26" rx="13" fill="none" stroke="#8B949E" stroke-opacity="0.4"/>
+<circle cx="50" cy="127" r="4.5" fill="#3B7DF0"/>
+<text x="62" y="131.2" font-size="12" font-family="Inter, ui-sans-serif, system-ui, -apple-system, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif" fill="#727B87">ZKotlin</text>
+<rect x="123.22" y="114.5" width="173.2" height="26" rx="13" fill="none" stroke="#8B949E" stroke-opacity="0.4"/>
+<rect x="135.47" y="122.75" width="10.5" height="8.5" rx="2.5" fill="#3B7DF0" fill-opacity="0.16" stroke="#3B7DF0" stroke-width="1.5"/>
+<text x="152.7" y="131.2" font-size="12" font-family="Inter, ui-sans-serif, system-ui, -apple-system, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif" fill="#727B87">ZKotlin --gc perceus</text>
+<rect x="32.5" y="166.5" width="895.0" height="483" rx="12" fill="none" stroke="#8B949E" stroke-opacity="0.32"/>
+<text x="52.0" y="197.0" font-size="14" font-family="Inter, ui-sans-serif, system-ui, -apple-system, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif" font-weight="700" fill="#727B87">Run time ratio</text>
+<text x="52.0" y="216.0" font-size="10.5" font-family="Inter, ui-sans-serif, system-ui, -apple-system, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif" letter-spacing="0.8" fill="#727B87">ZKOTLIN ÷ KOTLIN/NATIVE 2.5.0 · LEFT OF 1.0 MEANS ZKOTLIN IS FASTER</text>
+<line x1="176.8" y1="228" x2="176.8" y2="602" stroke="#8B949E" stroke-opacity="0.28" stroke-dasharray="2 4"/>
+<text x="176.8" y="618.0" font-size="10.5" text-anchor="middle" fill="#727B87">0.1</text>
+<line x1="319.7" y1="228" x2="319.7" y2="602" stroke="#8B949E" stroke-opacity="0.28" stroke-dasharray="2 4"/>
+<text x="319.7" y="618.0" font-size="10.5" text-anchor="middle" fill="#727B87">0.2</text>
+<line x1="508.7" y1="228" x2="508.7" y2="602" stroke="#8B949E" stroke-opacity="0.28" stroke-dasharray="2 4"/>
+<text x="508.7" y="618.0" font-size="10.5" text-anchor="middle" fill="#727B87">0.5</text>
+<line x1="651.7" y1="228" x2="651.7" y2="602" stroke="#8B949E" stroke-opacity="0.5"/>
+<text x="651.7" y="618.0" font-size="10.5" text-anchor="middle" fill="#727B87">1</text>
+<line x1="794.6" y1="228" x2="794.6" y2="602" stroke="#8B949E" stroke-opacity="0.28" stroke-dasharray="2 4"/>
+<text x="794.6" y="618.0" font-size="10.5" text-anchor="middle" fill="#727B87">2</text>
+<text x="485.7" y="638.0" font-size="10.5" font-family="Inter, ui-sans-serif, system-ui, -apple-system, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif" text-anchor="middle" fill="#727B87">ratio, log scale</text>
+<text x="120.8" y="243.0" font-size="12" text-anchor="end" fill="#727B87">matmul</text>
+<rect x="217.7" y="232" width="433.9" height="14" rx="3.5" fill="#3B7DF0"/>
+<text x="210.7" y="243.0" font-size="12" font-weight="700" text-anchor="end" fill="#3B7DF0">0.12×</text>
+<text x="120.8" y="265.0" font-size="12" text-anchor="end" fill="#727B87">closures</text>
+<rect x="270.3" y="254" width="381.4" height="14" rx="3.5" fill="#3B7DF0"/>
+<text x="263.3" y="265.0" font-size="12" font-weight="700" text-anchor="end" fill="#3B7DF0">0.16×</text>
+<text x="120.8" y="287.0" font-size="12" text-anchor="end" fill="#727B87">alloc</text>
+<rect x="370.1" y="276" width="281.5" height="14" rx="3.5" fill="#3B7DF0"/>
+<text x="363.1" y="287.0" font-size="12" font-weight="700" text-anchor="end" fill="#3B7DF0">0.26×</text>
+<text x="120.8" y="309.0" font-size="12" text-anchor="end" fill="#727B87">strings</text>
+<rect x="388.2" y="298" width="263.4" height="14" rx="3.5" fill="#3B7DF0"/>
+<text x="381.2" y="309.0" font-size="12" font-weight="700" text-anchor="end" fill="#3B7DF0">0.28×</text>
+<text x="120.8" y="331.0" font-size="12" text-anchor="end" fill="#727B87">free</text>
+<rect x="417.4" y="320" width="234.2" height="14" rx="3.5" fill="#3B7DF0"/>
+<text x="410.4" y="331.0" font-size="12" font-weight="700" text-anchor="end" fill="#3B7DF0">0.32×</text>
+<text x="120.8" y="353.0" font-size="12" text-anchor="end" fill="#727B87">trees</text>
+<rect x="483.3" y="342" width="168.4" height="14" rx="3.5" fill="#3B7DF0"/>
+<text x="476.3" y="353.0" font-size="12" font-weight="700" text-anchor="end" fill="#3B7DF0">0.44×</text>
+<text x="120.8" y="375.0" font-size="12" text-anchor="end" fill="#727B87">lru</text>
+<rect x="488.34" y="364.75" width="162.6" height="12.5" rx="3.5" fill="#3B7DF0" fill-opacity="0.16" stroke="#3B7DF0" stroke-width="1.5"/>
+<text x="480.6" y="375.0" font-size="12" text-anchor="end" fill="#3B7DF0">0.45×</text>
+<rect x="850.6" y="364.0" width="57.4" height="14" rx="7" fill="none" stroke="#3B7DF0" stroke-opacity="0.7"/>
+<text x="879.3" y="374.2" font-size="9" font-family="Inter, ui-sans-serif, system-ui, -apple-system, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif" font-weight="700" letter-spacing="0.8" text-anchor="middle" fill="#3B7DF0">PERCEUS</text>
+<text x="120.8" y="397.0" font-size="12" text-anchor="end" fill="#727B87">nbody</text>
+<rect x="491.8" y="386" width="159.9" height="14" rx="3.5" fill="#3B7DF0"/>
+<text x="484.8" y="397.0" font-size="12" font-weight="700" text-anchor="end" fill="#3B7DF0">0.46×</text>
+<text x="120.8" y="419.0" font-size="12" text-anchor="end" fill="#727B87">file</text>
+<rect x="496.2" y="408" width="155.5" height="14" rx="3.5" fill="#3B7DF0"/>
+<text x="489.2" y="419.0" font-size="12" font-weight="700" text-anchor="end" fill="#3B7DF0">0.47×</text>
+<text x="120.8" y="441.0" font-size="12" text-anchor="end" fill="#727B87">hashmap</text>
+<rect x="522.5" y="430" width="129.2" height="14" rx="3.5" fill="#3B7DF0"/>
+<text x="515.5" y="441.0" font-size="12" font-weight="700" text-anchor="end" fill="#3B7DF0">0.53×</text>
+<text x="120.8" y="463.0" font-size="12" text-anchor="end" fill="#727B87">sum</text>
+<rect x="551.6" y="452" width="100.1" height="14" rx="3.5" fill="#3B7DF0"/>
+<text x="544.6" y="463.0" font-size="12" font-weight="700" text-anchor="end" fill="#3B7DF0">0.62×</text>
+<text x="120.8" y="485.0" font-size="12" text-anchor="end" fill="#727B87">sort</text>
+<rect x="574.8" y="474" width="76.9" height="14" rx="3.5" fill="#3B7DF0"/>
+<text x="567.8" y="485.0" font-size="12" font-weight="700" text-anchor="end" fill="#3B7DF0">0.69×</text>
+<text x="120.8" y="507.0" font-size="12" text-anchor="end" fill="#727B87">dispatch</text>
+<rect x="586.9" y="496" width="64.8" height="14" rx="3.5" fill="#3B7DF0"/>
+<text x="579.9" y="507.0" font-size="12" font-weight="700" text-anchor="end" fill="#3B7DF0">0.73×</text>
+<text x="120.8" y="529.0" font-size="12" text-anchor="end" fill="#727B87">refpass</text>
+<rect x="645.1" y="518" width="6.5" height="14" rx="3.5" fill="#3B7DF0"/>
+<text x="638.1" y="529.0" font-size="12" font-weight="700" text-anchor="end" fill="#3B7DF0">0.97×</text>
+<text x="120.8" y="551.0" font-size="12" text-anchor="end" fill="#727B87">recursion</text>
+<rect x="647.3" y="540" width="4.3" height="14" rx="3.5" fill="#3B7DF0"/>
+<text x="640.3" y="551.0" font-size="12" font-weight="700" text-anchor="end" fill="#3B7DF0">0.98×</text>
+<text x="120.8" y="573.0" font-size="12" text-anchor="end" fill="#727B87">bigheap</text>
+<rect x="652.40" y="562.75" width="51.7" height="12.5" rx="3.5" fill="#3B7DF0" fill-opacity="0.16" stroke="#3B7DF0" stroke-width="1.5"/>
+<text x="711.8" y="573.0" font-size="12" fill="#3B7DF0">1.29×</text>
+<rect x="850.6" y="562.0" width="57.4" height="14" rx="7" fill="none" stroke="#3B7DF0" stroke-opacity="0.7"/>
+<text x="879.3" y="572.2" font-size="9" font-family="Inter, ui-sans-serif, system-ui, -apple-system, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif" font-weight="700" letter-spacing="0.8" text-anchor="middle" fill="#3B7DF0">PERCEUS</text>
+<text x="120.8" y="595.0" font-size="12" text-anchor="end" fill="#727B87">cycles</text>
+<rect x="652.40" y="584.75" width="59.5" height="12.5" rx="3.5" fill="#3B7DF0" fill-opacity="0.16" stroke="#3B7DF0" stroke-width="1.5"/>
+<text x="719.6" y="595.0" font-size="12" fill="#3B7DF0">1.34×</text>
+<rect x="850.6" y="584.0" width="57.4" height="14" rx="7" fill="none" stroke="#3B7DF0" stroke-opacity="0.7"/>
+<text x="879.3" y="594.2" font-size="9" font-family="Inter, ui-sans-serif, system-ui, -apple-system, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif" font-weight="700" letter-spacing="0.8" text-anchor="middle" fill="#3B7DF0">PERCEUS</text>
+<text x="32" y="682.0" font-size="12" font-family="Inter, ui-sans-serif, system-ui, -apple-system, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif" fill="#727B87">Lima VM zjit-bench, 2 vCPU / 4 GiB, Ubuntu 26.04 LTS aarch64; median of 5 runs.</text>
+<text x="32" y="701.0" font-size="12" font-family="Inter, ui-sans-serif, system-ui, -apple-system, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif" fill="#727B87">bigheap, cycles and lru crash with ZKotlin's default epoch GC (page bitmap, see README): their ZKotlin bars are the separate --gc perceus run, tagged perceus.</text>
+<text x="32" y="720.0" font-size="12" font-family="Inter, ui-sans-serif, system-ui, -apple-system, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif" fill="#727B87">Compile time is not charted: Kotlin/Native ran under Rosetta 2, so it would not be a fair comparison.</text>
+</svg>
