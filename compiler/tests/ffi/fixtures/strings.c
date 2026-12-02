@@ -8,6 +8,7 @@ static char echo_buf[ECHO_CAP];
 static int live;
 
 int str_len(const char *s) { return (int)strlen(s); }
+int str_td_len(kx_cstr s) { return (int)strlen(s); }
 const char *str_greet(void) { return "hello from C"; }
 const char *str_maybe(int want) { return want ? "present" : NULL; }
 const char *str_echo(const char *s) {

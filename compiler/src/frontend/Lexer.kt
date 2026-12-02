@@ -23,6 +23,12 @@ private val OPS = listOf(
 
 private val DIAG = Regex("""<![A-Z_]+(\([^)]*\))?(, *[A-Z_]+(\([^)]*\))?)*!>""")
 
+/** Radix of a `0x` literal, and of a `0b` literal. */
+private const val HEX_RADIX = 16
+private const val BIN_RADIX = 2
+
+private fun hexDigit(c: Char) = c in "0123456789abcdefABCDEF"
+
 /** Turns source text into tokens; [lex] returns them all. */
 class Lexer(private val src: String, private var line: Int = 1) {
     private var i = 0
@@ -106,30 +112,48 @@ class Lexer(private val src: String, private var line: Int = 1) {
         if (src.startsWith("0x", i) || src.startsWith("0X", i)) {
             i += 2
             val ds = i
-            while (i < src.length && (src[i].isLetterOrDigit() || src[i] == '_') && src[i] !in "uUL") i++
-            val v = src.substring(ds, i).replace("_", "").toULong(16).toLong()
+            while (i < src.length && (hexDigit(src[i]) || src[i] == '_')) i++
+            // `0xGG` used to be swallowed by isLetterOrDigit and then crash in toULong; `0x1g` is not a literal plus a name.
+            if (i < src.length && (src[i].isLetterOrDigit() || src[i] == '_') && src[i] !in "uUL")
+                throw CompileError("line $line: invalid hex literal")
+            val body = src.substring(ds, i).replace("_", "")
+            if (body.isEmpty()) throw CompileError("line $line: invalid hex literal")
+            val v = body.toULongOrNull(HEX_RADIX)?.toLong() ?: throw CompileError("line $line: integer literal out of range: $body")
             suffix(v, st); return
         }
         if (src.startsWith("0b", i) || src.startsWith("0B", i)) {
             i += 2
             val ds = i
             while (i < src.length && (src[i] == '0' || src[i] == '1' || src[i] == '_')) i++
-            val v = src.substring(ds, i).replace("_", "").toULong(2).toLong()
+            // `0b102` used to stop at `2` and lex a second decimal literal.
+            if (i < src.length && src[i].isDigit()) throw CompileError("line $line: invalid binary literal")
+            val body = src.substring(ds, i).replace("_", "")
+            if (body.isEmpty()) throw CompileError("line $line: invalid binary literal")
+            val v = body.toULongOrNull(BIN_RADIX)?.toLong() ?: throw CompileError("line $line: integer literal out of range: $body")
             suffix(v, st); return
         }
         while (i < src.length && (src[i].isDigit() || src[i] == '_')) i++
         val frac = i + 1 < src.length && src[i] == '.' && src[i + 1].isDigit()
-        val exp = !frac && i + 1 < src.length && (src[i] == 'e' || src[i] == 'E') && (src[i + 1].isDigit() || src[i + 1] == '-' || src[i + 1] == '+')
+        val exp = !frac && i + 1 < src.length && (src[i] == 'e' || src[i] == 'E') && (src[i + 1].isDigit() || src[i + 1] == '-' || src[i + 1] == '+' || src[i + 1] == '_')
         if (frac || exp) {
             if (frac) i++
             while (i < src.length && (src[i].isDigit() || src[i] == '_')) i++
             if (i < src.length && (src[i] == 'e' || src[i] == 'E')) {
-                i++; if (src[i] == '+' || src[i] == '-') i++
-                while (i < src.length && src[i].isDigit()) i++
+                i++
+                if (i < src.length && (src[i] == '+' || src[i] == '-')) i++
+                val expAt = i
+                while (i < src.length && (src[i].isDigit() || src[i] == '_')) i++
+                val expDigits = src.substring(expAt, i).replace("_", "")
+                if (expDigits.isEmpty() || expDigits.any { !it.isDigit() }) throw CompileError("line $line: bad floating-point exponent")
             }
             val text = src.substring(st, i).replace("_", "")
             val f = i < src.length && (src[i] == 'f' || src[i] == 'F'); if (f) i++
-            out.add(Tok(K.DBL, text, line, dbl = if (f) text.toFloat().toDouble() else text.toDouble(), flt = f)); return
+            val dbl = try {
+                if (f) text.toFloat().toDouble() else text.toDouble()
+            } catch (_: NumberFormatException) {
+                throw CompileError("line $line: bad floating-point literal: $text")
+            }
+            out.add(Tok(K.DBL, text, line, dbl = dbl, flt = f)); return
         }
         if (i < src.length && (src[i] == 'f' || src[i] == 'F') && !(i + 1 < src.length && (src[i + 1].isLetterOrDigit() || src[i + 1] == '_'))) {
             val text = src.substring(st, i).replace("_", ""); i++
@@ -215,7 +239,19 @@ class Lexer(private val src: String, private var line: Int = 1) {
                     j = if (e > j && e - j <= 7) e + 1 else j + 1
                 }
                 src.startsWith("//", j) -> { while (j < src.length && src[j] != '\n') j++ }
-                src.startsWith("/*", j) -> { val e = src.indexOf("*/", j + 2); if (e < 0) unterminated(); j = e + 2 }
+                src.startsWith("/*", j) -> {
+                    // Same nesting as blockComment(): the first `*/` does not close `/* outer /* inner */ } */`.
+                    var d = 1
+                    j += 2
+                    while (d > 0) {
+                        if (j >= src.length) unterminated()
+                        when {
+                            src.startsWith("/*", j) -> { d++; j += 2 }
+                            src.startsWith("*/", j) -> { d--; j += 2 }
+                            else -> j++
+                        }
+                    }
+                }
                 ch == '{' -> { d++; j++ }
                 ch == '}' -> { d--; j++ }
                 else -> j++

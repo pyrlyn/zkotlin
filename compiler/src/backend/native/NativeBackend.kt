@@ -1,5 +1,9 @@
 package zkotlin
 
+/** Kotlin `shl` / `shr` / `ushr` keep only the low bits of the count: 5 for 32-bit, 6 for 64-bit. */
+internal const val INT_SHIFT_MASK = 31
+internal const val LONG_SHIFT_MASK = 63
+
 /** Generates LLVM IR for a whole program. */
 class NativeBackend(internal val prog: Program, internal val genericClasses: Map<String, ClassD> = emptyMap(),
                     /** Instance class name -> (generic class, type arguments), for inference against `Box<T>` parameters. */
@@ -1737,7 +1741,7 @@ class NativeBackend(internal val prog: Program, internal val genericClasses: Map
                 val res = when (val rt = r.t) {
                     is Ty.Arr -> Val(emitT("load ${rt.elem.llvm}, ptr ${elemPtr(r, i)}${tbElem(rt.elem.llvm)}"), rt.elem)
                     is Ty.MapTy -> Val(fromSlot(emitT("call i64 @rt_map_get(ptr ${r.v}, i64 ${mapKey(i0, rt)})"), rt.v), rt.v).also { releaseIfOwned(i0) }
-                    Ty.Str -> Val(emitT("zext i8 ${emitT("load i8, ptr ${emitT("getelementptr i8, ptr ${r.v}, i64 ${i.v}")}")} to i32"), Ty.Char)
+                    Ty.Str -> { strIndex(r, i); Val(emitT("zext i8 ${emitT("load i8, ptr ${emitT("getelementptr i8, ptr ${r.v}, i64 ${i.v}")}")} to i32"), Ty.Char) }
                     is Ty.ListTy -> { listIdx(r, i); Val(fromSlot(emitT("call i64 @rt_list_get(ptr ${r.v}, i64 ${i.v})"), rt.elem), rt.elem) }
                     Ty.Args -> indexArgv(i)
                     else -> fail("cannot index ${r.t}")
@@ -1884,6 +1888,21 @@ class NativeBackend(internal val prog: Program, internal val genericClasses: Map
         val sb = emitT("call ptr @rt_sb_new()")
         for (x in parts) if (x is String) emit("call void @rt_sb_str(ptr $sb, ptr ${cstr(x)})") else appendVal("rt_sb_", "ptr $sb, ", x as Val)
         return Val(emitT("call ptr @rt_sb_done(ptr $sb)"), Ty.Str, true)
+    }
+
+    /**
+     * `s[i]` on a String. Storage is UTF-8 bytes, so the length is `strlen` (not UTF-16 code units).
+     * An index outside `0 until strlen` is undefined in LLVM: throw IndexOutOfBoundsException when the
+     * program has exceptions, otherwise call `rt_oob`, the same as an array index.
+     */
+    internal fun strIndex(r: Val, i: Val) {
+        val len = libcCall("strlen", listOf(r.v))
+        val ok = label("sidx.ok"); val bad = label("sidx.bad")
+        emit("br i1 ${emitT("icmp ult i64 ${i.v}, $len")}, label %$ok, label %$bad, !prof !0"); term = true
+        startBlock(bad)
+        if (excMode) throwNew("IndexOutOfBoundsException", sbMsg("Index ", Val(i.v, Ty.I64), " out of bounds for length ", Val(len, Ty.I64)))
+        else { emit("call void @rt_oob(i64 ${i.v}, i64 $len)"); emit("unreachable"); term = true }
+        startBlock(ok)
     }
 
     /** With catchable exceptions, list indexing checks bounds here (IndexOutOfBoundsException) instead of in the runtime. */
@@ -2803,6 +2822,7 @@ class NativeBackend(internal val prog: Program, internal val genericClasses: Map
                 return Val(emitT("call double @$fn(double ${coerce(a, Ty.F64).v})"), Ty.F64)
             }
             "StringBuilder" -> {
+                if (e.args.size > 1) fail("StringBuilder expects at most one argument")
                 val sb = emitT("call ptr @rt_sb_new()")
                 e.args.singleOrNull()?.let { a -> val v = genExpr(a); if (v.t == Ty.Str) appendVal("rt_sb_", "ptr $sb, ", v) else releaseIfOwned(v) }
                 return Val(sb, Ty.SB, true)
@@ -2866,6 +2886,7 @@ class NativeBackend(internal val prog: Program, internal val genericClasses: Map
                 return Val("", Ty.Unit)
             }
             "println", "print" -> {
+                if (e.args.size > 1) fail("$n expects at most one argument")
                 val a = e.args.singleOrNull()
                 if (a is StrL) for (p in a.parts) {
                     when (p) {
@@ -4418,10 +4439,22 @@ class NativeBackend(internal val prog: Program, internal val genericClasses: Map
             }
             BinOp.SHL, BinOp.SHR, BinOp.USHR -> {
                 if (!a.t.isInt) fail("'${e.op}' on ${a.t}")
-                val t = if (a.t == Ty.I64) Ty.I64 else Ty.I32
+                // ULong used to be shifted as a 32-bit signed value, and UInt.shr as an arithmetic shift.
+                val wide = a.t == Ty.I64 || a.t == Ty.U64
+                val t = when (a.t) {
+                    Ty.U64 -> Ty.U64
+                    Ty.I64 -> Ty.I64
+                    Ty.U32 -> Ty.U32
+                    else -> Ty.I32
+                }
                 val x = coerce(a, t)
-                val cnt = emitT("and ${t.llvm} ${coerce(b, t).v}, ${if (t == Ty.I64) 63 else 31}")
-                val op = when (e.op) { BinOp.SHL -> "shl"; BinOp.SHR -> "ashr"; else -> "lshr" }
+                val cnt = emitT("and ${t.llvm} ${coerce(b, t).v}, ${if (wide) LONG_SHIFT_MASK else INT_SHIFT_MASK}")
+                val logical = e.op == BinOp.USHR || t.isUnsigned
+                val op = when {
+                    e.op == BinOp.SHL -> "shl"
+                    logical -> "lshr"
+                    else -> "ashr"
+                }
                 Val(emitT("$op ${t.llvm} ${x.v}, $cnt"), t)
             }
             BinOp.AND, BinOp.OR, BinOp.ELVIS, BinOp.RANGE, BinOp.UNTIL, BinOp.DOWN_TO, BinOp.STEP, BinOp.IN, BinOp.NOT_IN,

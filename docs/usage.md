@@ -90,6 +90,17 @@ settings of a benchmark under node and checks the ratio against `compiler/tests/
 Benchmarks against JetBrains Kotlin/Wasm: `bench/wasm/build.sh && bench/wasm/run.py` (results in
 `bench/results/wasm/table.md`).
 
+## Language notes
+
+These are always on; none of them has a flag.
+
+- **Strings** are UTF-8. `length`, indexing and `for (c in s)` use bytes. `s[i]` outside that range throws
+  `IndexOutOfBoundsException` (or aborts through `rt_oob` when the program has no `try`). `hashCode` follows
+  Kotlin's UTF-16 formula; ordering (`<` on strings) does not. See
+  [ARCHITECTURE.md](../compiler/docs/ARCHITECTURE.md).
+- **Shifts** on `UInt` and `ULong` are unsigned and keep 32 or 64 bits. The shift count is masked to 31 or 63 bits.
+- **`suspend fun main`** may sit after `;` on the same line as another declaration. It runs inside `runBlocking`.
+
 ## Exit codes
 
 `zkotlinc` exits 0 on success, 1 on a compile error, a missing tool or an unsupported target,

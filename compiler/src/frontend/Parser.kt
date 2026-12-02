@@ -121,6 +121,8 @@ class Parser(toks: List<Tok>) {
     private fun peek(): Tok { if (depth.last() > 0) while (t[p].k == K.NL) p++; return t[p] }
     private fun next(): Tok { val x = peek(); p++; return x }
     private fun isOp(s: String) = peek().let { it.k == K.OP && it.s == s }
+    /** A list item must be followed by a comma or [end]. `f(1 2)` used to be parsed as two arguments. */
+    private fun commaOr(end: String) { if (isOp(",")) next() else if (!isOp(end)) fail("expected ',' or '$end'") }
     private fun isId(s: String) = peek().let { it.k == K.ID && it.s == s }
     private fun expectOp(s: String) { val x = next(); if (!(x.k == K.OP && x.s == s)) fail("expected '$s'", x) }
     private fun ident(): String { val x = next(); if (x.k != K.ID) fail("expected identifier", x); return x.s }
@@ -926,7 +928,7 @@ class Parser(toks: List<Tok>) {
             } else if (isOp("(")) {
                 if (superArgs != null) fail("only one superclass is allowed")
                 next()
-                superArgs = nested(1) { val xs = ArrayList<E>(); while (!isOp(")")) { xs.add(expr()); if (isOp(",")) next() }; xs }
+                superArgs = nested(1) { val xs = ArrayList<E>(); while (!isOp(")")) { xs.add(expr()); commaOr(")") }; xs }
                 expectOp(")")
                 supers.add(0, sn)
             } else supers.add(sn)
@@ -2151,7 +2153,7 @@ class Parser(toks: List<Tok>) {
             skipNL()
             val n = ident(); expectOp(":"); val ty = type()
             ps.add(Param(if (n == "_") "\$cp\$${ctxN++}" else n, ty, null, false, true))
-            skipNL(); if (isOp(",")) next(); skipNL()
+            skipNL(); commaOr(")"); skipNL()
         }
         expectOp(")")
         if (pendingCtx != null) fail("several context(...) lists are not supported")
@@ -2199,7 +2201,7 @@ class Parser(toks: List<Tok>) {
                 // `vararg xs: T` is a list parameter; calls pack their arguments (see the backend's normalize).
                 val ty = if (va) TypeRef("List", listOf(ty0), false) else ty0
                 ps.add(Param(n, ty, if (isOp("=")) { next(); skipNLOnly(); defaultArg() } else null, va))
-                if (isOp(",")) next()
+                commaOr(")")
             }
             ps
         }
@@ -2265,7 +2267,7 @@ class Parser(toks: List<Tok>) {
                 if (isId("vararg")) fail("vararg constructor parameters are not supported")
                 val n = ident(); expectOp(":"); val ty = type()
                 xs.add(Param(n, ty, if (isOp("=")) { next(); skipNLOnly(); defaultArg() } else null))
-                if (isOp(",")) next()
+                commaOr(")")
             }
             xs
         }
@@ -2360,7 +2362,7 @@ class Parser(toks: List<Tok>) {
                     val n = ident(); expectOp(":"); val ty0 = type(); val ty = if (va) TypeRef("List", listOf(ty0), false) else ty0
                     ctorParams.add(Param(n, ty, if (isOp("=")) { next(); skipNLOnly(); defaultArg() } else null, va))
                     if (kw != null) fields.add(FieldD(n, ty, kw == "var"))
-                    if (isOp(",")) next()
+                    commaOr(")")
                 }
             }
             expectOp(")")
@@ -2539,15 +2541,21 @@ class Parser(toks: List<Tok>) {
                 val save = p
                 val ps = ArrayList<String>(); val ts = ArrayList<TypeRef?>()
                 // Destructured parameters `(a, b) ->` / `[a, b] ->`: a fresh parameter plus componentN locals.
-                val destr = ArrayList<Pair<String, List<String>>>()
+                val destr = ArrayList<Pair<String, List<Pair<String, Boolean>>>>()
                 try {
                     skipNL0()
                     while (peek().k == K.ID || isOp("(") || isOp("[")) {
                         if (isOp("(") || isOp("[")) {
                             val close = if (isOp("(")) ")" else "]"
                             next()
-                            val names = ArrayList<String>()
-                            while (!isOp(close)) { if ((isId("val") || isId("var")) && t[p + 1].k == K.ID) next(); names.add(ident()); if (isOp(":")) { next(); type() }; if (isOp(",")) next() else if (!isOp(close)) fail("expected ','") }
+                            val names = ArrayList<Pair<String, Boolean>>()
+                            while (!isOp(close)) {
+                                var isVar = false
+                                if ((isId("val") || isId("var")) && t[p + 1].k == K.ID) isVar = next().s == "var"
+                                names.add(ident() to isVar)
+                                if (isOp(":")) { next(); type() }
+                                if (isOp(",")) next() else if (!isOp(close)) fail("expected ','")
+                            }
                             next()
                             val d = "\$d${destructN++}"
                             ps.add(d); destr.add(d to names)
@@ -2557,7 +2565,7 @@ class Parser(toks: List<Tok>) {
                     }
                     if (ps.isNotEmpty() && isOp("->")) { next(); params.addAll(ps); ptypes.addAll(ts) } else { p = save; destr.clear() }
                 } catch (_: CompileError) { p = save; destr.clear() }
-                for ((d, names) in destr) names.forEachIndexed { i, n -> if (n != "_") pre.add(destructVar(d, n, i, false, t[p].line)) }
+                for ((d, names) in destr) names.forEachIndexed { i, (n, isVar) -> if (n != "_") pre.add(destructVar(d, n, i, isVar, t[p].line)) }
             }
             val ss = ArrayList<S>(pre)
             while (true) {
@@ -2732,17 +2740,26 @@ class Parser(toks: List<Tok>) {
             isId("for") -> {
                 next(); expectOp("(")
                 val names = ArrayList<String>()
+                val vars = HashSet<String>()
                 val (n, it) = nested(1) {
                     val n = if (isOp("(") || isOp("[")) {
                         val close = if (isOp("(")) ")" else "]"
-                        next(); while (!isOp(close)) { if ((isId("val") || isId("var")) && t[p + 1].k == K.ID) next(); names.add(ident()); if (isOp(":")) { next(); type() }; if (isOp(",")) next() }; next()
+                        next()
+                        while (!isOp(close)) {
+                            // `[var a]` in a for header used to drop the `var` and bind a val.
+                            if ((isId("val") || isId("var")) && t[p + 1].k == K.ID) { if (next().s == "var") vars.add(t[p].s) }
+                            names.add(ident())
+                            if (isOp(":")) { next(); type() }
+                            if (isOp(",")) next()
+                        }
+                        next()
                         "\$d${destructN++}"
                     } else ident()
                     if (ident() != "in") fail("expected 'in'"); n to expr()
                 }
                 expectOp(")")
                 val body = controlBody()
-                val pre = names.mapIndexedNotNull { i, x -> if (x == "_") null else destructVar(n, x, i, false, line) }
+                val pre = names.mapIndexedNotNull { i, x -> if (x == "_") null else destructVar(n, x, i, x in vars, line) }
                 ForS(n, it, if (pre.isEmpty()) body else Block(pre + body.stmts, body.params, body.paramTypes))
             }
             isId("break") || isId("continue") -> JumpS(next().s == "break").also { j ->
@@ -2839,7 +2856,7 @@ class Parser(toks: List<Tok>) {
             while (!isOp(")")) {
                 if (peek().k == K.ID && t[p + 1].k == K.OP && t[p + 1].s == "=") { val n = ident(); next(); xs.add(NamedE(n, if (isOp("*")) { val l = next().line; UnE(UnOp.SPREAD, expr(), line = l) } else expr())) }
                 else if (isOp("*")) { val l = next().line; xs.add(UnE(UnOp.SPREAD, expr(), line = l)) } else xs.add(expr())
-                if (isOp(",")) next()
+                commaOr(")")
             }
             xs
         }

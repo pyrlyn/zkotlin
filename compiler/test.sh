@@ -162,6 +162,21 @@ case "$msg" in *"line 2: unknown name 'nope'"*) echo "PASS error-message";; *) e
 printf 'fun main() {\n  if (true) {\n' > "$out/eof.kt"
 msg=$("$NKC" "$out/eof.kt" -o "$out/eof" 2>&1)
 case "$msg" in *"error: line 3:"*) echo "PASS eof-error";; *) echo "FAIL eof-error: $msg"; fail=1;; esac
+# Bad numeric literals are compile errors, not a NumberFormatException crash or a split token.
+lit_err() { # lit_err <name> <source> <fragment>
+  printf '%s\n' "$2" > "$out/$1.kt"
+  msg=$("$NKC" "$out/$1.kt" -o "$out/$1" 2>&1 || true)
+  case "$msg" in *"$3"*) echo "PASS $1";; *) echo "FAIL $1: $msg"; fail=1;; esac
+}
+lit_err bad-hex 'fun main() { println(0xGG) }' 'invalid hex literal'
+lit_err bad-bin 'fun main() { println(0b102) }' 'invalid binary literal'
+lit_err empty-bin 'fun main() { println(0b) }' 'invalid binary literal'
+lit_err empty-hex 'fun main() { println(0x) }' 'invalid hex literal'
+lit_err bad-exp 'fun main() { println(1.0e) }' 'bad floating-point exponent'
+lit_err juxtapose 'fun main() { println(1 _0) }' "expected ',' or ')'"
+lit_err param-comma 'fun f(a: Int b: Int) = a
+fun main() { println(f(1)) }' "expected ',' or ')'"
+lit_err print-arity 'fun main() { println(1, 2) }' 'expects at most one argument'
 # --target=js: front-end errors are reported as for native; a program runs under node (when installed).
 msg=$("$NKC" --target=js "$out/bad.kt" -o "$out/x.js" 2>&1)
 case "$msg" in *"line 2: unknown name 'nope'"*) echo "PASS target-js-error";; *) echo "FAIL target-js-error: $msg"; fail=1;; esac
