@@ -1,5 +1,10 @@
 # Benchmarks
 
+The committed ZKotlin vs stock Kotlin/Native 2.5.0 comparison (results, summary, placeholder charts and the
+chart spec) lives in [`docs/benchmarks/`](benchmarks/). The scripts that produced it are `bench/vs_kn/`.
+
+How to run the in-repo language-comparison suite (`bench/nkbench.sh` and friends):
+
 ```
 cd bench
 ./build.sh && ./round.sh && RESULTS=results/round ./summarize.sh   # all languages
