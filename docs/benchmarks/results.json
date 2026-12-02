@@ -1,0 +1,4605 @@
+{
+ "meta": {
+  "date": "2026-12-02T18:18:27+00:00",
+  "commit": null,
+  "machine": "aarch64",
+  "kernel": "7.0.0-28-generic",
+  "os": "Ubuntu 26.04 LTS",
+  "cpus": 2,
+  "mem_total": "MemTotal:        3990512 kB",
+  "toolchains": {
+   "zkotlin": {
+    "compiler": "/home/listepo.guest/zk/repo/compiler/build/zkotlinc.kexe",
+    "flags": "(defaults: clang -O3 -flto, mimalloc, zig epoch GC)",
+    "built_with_kotlin_native": "2.4.21",
+    "clang": [
+     "Ubuntu clang version 21.1.8 (6ubuntu1)"
+    ],
+    "opt": [
+     "Ubuntu LLVM version 21.1.8",
+     "  Optimized build."
+    ],
+    "gc_runtime": "zig"
+   },
+   "kotlin-native": {
+    "version": "2.5.0",
+    "command": "/Users/listepo/Grok/zkotlin-bench/vm/kn-2.5.0",
+    "flags": "-opt"
+   },
+   "zkotlin-perceus": {
+    "compiler": "/home/listepo.guest/zk/repo/compiler/build/zkotlinc.kexe",
+    "flags": "--gc perceus",
+    "built_with_kotlin_native": "2.4.21",
+    "clang": [
+     "Ubuntu clang version 21.1.8 (6ubuntu1)"
+    ],
+    "opt": [
+     "Ubuntu LLVM version 21.1.8",
+     "  Optimized build."
+    ],
+    "gc_runtime": "zig"
+   }
+  },
+  "method": {
+   "compile_warmups": 1,
+   "compile_runs": 3,
+   "run_warmups": 1,
+   "run_runs": 5,
+   "rss_sample_interval_s": 0.002,
+   "statistic": "median (min and max kept)",
+   "run_time": "nanos= printed by the program (timed region only)",
+   "peak_rss": "VmHWM of the benchmark process, read in-process at exit (vmhwm.c LD_PRELOAD shim)",
+   "avg_rss": "mean of VmRSS samples from /proc/<pid>/status while it runs",
+   "throughput": "1 / run_time (timed region executions per second)",
+   "compile_peak_rss": "GNU time %M of the compiler: largest single process in its tree",
+   "compile_time": "wall clock of one compiler invocation (source to linked binary)"
+  },
+  "note": "x86_64 Kotlin/Native compilers run under Rosetta 2 (no linux-aarch64 host build), cross-compiling for linux_arm64; benchmark binaries run natively",
+  "supplementary_runs": [
+   {
+    "toolchains": [
+     "zkotlin-perceus"
+    ],
+    "date": "2026-12-02T18:19:37+00:00",
+    "note": "supplementary: zkotlinc --gc perceus on workloads that crash with the default epoch collector"
+   }
+  ]
+ },
+ "results": [
+  {
+   "workload": "sum",
+   "toolchain": "zkotlin",
+   "metric": "compile_time",
+   "unit": "s",
+   "values": [
+    0.369,
+    0.384,
+    0.388
+   ]
+  },
+  {
+   "workload": "sum",
+   "toolchain": "zkotlin",
+   "metric": "compile_peak_rss",
+   "unit": "MiB",
+   "values": [
+    107.6,
+    107.4,
+    108.2
+   ]
+  },
+  {
+   "workload": "sum",
+   "toolchain": "zkotlin",
+   "metric": "binary_size",
+   "unit": "bytes",
+   "values": [
+    347232
+   ]
+  },
+  {
+   "workload": "sum",
+   "toolchain": "zkotlin",
+   "metric": "binary_size_stripped",
+   "unit": "bytes",
+   "values": [
+    135464
+   ]
+  },
+  {
+   "workload": "sum",
+   "toolchain": "kotlin-native",
+   "metric": "compile_time",
+   "unit": "s",
+   "values": [
+    18.803,
+    19.241,
+    18.643
+   ]
+  },
+  {
+   "workload": "sum",
+   "toolchain": "kotlin-native",
+   "metric": "compile_peak_rss",
+   "unit": "MiB",
+   "values": [
+    751.8,
+    735.7,
+    702.5
+   ]
+  },
+  {
+   "workload": "sum",
+   "toolchain": "kotlin-native",
+   "metric": "binary_size",
+   "unit": "bytes",
+   "values": [
+    552600
+   ]
+  },
+  {
+   "workload": "sum",
+   "toolchain": "kotlin-native",
+   "metric": "binary_size_stripped",
+   "unit": "bytes",
+   "values": [
+    372312
+   ]
+  },
+  {
+   "workload": "sum",
+   "toolchain": "zkotlin",
+   "metric": "run_time",
+   "unit": "ms",
+   "values": [
+    4.165,
+    4.058,
+    4.084,
+    4.147,
+    4.118
+   ]
+  },
+  {
+   "workload": "sum",
+   "toolchain": "zkotlin",
+   "metric": "wall_time",
+   "unit": "ms",
+   "values": [
+    6.574,
+    6.659,
+    6.684,
+    7.01,
+    6.812
+   ]
+  },
+  {
+   "workload": "sum",
+   "toolchain": "zkotlin",
+   "metric": "cpu_time",
+   "unit": "ms",
+   "values": [
+    5.032,
+    5.015,
+    5.008,
+    5.059,
+    5.314
+   ]
+  },
+  {
+   "workload": "sum",
+   "toolchain": "zkotlin",
+   "metric": "peak_rss",
+   "unit": "MiB",
+   "values": [
+    2.32,
+    2.31,
+    2.32,
+    2.31,
+    2.32
+   ]
+  },
+  {
+   "workload": "sum",
+   "toolchain": "zkotlin",
+   "metric": "avg_rss",
+   "unit": "MiB",
+   "values": [
+    1.07,
+    1.08,
+    1.04,
+    1.29,
+    1.01
+   ]
+  },
+  {
+   "workload": "sum",
+   "toolchain": "zkotlin",
+   "metric": "throughput",
+   "unit": "runs/s",
+   "values": [
+    240.096,
+    246.427,
+    244.858,
+    241.138,
+    242.836
+   ]
+  },
+  {
+   "workload": "sum",
+   "toolchain": "kotlin-native",
+   "metric": "run_time",
+   "unit": "ms",
+   "values": [
+    6.977,
+    6.691,
+    6.757,
+    5.856,
+    6.626
+   ]
+  },
+  {
+   "workload": "sum",
+   "toolchain": "kotlin-native",
+   "metric": "wall_time",
+   "unit": "ms",
+   "values": [
+    8.87,
+    8.854,
+    8.924,
+    8.919,
+    8.74
+   ]
+  },
+  {
+   "workload": "sum",
+   "toolchain": "kotlin-native",
+   "metric": "cpu_time",
+   "unit": "ms",
+   "values": [
+    7.975,
+    7.867,
+    7.878,
+    7.094,
+    7.804
+   ]
+  },
+  {
+   "workload": "sum",
+   "toolchain": "kotlin-native",
+   "metric": "peak_rss",
+   "unit": "MiB",
+   "values": [
+    2.92,
+    2.93,
+    2.93,
+    2.93,
+    2.92
+   ]
+  },
+  {
+   "workload": "sum",
+   "toolchain": "kotlin-native",
+   "metric": "avg_rss",
+   "unit": "MiB",
+   "values": [
+    1.56,
+    1.54,
+    1.54,
+    1.79,
+    1.58
+   ]
+  },
+  {
+   "workload": "sum",
+   "toolchain": "kotlin-native",
+   "metric": "throughput",
+   "unit": "runs/s",
+   "values": [
+    143.328,
+    149.454,
+    147.995,
+    170.765,
+    150.921
+   ]
+  },
+  {
+   "workload": "sum",
+   "toolchain": "all",
+   "metric": "checksum",
+   "unit": "",
+   "values": [],
+   "checksums": {
+    "zkotlin": [
+     "-430663335525468082"
+    ],
+    "kotlin-native": [
+     "-430663335525468082"
+    ]
+   },
+   "checksums_match": true
+  },
+  {
+   "workload": "alloc",
+   "toolchain": "zkotlin",
+   "metric": "compile_time",
+   "unit": "s",
+   "values": [
+    0.373,
+    0.359,
+    0.367
+   ]
+  },
+  {
+   "workload": "alloc",
+   "toolchain": "zkotlin",
+   "metric": "compile_peak_rss",
+   "unit": "MiB",
+   "values": [
+    108.2,
+    107.7,
+    108.3
+   ]
+  },
+  {
+   "workload": "alloc",
+   "toolchain": "zkotlin",
+   "metric": "binary_size",
+   "unit": "bytes",
+   "values": [
+    347496
+   ]
+  },
+  {
+   "workload": "alloc",
+   "toolchain": "zkotlin",
+   "metric": "binary_size_stripped",
+   "unit": "bytes",
+   "values": [
+    135544
+   ]
+  },
+  {
+   "workload": "alloc",
+   "toolchain": "kotlin-native",
+   "metric": "compile_time",
+   "unit": "s",
+   "values": [
+    18.82,
+    19.121,
+    19.719
+   ]
+  },
+  {
+   "workload": "alloc",
+   "toolchain": "kotlin-native",
+   "metric": "compile_peak_rss",
+   "unit": "MiB",
+   "values": [
+    702.6,
+    722.6,
+    795.8
+   ]
+  },
+  {
+   "workload": "alloc",
+   "toolchain": "kotlin-native",
+   "metric": "binary_size",
+   "unit": "bytes",
+   "values": [
+    576384
+   ]
+  },
+  {
+   "workload": "alloc",
+   "toolchain": "kotlin-native",
+   "metric": "binary_size_stripped",
+   "unit": "bytes",
+   "values": [
+    389112
+   ]
+  },
+  {
+   "workload": "alloc",
+   "toolchain": "zkotlin",
+   "metric": "run_time",
+   "unit": "ms",
+   "values": [
+    83.222,
+    81.335,
+    83.362,
+    81.957,
+    82.937
+   ]
+  },
+  {
+   "workload": "alloc",
+   "toolchain": "zkotlin",
+   "metric": "wall_time",
+   "unit": "ms",
+   "values": [
+    86.877,
+    83.694,
+    86.415,
+    83.893,
+    84.978
+   ]
+  },
+  {
+   "workload": "alloc",
+   "toolchain": "zkotlin",
+   "metric": "cpu_time",
+   "unit": "ms",
+   "values": [
+    84.62,
+    82.695,
+    84.902,
+    83.783,
+    84.584
+   ]
+  },
+  {
+   "workload": "alloc",
+   "toolchain": "zkotlin",
+   "metric": "peak_rss",
+   "unit": "MiB",
+   "values": [
+    10.51,
+    10.51,
+    10.52,
+    10.51,
+    10.52
+   ]
+  },
+  {
+   "workload": "alloc",
+   "toolchain": "zkotlin",
+   "metric": "avg_rss",
+   "unit": "MiB",
+   "values": [
+    9.59,
+    9.6,
+    9.63,
+    9.57,
+    9.61
+   ]
+  },
+  {
+   "workload": "alloc",
+   "toolchain": "zkotlin",
+   "metric": "throughput",
+   "unit": "runs/s",
+   "values": [
+    12.016,
+    12.295,
+    11.996,
+    12.202,
+    12.057
+   ]
+  },
+  {
+   "workload": "alloc",
+   "toolchain": "kotlin-native",
+   "metric": "run_time",
+   "unit": "ms",
+   "values": [
+    316.045,
+    510.13,
+    318.751,
+    324.792,
+    326.32
+   ]
+  },
+  {
+   "workload": "alloc",
+   "toolchain": "kotlin-native",
+   "metric": "wall_time",
+   "unit": "ms",
+   "values": [
+    319.76,
+    513.743,
+    321.783,
+    327.786,
+    331.274
+   ]
+  },
+  {
+   "workload": "alloc",
+   "toolchain": "kotlin-native",
+   "metric": "cpu_time",
+   "unit": "ms",
+   "values": [
+    364.69,
+    614.212,
+    366.729,
+    375.949,
+    377.002
+   ]
+  },
+  {
+   "workload": "alloc",
+   "toolchain": "kotlin-native",
+   "metric": "peak_rss",
+   "unit": "MiB",
+   "values": [
+    35.32,
+    39.96,
+    35.48,
+    38.41,
+    35.37
+   ]
+  },
+  {
+   "workload": "alloc",
+   "toolchain": "kotlin-native",
+   "metric": "avg_rss",
+   "unit": "MiB",
+   "values": [
+    24.29,
+    28.83,
+    24.2,
+    24.98,
+    24.21
+   ]
+  },
+  {
+   "workload": "alloc",
+   "toolchain": "kotlin-native",
+   "metric": "throughput",
+   "unit": "runs/s",
+   "values": [
+    3.164,
+    1.96,
+    3.137,
+    3.079,
+    3.064
+   ]
+  },
+  {
+   "workload": "alloc",
+   "toolchain": "all",
+   "metric": "checksum",
+   "unit": "",
+   "values": [],
+   "checksums": {
+    "zkotlin": [
+     "31012435000000"
+    ],
+    "kotlin-native": [
+     "31012435000000"
+    ]
+   },
+   "checksums_match": true
+  },
+  {
+   "workload": "bigheap",
+   "toolchain": "zkotlin",
+   "metric": "compile_time",
+   "unit": "s",
+   "values": [
+    0.422,
+    0.425,
+    0.434
+   ]
+  },
+  {
+   "workload": "bigheap",
+   "toolchain": "zkotlin",
+   "metric": "compile_peak_rss",
+   "unit": "MiB",
+   "values": [
+    107.5,
+    107.4,
+    108.2
+   ]
+  },
+  {
+   "workload": "bigheap",
+   "toolchain": "zkotlin",
+   "metric": "binary_size",
+   "unit": "bytes",
+   "values": [
+    348200
+   ]
+  },
+  {
+   "workload": "bigheap",
+   "toolchain": "zkotlin",
+   "metric": "binary_size_stripped",
+   "unit": "bytes",
+   "values": [
+    135544
+   ]
+  },
+  {
+   "workload": "bigheap",
+   "toolchain": "kotlin-native",
+   "metric": "compile_time",
+   "unit": "s",
+   "values": [
+    20.854,
+    21.217,
+    20.268
+   ]
+  },
+  {
+   "workload": "bigheap",
+   "toolchain": "kotlin-native",
+   "metric": "compile_peak_rss",
+   "unit": "MiB",
+   "values": [
+    766.7,
+    748.4,
+    736.5
+   ]
+  },
+  {
+   "workload": "bigheap",
+   "toolchain": "kotlin-native",
+   "metric": "binary_size",
+   "unit": "bytes",
+   "values": [
+    579984
+   ]
+  },
+  {
+   "workload": "bigheap",
+   "toolchain": "kotlin-native",
+   "metric": "binary_size_stripped",
+   "unit": "bytes",
+   "values": [
+    392152
+   ]
+  },
+  {
+   "workload": "bigheap",
+   "toolchain": "kotlin-native",
+   "metric": "run_time",
+   "unit": "ms",
+   "values": [
+    86.174,
+    83.124,
+    88.354,
+    92.389,
+    81.473
+   ]
+  },
+  {
+   "workload": "bigheap",
+   "toolchain": "kotlin-native",
+   "metric": "wall_time",
+   "unit": "ms",
+   "values": [
+    93.298,
+    89.634,
+    92.791,
+    97.406,
+    86.981
+   ]
+  },
+  {
+   "workload": "bigheap",
+   "toolchain": "kotlin-native",
+   "metric": "cpu_time",
+   "unit": "ms",
+   "values": [
+    101.401,
+    95.495,
+    102.283,
+    105.349,
+    93.547
+   ]
+  },
+  {
+   "workload": "bigheap",
+   "toolchain": "kotlin-native",
+   "metric": "peak_rss",
+   "unit": "MiB",
+   "values": [
+    74.09,
+    71.94,
+    74.13,
+    72.2,
+    71.95
+   ]
+  },
+  {
+   "workload": "bigheap",
+   "toolchain": "kotlin-native",
+   "metric": "avg_rss",
+   "unit": "MiB",
+   "values": [
+    55.31,
+    53.92,
+    56.66,
+    54.87,
+    54.46
+   ]
+  },
+  {
+   "workload": "bigheap",
+   "toolchain": "kotlin-native",
+   "metric": "throughput",
+   "unit": "runs/s",
+   "values": [
+    11.604,
+    12.03,
+    11.318,
+    10.824,
+    12.274
+   ]
+  },
+  {
+   "workload": "bigheap",
+   "toolchain": "all",
+   "metric": "checksum",
+   "unit": "",
+   "values": [],
+   "checksums": {
+    "zkotlin": [],
+    "kotlin-native": [
+     "3721955867440"
+    ],
+    "zkotlin-perceus": [
+     "3721955867440"
+    ]
+   },
+   "checksums_match": true
+  },
+  {
+   "workload": "closures",
+   "toolchain": "zkotlin",
+   "metric": "compile_time",
+   "unit": "s",
+   "values": [
+    0.406,
+    0.428,
+    0.386
+   ]
+  },
+  {
+   "workload": "closures",
+   "toolchain": "zkotlin",
+   "metric": "compile_peak_rss",
+   "unit": "MiB",
+   "values": [
+    108.2,
+    107.7,
+    107.6
+   ]
+  },
+  {
+   "workload": "closures",
+   "toolchain": "zkotlin",
+   "metric": "binary_size",
+   "unit": "bytes",
+   "values": [
+    347192
+   ]
+  },
+  {
+   "workload": "closures",
+   "toolchain": "zkotlin",
+   "metric": "binary_size_stripped",
+   "unit": "bytes",
+   "values": [
+    135464
+   ]
+  },
+  {
+   "workload": "closures",
+   "toolchain": "kotlin-native",
+   "metric": "compile_time",
+   "unit": "s",
+   "values": [
+    21.047,
+    19.308,
+    20.696
+   ]
+  },
+  {
+   "workload": "closures",
+   "toolchain": "kotlin-native",
+   "metric": "compile_peak_rss",
+   "unit": "MiB",
+   "values": [
+    754.4,
+    759.0,
+    688.9
+   ]
+  },
+  {
+   "workload": "closures",
+   "toolchain": "kotlin-native",
+   "metric": "binary_size",
+   "unit": "bytes",
+   "values": [
+    582744
+   ]
+  },
+  {
+   "workload": "closures",
+   "toolchain": "kotlin-native",
+   "metric": "binary_size_stripped",
+   "unit": "bytes",
+   "values": [
+    394808
+   ]
+  },
+  {
+   "workload": "closures",
+   "toolchain": "zkotlin",
+   "metric": "run_time",
+   "unit": "ms",
+   "values": [
+    120.749,
+    119.121,
+    113.327,
+    115.379,
+    112.317
+   ]
+  },
+  {
+   "workload": "closures",
+   "toolchain": "zkotlin",
+   "metric": "wall_time",
+   "unit": "ms",
+   "values": [
+    131.199,
+    130.771,
+    123.248,
+    126.663,
+    121.697
+   ]
+  },
+  {
+   "workload": "closures",
+   "toolchain": "zkotlin",
+   "metric": "cpu_time",
+   "unit": "ms",
+   "values": [
+    130.088,
+    129.041,
+    123.015,
+    125.081,
+    121.426
+   ]
+  },
+  {
+   "workload": "closures",
+   "toolchain": "zkotlin",
+   "metric": "peak_rss",
+   "unit": "MiB",
+   "values": [
+    44.69,
+    44.69,
+    44.68,
+    44.69,
+    44.68
+   ]
+  },
+  {
+   "workload": "closures",
+   "toolchain": "zkotlin",
+   "metric": "avg_rss",
+   "unit": "MiB",
+   "values": [
+    35.26,
+    35.11,
+    35.0,
+    35.19,
+    35.17
+   ]
+  },
+  {
+   "workload": "closures",
+   "toolchain": "zkotlin",
+   "metric": "throughput",
+   "unit": "runs/s",
+   "values": [
+    8.282,
+    8.395,
+    8.824,
+    8.667,
+    8.903
+   ]
+  },
+  {
+   "workload": "closures",
+   "toolchain": "kotlin-native",
+   "metric": "run_time",
+   "unit": "ms",
+   "values": [
+    733.363,
+    734.634,
+    742.875,
+    719.302,
+    733.352
+   ]
+  },
+  {
+   "workload": "closures",
+   "toolchain": "kotlin-native",
+   "metric": "wall_time",
+   "unit": "ms",
+   "values": [
+    776.995,
+    780.495,
+    786.413,
+    761.259,
+    775.169
+   ]
+  },
+  {
+   "workload": "closures",
+   "toolchain": "kotlin-native",
+   "metric": "cpu_time",
+   "unit": "ms",
+   "values": [
+    884.927,
+    883.169,
+    890.64,
+    867.839,
+    881.087
+   ]
+  },
+  {
+   "workload": "closures",
+   "toolchain": "kotlin-native",
+   "metric": "peak_rss",
+   "unit": "MiB",
+   "values": [
+    227.88,
+    227.87,
+    227.88,
+    227.87,
+    227.88
+   ]
+  },
+  {
+   "workload": "closures",
+   "toolchain": "kotlin-native",
+   "metric": "avg_rss",
+   "unit": "MiB",
+   "values": [
+    152.81,
+    152.66,
+    153.84,
+    153.14,
+    154.02
+   ]
+  },
+  {
+   "workload": "closures",
+   "toolchain": "kotlin-native",
+   "metric": "throughput",
+   "unit": "runs/s",
+   "values": [
+    1.364,
+    1.361,
+    1.346,
+    1.39,
+    1.364
+   ]
+  },
+  {
+   "workload": "closures",
+   "toolchain": "all",
+   "metric": "checksum",
+   "unit": "",
+   "values": [],
+   "checksums": {
+    "zkotlin": [
+     "3258209507"
+    ],
+    "kotlin-native": [
+     "3258209507"
+    ]
+   },
+   "checksums_match": true
+  },
+  {
+   "workload": "cycles",
+   "toolchain": "zkotlin",
+   "metric": "compile_time",
+   "unit": "s",
+   "values": [
+    0.444,
+    0.416,
+    0.411
+   ]
+  },
+  {
+   "workload": "cycles",
+   "toolchain": "zkotlin",
+   "metric": "compile_peak_rss",
+   "unit": "MiB",
+   "values": [
+    107.5,
+    106.9,
+    107.5
+   ]
+  },
+  {
+   "workload": "cycles",
+   "toolchain": "zkotlin",
+   "metric": "binary_size",
+   "unit": "bytes",
+   "values": [
+    347760
+   ]
+  },
+  {
+   "workload": "cycles",
+   "toolchain": "zkotlin",
+   "metric": "binary_size_stripped",
+   "unit": "bytes",
+   "values": [
+    135544
+   ]
+  },
+  {
+   "workload": "cycles",
+   "toolchain": "kotlin-native",
+   "metric": "compile_time",
+   "unit": "s",
+   "values": [
+    22.728,
+    19.099,
+    18.56
+   ]
+  },
+  {
+   "workload": "cycles",
+   "toolchain": "kotlin-native",
+   "metric": "compile_peak_rss",
+   "unit": "MiB",
+   "values": [
+    747.3,
+    706.6,
+    747.6
+   ]
+  },
+  {
+   "workload": "cycles",
+   "toolchain": "kotlin-native",
+   "metric": "binary_size",
+   "unit": "bytes",
+   "values": [
+    553944
+   ]
+  },
+  {
+   "workload": "cycles",
+   "toolchain": "kotlin-native",
+   "metric": "binary_size_stripped",
+   "unit": "bytes",
+   "values": [
+    373384
+   ]
+  },
+  {
+   "workload": "cycles",
+   "toolchain": "kotlin-native",
+   "metric": "run_time",
+   "unit": "ms",
+   "values": [
+    39.325,
+    26.267,
+    34.269,
+    31.355,
+    35.237
+   ]
+  },
+  {
+   "workload": "cycles",
+   "toolchain": "kotlin-native",
+   "metric": "wall_time",
+   "unit": "ms",
+   "values": [
+    43.162,
+    28.072,
+    36.569,
+    34.55,
+    38.79
+   ]
+  },
+  {
+   "workload": "cycles",
+   "toolchain": "kotlin-native",
+   "metric": "cpu_time",
+   "unit": "ms",
+   "values": [
+    55.764,
+    31.727,
+    47.587,
+    40.624,
+    50.295
+   ]
+  },
+  {
+   "workload": "cycles",
+   "toolchain": "kotlin-native",
+   "metric": "peak_rss",
+   "unit": "MiB",
+   "values": [
+    12.22,
+    11.21,
+    11.21,
+    11.22,
+    11.22
+   ]
+  },
+  {
+   "workload": "cycles",
+   "toolchain": "kotlin-native",
+   "metric": "avg_rss",
+   "unit": "MiB",
+   "values": [
+    6.86,
+    6.64,
+    6.76,
+    6.78,
+    6.78
+   ]
+  },
+  {
+   "workload": "cycles",
+   "toolchain": "kotlin-native",
+   "metric": "throughput",
+   "unit": "runs/s",
+   "values": [
+    25.429,
+    38.071,
+    29.181,
+    31.893,
+    28.379
+   ]
+  },
+  {
+   "workload": "cycles",
+   "toolchain": "all",
+   "metric": "checksum",
+   "unit": "",
+   "values": [],
+   "checksums": {
+    "zkotlin": [],
+    "kotlin-native": [
+     "120488000000"
+    ],
+    "zkotlin-perceus": [
+     "120488000000"
+    ]
+   },
+   "checksums_match": true
+  },
+  {
+   "workload": "dispatch",
+   "toolchain": "zkotlin",
+   "metric": "compile_time",
+   "unit": "s",
+   "values": [
+    0.4,
+    0.42,
+    0.407
+   ]
+  },
+  {
+   "workload": "dispatch",
+   "toolchain": "zkotlin",
+   "metric": "compile_peak_rss",
+   "unit": "MiB",
+   "values": [
+    108.2,
+    106.7,
+    107.6
+   ]
+  },
+  {
+   "workload": "dispatch",
+   "toolchain": "zkotlin",
+   "metric": "binary_size",
+   "unit": "bytes",
+   "values": [
+    348184
+   ]
+  },
+  {
+   "workload": "dispatch",
+   "toolchain": "zkotlin",
+   "metric": "binary_size_stripped",
+   "unit": "bytes",
+   "values": [
+    135544
+   ]
+  },
+  {
+   "workload": "dispatch",
+   "toolchain": "kotlin-native",
+   "metric": "compile_time",
+   "unit": "s",
+   "values": [
+    19.95,
+    20.115,
+    20.913
+   ]
+  },
+  {
+   "workload": "dispatch",
+   "toolchain": "kotlin-native",
+   "metric": "compile_peak_rss",
+   "unit": "MiB",
+   "values": [
+    730.0,
+    757.4,
+    718.1
+   ]
+  },
+  {
+   "workload": "dispatch",
+   "toolchain": "kotlin-native",
+   "metric": "binary_size",
+   "unit": "bytes",
+   "values": [
+    578904
+   ]
+  },
+  {
+   "workload": "dispatch",
+   "toolchain": "kotlin-native",
+   "metric": "binary_size_stripped",
+   "unit": "bytes",
+   "values": [
+    390552
+   ]
+  },
+  {
+   "workload": "dispatch",
+   "toolchain": "zkotlin",
+   "metric": "run_time",
+   "unit": "ms",
+   "values": [
+    106.875,
+    107.389,
+    105.454,
+    106.134,
+    108.324
+   ]
+  },
+  {
+   "workload": "dispatch",
+   "toolchain": "zkotlin",
+   "metric": "wall_time",
+   "unit": "ms",
+   "values": [
+    109.305,
+    110.966,
+    108.036,
+    108.956,
+    110.925
+   ]
+  },
+  {
+   "workload": "dispatch",
+   "toolchain": "zkotlin",
+   "metric": "cpu_time",
+   "unit": "ms",
+   "values": [
+    107.84,
+    108.686,
+    106.598,
+    107.102,
+    109.348
+   ]
+  },
+  {
+   "workload": "dispatch",
+   "toolchain": "zkotlin",
+   "metric": "peak_rss",
+   "unit": "MiB",
+   "values": [
+    2.39,
+    2.4,
+    2.39,
+    2.4,
+    2.39
+   ]
+  },
+  {
+   "workload": "dispatch",
+   "toolchain": "zkotlin",
+   "metric": "avg_rss",
+   "unit": "MiB",
+   "values": [
+    1.74,
+    1.76,
+    1.75,
+    1.76,
+    1.75
+   ]
+  },
+  {
+   "workload": "dispatch",
+   "toolchain": "zkotlin",
+   "metric": "throughput",
+   "unit": "runs/s",
+   "values": [
+    9.357,
+    9.312,
+    9.483,
+    9.422,
+    9.232
+   ]
+  },
+  {
+   "workload": "dispatch",
+   "toolchain": "kotlin-native",
+   "metric": "run_time",
+   "unit": "ms",
+   "values": [
+    148.847,
+    146.31,
+    145.987,
+    152.235,
+    145.049
+   ]
+  },
+  {
+   "workload": "dispatch",
+   "toolchain": "kotlin-native",
+   "metric": "wall_time",
+   "unit": "ms",
+   "values": [
+    151.104,
+    149.372,
+    149.62,
+    154.594,
+    148.707
+   ]
+  },
+  {
+   "workload": "dispatch",
+   "toolchain": "kotlin-native",
+   "metric": "cpu_time",
+   "unit": "ms",
+   "values": [
+    150.249,
+    147.859,
+    147.356,
+    153.521,
+    146.571
+   ]
+  },
+  {
+   "workload": "dispatch",
+   "toolchain": "kotlin-native",
+   "metric": "peak_rss",
+   "unit": "MiB",
+   "values": [
+    4.82,
+    4.82,
+    4.81,
+    4.81,
+    4.82
+   ]
+  },
+  {
+   "workload": "dispatch",
+   "toolchain": "kotlin-native",
+   "metric": "avg_rss",
+   "unit": "MiB",
+   "values": [
+    3.71,
+    3.7,
+    3.7,
+    3.7,
+    3.71
+   ]
+  },
+  {
+   "workload": "dispatch",
+   "toolchain": "kotlin-native",
+   "metric": "throughput",
+   "unit": "runs/s",
+   "values": [
+    6.718,
+    6.835,
+    6.85,
+    6.569,
+    6.894
+   ]
+  },
+  {
+   "workload": "dispatch",
+   "toolchain": "all",
+   "metric": "checksum",
+   "unit": "",
+   "values": [],
+   "checksums": {
+    "zkotlin": [
+     "5597155580000"
+    ],
+    "kotlin-native": [
+     "5597155580000"
+    ]
+   },
+   "checksums_match": true
+  },
+  {
+   "workload": "file",
+   "toolchain": "zkotlin",
+   "metric": "compile_time",
+   "unit": "s",
+   "values": [
+    0.42,
+    0.393,
+    0.397
+   ]
+  },
+  {
+   "workload": "file",
+   "toolchain": "zkotlin",
+   "metric": "compile_peak_rss",
+   "unit": "MiB",
+   "values": [
+    106.9,
+    108.4,
+    108.2
+   ]
+  },
+  {
+   "workload": "file",
+   "toolchain": "zkotlin",
+   "metric": "binary_size",
+   "unit": "bytes",
+   "values": [
+    347520
+   ]
+  },
+  {
+   "workload": "file",
+   "toolchain": "zkotlin",
+   "metric": "binary_size_stripped",
+   "unit": "bytes",
+   "values": [
+    135592
+   ]
+  },
+  {
+   "workload": "file",
+   "toolchain": "kotlin-native",
+   "metric": "compile_time",
+   "unit": "s",
+   "values": [
+    21.084,
+    20.185,
+    20.3
+   ]
+  },
+  {
+   "workload": "file",
+   "toolchain": "kotlin-native",
+   "metric": "compile_peak_rss",
+   "unit": "MiB",
+   "values": [
+    758.7,
+    788.5,
+    759.1
+   ]
+  },
+  {
+   "workload": "file",
+   "toolchain": "kotlin-native",
+   "metric": "binary_size",
+   "unit": "bytes",
+   "values": [
+    579568
+   ]
+  },
+  {
+   "workload": "file",
+   "toolchain": "kotlin-native",
+   "metric": "binary_size_stripped",
+   "unit": "bytes",
+   "values": [
+    388192
+   ]
+  },
+  {
+   "workload": "file",
+   "toolchain": "zkotlin",
+   "metric": "run_time",
+   "unit": "ms",
+   "values": [
+    57.449,
+    72.938,
+    62.08,
+    62.939,
+    60.363
+   ]
+  },
+  {
+   "workload": "file",
+   "toolchain": "zkotlin",
+   "metric": "wall_time",
+   "unit": "ms",
+   "values": [
+    63.024,
+    79.732,
+    67.672,
+    67.815,
+    65.188
+   ]
+  },
+  {
+   "workload": "file",
+   "toolchain": "zkotlin",
+   "metric": "cpu_time",
+   "unit": "ms",
+   "values": [
+    60.671,
+    77.702,
+    66.262,
+    66.194,
+    64.044
+   ]
+  },
+  {
+   "workload": "file",
+   "toolchain": "zkotlin",
+   "metric": "peak_rss",
+   "unit": "MiB",
+   "values": [
+    52.32,
+    52.33,
+    52.34,
+    52.33,
+    52.32
+   ]
+  },
+  {
+   "workload": "file",
+   "toolchain": "zkotlin",
+   "metric": "avg_rss",
+   "unit": "MiB",
+   "values": [
+    44.21,
+    41.47,
+    45.08,
+    44.62,
+    44.27
+   ]
+  },
+  {
+   "workload": "file",
+   "toolchain": "zkotlin",
+   "metric": "throughput",
+   "unit": "runs/s",
+   "values": [
+    17.407,
+    13.71,
+    16.108,
+    15.888,
+    16.566
+   ]
+  },
+  {
+   "workload": "file",
+   "toolchain": "kotlin-native",
+   "metric": "run_time",
+   "unit": "ms",
+   "values": [
+    131.819,
+    132.125,
+    131.937,
+    136.501,
+    130.623
+   ]
+  },
+  {
+   "workload": "file",
+   "toolchain": "kotlin-native",
+   "metric": "wall_time",
+   "unit": "ms",
+   "values": [
+    137.81,
+    136.594,
+    137.86,
+    140.822,
+    135.672
+   ]
+  },
+  {
+   "workload": "file",
+   "toolchain": "kotlin-native",
+   "metric": "cpu_time",
+   "unit": "ms",
+   "values": [
+    135.841,
+    136.163,
+    136.014,
+    140.104,
+    134.736
+   ]
+  },
+  {
+   "workload": "file",
+   "toolchain": "kotlin-native",
+   "metric": "peak_rss",
+   "unit": "MiB",
+   "values": [
+    53.34,
+    53.34,
+    53.34,
+    53.34,
+    53.34
+   ]
+  },
+  {
+   "workload": "file",
+   "toolchain": "kotlin-native",
+   "metric": "avg_rss",
+   "unit": "MiB",
+   "values": [
+    50.58,
+    50.04,
+    49.98,
+    50.43,
+    50.16
+   ]
+  },
+  {
+   "workload": "file",
+   "toolchain": "kotlin-native",
+   "metric": "throughput",
+   "unit": "runs/s",
+   "values": [
+    7.586,
+    7.569,
+    7.579,
+    7.326,
+    7.656
+   ]
+  },
+  {
+   "workload": "file",
+   "toolchain": "all",
+   "metric": "checksum",
+   "unit": "",
+   "values": [],
+   "checksums": {
+    "zkotlin": [
+     "3412301833168394113"
+    ],
+    "kotlin-native": [
+     "3412301833168394113"
+    ]
+   },
+   "checksums_match": true
+  },
+  {
+   "workload": "free",
+   "toolchain": "zkotlin",
+   "metric": "compile_time",
+   "unit": "s",
+   "values": [
+    0.42,
+    0.417,
+    0.413
+   ]
+  },
+  {
+   "workload": "free",
+   "toolchain": "zkotlin",
+   "metric": "compile_peak_rss",
+   "unit": "MiB",
+   "values": [
+    107.5,
+    107.7,
+    107.4
+   ]
+  },
+  {
+   "workload": "free",
+   "toolchain": "zkotlin",
+   "metric": "binary_size",
+   "unit": "bytes",
+   "values": [
+    348032
+   ]
+  },
+  {
+   "workload": "free",
+   "toolchain": "zkotlin",
+   "metric": "binary_size_stripped",
+   "unit": "bytes",
+   "values": [
+    135544
+   ]
+  },
+  {
+   "workload": "free",
+   "toolchain": "kotlin-native",
+   "metric": "compile_time",
+   "unit": "s",
+   "values": [
+    20.357,
+    20.142,
+    20.171
+   ]
+  },
+  {
+   "workload": "free",
+   "toolchain": "kotlin-native",
+   "metric": "compile_peak_rss",
+   "unit": "MiB",
+   "values": [
+    743.2,
+    747.0,
+    746.6
+   ]
+  },
+  {
+   "workload": "free",
+   "toolchain": "kotlin-native",
+   "metric": "binary_size",
+   "unit": "bytes",
+   "values": [
+    578704
+   ]
+  },
+  {
+   "workload": "free",
+   "toolchain": "kotlin-native",
+   "metric": "binary_size_stripped",
+   "unit": "bytes",
+   "values": [
+    390680
+   ]
+  },
+  {
+   "workload": "free",
+   "toolchain": "zkotlin",
+   "metric": "run_time",
+   "unit": "ms",
+   "values": [
+    57.648,
+    56.179,
+    59.434,
+    59.904,
+    59.387
+   ]
+  },
+  {
+   "workload": "free",
+   "toolchain": "zkotlin",
+   "metric": "wall_time",
+   "unit": "ms",
+   "values": [
+    60.273,
+    60.46,
+    62.372,
+    62.276,
+    61.412
+   ]
+  },
+  {
+   "workload": "free",
+   "toolchain": "zkotlin",
+   "metric": "cpu_time",
+   "unit": "ms",
+   "values": [
+    59.187,
+    57.861,
+    61.098,
+    61.949,
+    61.134
+   ]
+  },
+  {
+   "workload": "free",
+   "toolchain": "zkotlin",
+   "metric": "peak_rss",
+   "unit": "MiB",
+   "values": [
+    13.33,
+    13.32,
+    13.33,
+    13.32,
+    13.32
+   ]
+  },
+  {
+   "workload": "free",
+   "toolchain": "zkotlin",
+   "metric": "avg_rss",
+   "unit": "MiB",
+   "values": [
+    11.94,
+    11.99,
+    11.98,
+    11.96,
+    11.94
+   ]
+  },
+  {
+   "workload": "free",
+   "toolchain": "zkotlin",
+   "metric": "throughput",
+   "unit": "runs/s",
+   "values": [
+    17.347,
+    17.8,
+    16.825,
+    16.693,
+    16.839
+   ]
+  },
+  {
+   "workload": "free",
+   "toolchain": "kotlin-native",
+   "metric": "run_time",
+   "unit": "ms",
+   "values": [
+    187.338,
+    174.314,
+    180.418,
+    284.759,
+    184.919
+   ]
+  },
+  {
+   "workload": "free",
+   "toolchain": "kotlin-native",
+   "metric": "wall_time",
+   "unit": "ms",
+   "values": [
+    191.283,
+    179.612,
+    184.424,
+    287.884,
+    189.052
+   ]
+  },
+  {
+   "workload": "free",
+   "toolchain": "kotlin-native",
+   "metric": "cpu_time",
+   "unit": "ms",
+   "values": [
+    218.952,
+    211.892,
+    210.772,
+    346.311,
+    215.518
+   ]
+  },
+  {
+   "workload": "free",
+   "toolchain": "kotlin-native",
+   "metric": "peak_rss",
+   "unit": "MiB",
+   "values": [
+    51.45,
+    45.81,
+    51.31,
+    48.36,
+    51.38
+   ]
+  },
+  {
+   "workload": "free",
+   "toolchain": "kotlin-native",
+   "metric": "avg_rss",
+   "unit": "MiB",
+   "values": [
+    35.91,
+    35.02,
+    35.4,
+    35.18,
+    35.58
+   ]
+  },
+  {
+   "workload": "free",
+   "toolchain": "kotlin-native",
+   "metric": "throughput",
+   "unit": "runs/s",
+   "values": [
+    5.338,
+    5.737,
+    5.543,
+    3.512,
+    5.408
+   ]
+  },
+  {
+   "workload": "free",
+   "toolchain": "all",
+   "metric": "checksum",
+   "unit": "",
+   "values": [],
+   "checksums": {
+    "zkotlin": [
+     "1200035933190"
+    ],
+    "kotlin-native": [
+     "1200035933190"
+    ]
+   },
+   "checksums_match": true
+  },
+  {
+   "workload": "hashmap",
+   "toolchain": "zkotlin",
+   "metric": "compile_time",
+   "unit": "s",
+   "values": [
+    0.402,
+    0.398,
+    0.413
+   ]
+  },
+  {
+   "workload": "hashmap",
+   "toolchain": "zkotlin",
+   "metric": "compile_peak_rss",
+   "unit": "MiB",
+   "values": [
+    107.5,
+    106.7,
+    108.2
+   ]
+  },
+  {
+   "workload": "hashmap",
+   "toolchain": "zkotlin",
+   "metric": "binary_size",
+   "unit": "bytes",
+   "values": [
+    347192
+   ]
+  },
+  {
+   "workload": "hashmap",
+   "toolchain": "zkotlin",
+   "metric": "binary_size_stripped",
+   "unit": "bytes",
+   "values": [
+    135464
+   ]
+  },
+  {
+   "workload": "hashmap",
+   "toolchain": "kotlin-native",
+   "metric": "compile_time",
+   "unit": "s",
+   "values": [
+    19.951,
+    19.775,
+    20.045
+   ]
+  },
+  {
+   "workload": "hashmap",
+   "toolchain": "kotlin-native",
+   "metric": "compile_peak_rss",
+   "unit": "MiB",
+   "values": [
+    738.6,
+    703.8,
+    706.8
+   ]
+  },
+  {
+   "workload": "hashmap",
+   "toolchain": "kotlin-native",
+   "metric": "binary_size",
+   "unit": "bytes",
+   "values": [
+    564768
+   ]
+  },
+  {
+   "workload": "hashmap",
+   "toolchain": "kotlin-native",
+   "metric": "binary_size_stripped",
+   "unit": "bytes",
+   "values": [
+    382856
+   ]
+  },
+  {
+   "workload": "hashmap",
+   "toolchain": "zkotlin",
+   "metric": "run_time",
+   "unit": "ms",
+   "values": [
+    163.587,
+    154.021,
+    150.177,
+    146.307,
+    155.5
+   ]
+  },
+  {
+   "workload": "hashmap",
+   "toolchain": "zkotlin",
+   "metric": "wall_time",
+   "unit": "ms",
+   "values": [
+    168.276,
+    158.59,
+    155.787,
+    150.707,
+    159.941
+   ]
+  },
+  {
+   "workload": "hashmap",
+   "toolchain": "zkotlin",
+   "metric": "cpu_time",
+   "unit": "ms",
+   "values": [
+    167.464,
+    157.542,
+    153.753,
+    150.321,
+    159.166
+   ]
+  },
+  {
+   "workload": "hashmap",
+   "toolchain": "zkotlin",
+   "metric": "peak_rss",
+   "unit": "MiB",
+   "values": [
+    54.18,
+    54.18,
+    54.17,
+    54.18,
+    54.18
+   ]
+  },
+  {
+   "workload": "hashmap",
+   "toolchain": "zkotlin",
+   "metric": "avg_rss",
+   "unit": "MiB",
+   "values": [
+    45.97,
+    46.08,
+    45.6,
+    45.97,
+    45.68
+   ]
+  },
+  {
+   "workload": "hashmap",
+   "toolchain": "zkotlin",
+   "metric": "throughput",
+   "unit": "runs/s",
+   "values": [
+    6.113,
+    6.493,
+    6.659,
+    6.835,
+    6.431
+   ]
+  },
+  {
+   "workload": "hashmap",
+   "toolchain": "kotlin-native",
+   "metric": "run_time",
+   "unit": "ms",
+   "values": [
+    288.977,
+    283.191,
+    309.982,
+    288.137,
+    275.237
+   ]
+  },
+  {
+   "workload": "hashmap",
+   "toolchain": "kotlin-native",
+   "metric": "wall_time",
+   "unit": "ms",
+   "values": [
+    301.188,
+    294.118,
+    321.034,
+    300.19,
+    286.427
+   ]
+  },
+  {
+   "workload": "hashmap",
+   "toolchain": "kotlin-native",
+   "metric": "cpu_time",
+   "unit": "ms",
+   "values": [
+    354.159,
+    349.982,
+    375.06,
+    357.418,
+    344.59
+   ]
+  },
+  {
+   "workload": "hashmap",
+   "toolchain": "kotlin-native",
+   "metric": "peak_rss",
+   "unit": "MiB",
+   "values": [
+    160.86,
+    160.87,
+    157.62,
+    163.36,
+    153.37
+   ]
+  },
+  {
+   "workload": "hashmap",
+   "toolchain": "kotlin-native",
+   "metric": "avg_rss",
+   "unit": "MiB",
+   "values": [
+    102.86,
+    103.49,
+    102.09,
+    101.66,
+    96.16
+   ]
+  },
+  {
+   "workload": "hashmap",
+   "toolchain": "kotlin-native",
+   "metric": "throughput",
+   "unit": "runs/s",
+   "values": [
+    3.46,
+    3.531,
+    3.226,
+    3.471,
+    3.633
+   ]
+  },
+  {
+   "workload": "hashmap",
+   "toolchain": "all",
+   "metric": "checksum",
+   "unit": "",
+   "values": [],
+   "checksums": {
+    "zkotlin": [
+     "3000006000000"
+    ],
+    "kotlin-native": [
+     "3000006000000"
+    ]
+   },
+   "checksums_match": true
+  },
+  {
+   "workload": "lru",
+   "toolchain": "zkotlin",
+   "metric": "compile_time",
+   "unit": "s",
+   "values": [
+    0.429,
+    0.419,
+    0.427
+   ]
+  },
+  {
+   "workload": "lru",
+   "toolchain": "zkotlin",
+   "metric": "compile_peak_rss",
+   "unit": "MiB",
+   "values": [
+    108.2,
+    108.2,
+    107.6
+   ]
+  },
+  {
+   "workload": "lru",
+   "toolchain": "zkotlin",
+   "metric": "binary_size",
+   "unit": "bytes",
+   "values": [
+    347984
+   ]
+  },
+  {
+   "workload": "lru",
+   "toolchain": "zkotlin",
+   "metric": "binary_size_stripped",
+   "unit": "bytes",
+   "values": [
+    135544
+   ]
+  },
+  {
+   "workload": "lru",
+   "toolchain": "kotlin-native",
+   "metric": "compile_time",
+   "unit": "s",
+   "values": [
+    20.838,
+    20.229,
+    20.27
+   ]
+  },
+  {
+   "workload": "lru",
+   "toolchain": "kotlin-native",
+   "metric": "compile_peak_rss",
+   "unit": "MiB",
+   "values": [
+    683.6,
+    764.2,
+    753.1
+   ]
+  },
+  {
+   "workload": "lru",
+   "toolchain": "kotlin-native",
+   "metric": "binary_size",
+   "unit": "bytes",
+   "values": [
+    578480
+   ]
+  },
+  {
+   "workload": "lru",
+   "toolchain": "kotlin-native",
+   "metric": "binary_size_stripped",
+   "unit": "bytes",
+   "values": [
+    390744
+   ]
+  },
+  {
+   "workload": "lru",
+   "toolchain": "kotlin-native",
+   "metric": "run_time",
+   "unit": "ms",
+   "values": [
+    198.247,
+    200.818,
+    253.991,
+    199.402,
+    260.204
+   ]
+  },
+  {
+   "workload": "lru",
+   "toolchain": "kotlin-native",
+   "metric": "wall_time",
+   "unit": "ms",
+   "values": [
+    202.208,
+    204.033,
+    256.942,
+    201.469,
+    263.862
+   ]
+  },
+  {
+   "workload": "lru",
+   "toolchain": "kotlin-native",
+   "metric": "cpu_time",
+   "unit": "ms",
+   "values": [
+    250.362,
+    253.411,
+    297.579,
+    255.074,
+    316.932
+   ]
+  },
+  {
+   "workload": "lru",
+   "toolchain": "kotlin-native",
+   "metric": "peak_rss",
+   "unit": "MiB",
+   "values": [
+    16.45,
+    15.68,
+    16.46,
+    15.05,
+    17.21
+   ]
+  },
+  {
+   "workload": "lru",
+   "toolchain": "kotlin-native",
+   "metric": "avg_rss",
+   "unit": "MiB",
+   "values": [
+    14.19,
+    13.62,
+    14.9,
+    13.3,
+    15.43
+   ]
+  },
+  {
+   "workload": "lru",
+   "toolchain": "kotlin-native",
+   "metric": "throughput",
+   "unit": "runs/s",
+   "values": [
+    5.044,
+    4.98,
+    3.937,
+    5.015,
+    3.843
+   ]
+  },
+  {
+   "workload": "lru",
+   "toolchain": "all",
+   "metric": "checksum",
+   "unit": "",
+   "values": [],
+   "checksums": {
+    "zkotlin": [],
+    "kotlin-native": [
+     "322182091481"
+    ],
+    "zkotlin-perceus": [
+     "322182091481"
+    ]
+   },
+   "checksums_match": true
+  },
+  {
+   "workload": "matmul",
+   "toolchain": "zkotlin",
+   "metric": "compile_time",
+   "unit": "s",
+   "values": [
+    0.436,
+    0.443,
+    0.445
+   ]
+  },
+  {
+   "workload": "matmul",
+   "toolchain": "zkotlin",
+   "metric": "compile_peak_rss",
+   "unit": "MiB",
+   "values": [
+    106.8,
+    106.8,
+    108.3
+   ]
+  },
+  {
+   "workload": "matmul",
+   "toolchain": "zkotlin",
+   "metric": "binary_size",
+   "unit": "bytes",
+   "values": [
+    347192
+   ]
+  },
+  {
+   "workload": "matmul",
+   "toolchain": "zkotlin",
+   "metric": "binary_size_stripped",
+   "unit": "bytes",
+   "values": [
+    135464
+   ]
+  },
+  {
+   "workload": "matmul",
+   "toolchain": "kotlin-native",
+   "metric": "compile_time",
+   "unit": "s",
+   "values": [
+    19.362,
+    20.017,
+    19.41
+   ]
+  },
+  {
+   "workload": "matmul",
+   "toolchain": "kotlin-native",
+   "metric": "compile_peak_rss",
+   "unit": "MiB",
+   "values": [
+    784.1,
+    713.0,
+    782.4
+   ]
+  },
+  {
+   "workload": "matmul",
+   "toolchain": "kotlin-native",
+   "metric": "binary_size",
+   "unit": "bytes",
+   "values": [
+    553928
+   ]
+  },
+  {
+   "workload": "matmul",
+   "toolchain": "kotlin-native",
+   "metric": "binary_size_stripped",
+   "unit": "bytes",
+   "values": [
+    373352
+   ]
+  },
+  {
+   "workload": "matmul",
+   "toolchain": "zkotlin",
+   "metric": "run_time",
+   "unit": "ms",
+   "values": [
+    16.266,
+    16.08,
+    16.378,
+    16.59,
+    15.825
+   ]
+  },
+  {
+   "workload": "matmul",
+   "toolchain": "zkotlin",
+   "metric": "wall_time",
+   "unit": "ms",
+   "values": [
+    18.493,
+    18.408,
+    20.014,
+    20.481,
+    17.42
+   ]
+  },
+  {
+   "workload": "matmul",
+   "toolchain": "zkotlin",
+   "metric": "cpu_time",
+   "unit": "ms",
+   "values": [
+    17.611,
+    17.549,
+    18.019,
+    17.968,
+    17.26
+   ]
+  },
+  {
+   "workload": "matmul",
+   "toolchain": "zkotlin",
+   "metric": "peak_rss",
+   "unit": "MiB",
+   "values": [
+    3.82,
+    3.82,
+    3.81,
+    3.81,
+    3.81
+   ]
+  },
+  {
+   "workload": "matmul",
+   "toolchain": "zkotlin",
+   "metric": "avg_rss",
+   "unit": "MiB",
+   "values": [
+    2.82,
+    2.84,
+    2.91,
+    2.82,
+    2.8
+   ]
+  },
+  {
+   "workload": "matmul",
+   "toolchain": "zkotlin",
+   "metric": "throughput",
+   "unit": "runs/s",
+   "values": [
+    61.478,
+    62.189,
+    61.058,
+    60.277,
+    63.191
+   ]
+  },
+  {
+   "workload": "matmul",
+   "toolchain": "kotlin-native",
+   "metric": "run_time",
+   "unit": "ms",
+   "values": [
+    133.419,
+    133.382,
+    135.917,
+    132.673,
+    132.074
+   ]
+  },
+  {
+   "workload": "matmul",
+   "toolchain": "kotlin-native",
+   "metric": "wall_time",
+   "unit": "ms",
+   "values": [
+    135.956,
+    136.505,
+    137.958,
+    135.27,
+    134.06
+   ]
+  },
+  {
+   "workload": "matmul",
+   "toolchain": "kotlin-native",
+   "metric": "cpu_time",
+   "unit": "ms",
+   "values": [
+    135.133,
+    134.358,
+    137.513,
+    134.199,
+    133.642
+   ]
+  },
+  {
+   "workload": "matmul",
+   "toolchain": "kotlin-native",
+   "metric": "peak_rss",
+   "unit": "MiB",
+   "values": [
+    4.31,
+    4.31,
+    6.2,
+    6.28,
+    4.31
+   ]
+  },
+  {
+   "workload": "matmul",
+   "toolchain": "kotlin-native",
+   "metric": "avg_rss",
+   "unit": "MiB",
+   "values": [
+    3.5,
+    3.5,
+    5.35,
+    5.43,
+    3.5
+   ]
+  },
+  {
+   "workload": "matmul",
+   "toolchain": "kotlin-native",
+   "metric": "throughput",
+   "unit": "runs/s",
+   "values": [
+    7.495,
+    7.497,
+    7.357,
+    7.537,
+    7.572
+   ]
+  },
+  {
+   "workload": "matmul",
+   "toolchain": "all",
+   "metric": "checksum",
+   "unit": "",
+   "values": [],
+   "checksums": {
+    "zkotlin": [
+     "-9228"
+    ],
+    "kotlin-native": [
+     "-9228"
+    ]
+   },
+   "checksums_match": true
+  },
+  {
+   "workload": "nbody",
+   "toolchain": "zkotlin",
+   "metric": "compile_time",
+   "unit": "s",
+   "values": [
+    0.394,
+    0.443,
+    0.429
+   ]
+  },
+  {
+   "workload": "nbody",
+   "toolchain": "zkotlin",
+   "metric": "compile_peak_rss",
+   "unit": "MiB",
+   "values": [
+    107.6,
+    107.5,
+    107.4
+   ]
+  },
+  {
+   "workload": "nbody",
+   "toolchain": "zkotlin",
+   "metric": "binary_size",
+   "unit": "bytes",
+   "values": [
+    347560
+   ]
+  },
+  {
+   "workload": "nbody",
+   "toolchain": "zkotlin",
+   "metric": "binary_size_stripped",
+   "unit": "bytes",
+   "values": [
+    135544
+   ]
+  },
+  {
+   "workload": "nbody",
+   "toolchain": "kotlin-native",
+   "metric": "compile_time",
+   "unit": "s",
+   "values": [
+    19.848,
+    20.736,
+    21.561
+   ]
+  },
+  {
+   "workload": "nbody",
+   "toolchain": "kotlin-native",
+   "metric": "compile_peak_rss",
+   "unit": "MiB",
+   "values": [
+    801.2,
+    744.3,
+    782.5
+   ]
+  },
+  {
+   "workload": "nbody",
+   "toolchain": "kotlin-native",
+   "metric": "binary_size",
+   "unit": "bytes",
+   "values": [
+    578848
+   ]
+  },
+  {
+   "workload": "nbody",
+   "toolchain": "kotlin-native",
+   "metric": "binary_size_stripped",
+   "unit": "bytes",
+   "values": [
+    391472
+   ]
+  },
+  {
+   "workload": "nbody",
+   "toolchain": "zkotlin",
+   "metric": "run_time",
+   "unit": "ms",
+   "values": [
+    74.265,
+    75.174,
+    73.317,
+    74.668,
+    74.879
+   ]
+  },
+  {
+   "workload": "nbody",
+   "toolchain": "zkotlin",
+   "metric": "wall_time",
+   "unit": "ms",
+   "values": [
+    77.604,
+    77.915,
+    76.248,
+    76.487,
+    76.455
+   ]
+  },
+  {
+   "workload": "nbody",
+   "toolchain": "zkotlin",
+   "metric": "cpu_time",
+   "unit": "ms",
+   "values": [
+    75.527,
+    76.214,
+    74.32,
+    75.731,
+    75.975
+   ]
+  },
+  {
+   "workload": "nbody",
+   "toolchain": "zkotlin",
+   "metric": "peak_rss",
+   "unit": "MiB",
+   "values": [
+    2.33,
+    2.34,
+    2.33,
+    2.33,
+    2.34
+   ]
+  },
+  {
+   "workload": "nbody",
+   "toolchain": "zkotlin",
+   "metric": "avg_rss",
+   "unit": "MiB",
+   "values": [
+    1.68,
+    1.67,
+    1.67,
+    1.66,
+    1.67
+   ]
+  },
+  {
+   "workload": "nbody",
+   "toolchain": "zkotlin",
+   "metric": "throughput",
+   "unit": "runs/s",
+   "values": [
+    13.465,
+    13.302,
+    13.639,
+    13.393,
+    13.355
+   ]
+  },
+  {
+   "workload": "nbody",
+   "toolchain": "kotlin-native",
+   "metric": "run_time",
+   "unit": "ms",
+   "values": [
+    163.151,
+    162.116,
+    160.709,
+    167.804,
+    159.595
+   ]
+  },
+  {
+   "workload": "nbody",
+   "toolchain": "kotlin-native",
+   "metric": "wall_time",
+   "unit": "ms",
+   "values": [
+    166.632,
+    164.162,
+    163.056,
+    171.182,
+    163.366
+   ]
+  },
+  {
+   "workload": "nbody",
+   "toolchain": "kotlin-native",
+   "metric": "cpu_time",
+   "unit": "ms",
+   "values": [
+    167.484,
+    166.237,
+    164.585,
+    171.643,
+    165.662
+   ]
+  },
+  {
+   "workload": "nbody",
+   "toolchain": "kotlin-native",
+   "metric": "peak_rss",
+   "unit": "MiB",
+   "values": [
+    11.47,
+    11.48,
+    11.48,
+    11.48,
+    11.47
+   ]
+  },
+  {
+   "workload": "nbody",
+   "toolchain": "kotlin-native",
+   "metric": "avg_rss",
+   "unit": "MiB",
+   "values": [
+    7.48,
+    7.45,
+    7.49,
+    7.5,
+    7.43
+   ]
+  },
+  {
+   "workload": "nbody",
+   "toolchain": "kotlin-native",
+   "metric": "throughput",
+   "unit": "runs/s",
+   "values": [
+    6.129,
+    6.168,
+    6.222,
+    5.959,
+    6.266
+   ]
+  },
+  {
+   "workload": "nbody",
+   "toolchain": "all",
+   "metric": "checksum",
+   "unit": "",
+   "values": [],
+   "checksums": {
+    "zkotlin": [
+     "1419289376832"
+    ],
+    "kotlin-native": [
+     "1419289376832"
+    ]
+   },
+   "checksums_match": true
+  },
+  {
+   "workload": "recursion",
+   "toolchain": "zkotlin",
+   "metric": "compile_time",
+   "unit": "s",
+   "values": [
+    0.351,
+    0.38,
+    0.46
+   ]
+  },
+  {
+   "workload": "recursion",
+   "toolchain": "zkotlin",
+   "metric": "compile_peak_rss",
+   "unit": "MiB",
+   "values": [
+    108.1,
+    106.7,
+    106.8
+   ]
+  },
+  {
+   "workload": "recursion",
+   "toolchain": "zkotlin",
+   "metric": "binary_size",
+   "unit": "bytes",
+   "values": [
+    347224
+   ]
+  },
+  {
+   "workload": "recursion",
+   "toolchain": "zkotlin",
+   "metric": "binary_size_stripped",
+   "unit": "bytes",
+   "values": [
+    135464
+   ]
+  },
+  {
+   "workload": "recursion",
+   "toolchain": "kotlin-native",
+   "metric": "compile_time",
+   "unit": "s",
+   "values": [
+    19.644,
+    22.949,
+    25.545
+   ]
+  },
+  {
+   "workload": "recursion",
+   "toolchain": "kotlin-native",
+   "metric": "compile_peak_rss",
+   "unit": "MiB",
+   "values": [
+    713.8,
+    697.9,
+    744.3
+   ]
+  },
+  {
+   "workload": "recursion",
+   "toolchain": "kotlin-native",
+   "metric": "binary_size",
+   "unit": "bytes",
+   "values": [
+    552888
+   ]
+  },
+  {
+   "workload": "recursion",
+   "toolchain": "kotlin-native",
+   "metric": "binary_size_stripped",
+   "unit": "bytes",
+   "values": [
+    372488
+   ]
+  },
+  {
+   "workload": "recursion",
+   "toolchain": "zkotlin",
+   "metric": "run_time",
+   "unit": "ms",
+   "values": [
+    8.584,
+    7.592,
+    6.489,
+    6.635,
+    6.213
+   ]
+  },
+  {
+   "workload": "recursion",
+   "toolchain": "zkotlin",
+   "metric": "wall_time",
+   "unit": "ms",
+   "values": [
+    10.952,
+    11.347,
+    10.701,
+    9.31,
+    9.217
+   ]
+  },
+  {
+   "workload": "recursion",
+   "toolchain": "zkotlin",
+   "metric": "cpu_time",
+   "unit": "ms",
+   "values": [
+    10.597,
+    10.301,
+    9.089,
+    8.185,
+    7.747
+   ]
+  },
+  {
+   "workload": "recursion",
+   "toolchain": "zkotlin",
+   "metric": "peak_rss",
+   "unit": "MiB",
+   "values": [
+    2.32,
+    2.32,
+    2.31,
+    2.32,
+    2.31
+   ]
+  },
+  {
+   "workload": "recursion",
+   "toolchain": "zkotlin",
+   "metric": "avg_rss",
+   "unit": "MiB",
+   "values": [
+    1.2,
+    1.52,
+    1.32,
+    1.23,
+    1.5
+   ]
+  },
+  {
+   "workload": "recursion",
+   "toolchain": "zkotlin",
+   "metric": "throughput",
+   "unit": "runs/s",
+   "values": [
+    116.496,
+    131.718,
+    154.107,
+    150.716,
+    160.953
+   ]
+  },
+  {
+   "workload": "recursion",
+   "toolchain": "kotlin-native",
+   "metric": "run_time",
+   "unit": "ms",
+   "values": [
+    6.248,
+    8.382,
+    6.628,
+    6.776,
+    8.325
+   ]
+  },
+  {
+   "workload": "recursion",
+   "toolchain": "kotlin-native",
+   "metric": "wall_time",
+   "unit": "ms",
+   "values": [
+    8.967,
+    12.577,
+    11.863,
+    9.879,
+    13.209
+   ]
+  },
+  {
+   "workload": "recursion",
+   "toolchain": "kotlin-native",
+   "metric": "cpu_time",
+   "unit": "ms",
+   "values": [
+    7.821,
+    10.814,
+    8.836,
+    7.978,
+    10.358
+   ]
+  },
+  {
+   "workload": "recursion",
+   "toolchain": "kotlin-native",
+   "metric": "peak_rss",
+   "unit": "MiB",
+   "values": [
+    2.79,
+    2.8,
+    2.8,
+    2.8,
+    2.79
+   ]
+  },
+  {
+   "workload": "recursion",
+   "toolchain": "kotlin-native",
+   "metric": "avg_rss",
+   "unit": "MiB",
+   "values": [
+    1.37,
+    1.87,
+    1.46,
+    1.64,
+    1.64
+   ]
+  },
+  {
+   "workload": "recursion",
+   "toolchain": "kotlin-native",
+   "metric": "throughput",
+   "unit": "runs/s",
+   "values": [
+    160.051,
+    119.303,
+    150.875,
+    147.58,
+    120.12
+   ]
+  },
+  {
+   "workload": "recursion",
+   "toolchain": "all",
+   "metric": "checksum",
+   "unit": "",
+   "values": [],
+   "checksums": {
+    "zkotlin": [
+     "5002228309"
+    ],
+    "kotlin-native": [
+     "5002228309"
+    ]
+   },
+   "checksums_match": true
+  },
+  {
+   "workload": "refpass",
+   "toolchain": "zkotlin",
+   "metric": "compile_time",
+   "unit": "s",
+   "values": [
+    0.455,
+    0.416,
+    0.497
+   ]
+  },
+  {
+   "workload": "refpass",
+   "toolchain": "zkotlin",
+   "metric": "compile_peak_rss",
+   "unit": "MiB",
+   "values": [
+    107.7,
+    107.4,
+    107.4
+   ]
+  },
+  {
+   "workload": "refpass",
+   "toolchain": "zkotlin",
+   "metric": "binary_size",
+   "unit": "bytes",
+   "values": [
+    347712
+   ]
+  },
+  {
+   "workload": "refpass",
+   "toolchain": "zkotlin",
+   "metric": "binary_size_stripped",
+   "unit": "bytes",
+   "values": [
+    135544
+   ]
+  },
+  {
+   "workload": "refpass",
+   "toolchain": "kotlin-native",
+   "metric": "compile_time",
+   "unit": "s",
+   "values": [
+    23.012,
+    23.692,
+    21.316
+   ]
+  },
+  {
+   "workload": "refpass",
+   "toolchain": "kotlin-native",
+   "metric": "compile_peak_rss",
+   "unit": "MiB",
+   "values": [
+    752.7,
+    740.7,
+    708.6
+   ]
+  },
+  {
+   "workload": "refpass",
+   "toolchain": "kotlin-native",
+   "metric": "binary_size",
+   "unit": "bytes",
+   "values": [
+    576792
+   ]
+  },
+  {
+   "workload": "refpass",
+   "toolchain": "kotlin-native",
+   "metric": "binary_size_stripped",
+   "unit": "bytes",
+   "values": [
+    389368
+   ]
+  },
+  {
+   "workload": "refpass",
+   "toolchain": "zkotlin",
+   "metric": "run_time",
+   "unit": "ms",
+   "values": [
+    166.199,
+    166.96,
+    170.274,
+    166.888,
+    167.823
+   ]
+  },
+  {
+   "workload": "refpass",
+   "toolchain": "zkotlin",
+   "metric": "wall_time",
+   "unit": "ms",
+   "values": [
+    167.634,
+    169.705,
+    173.419,
+    170.32,
+    169.816
+   ]
+  },
+  {
+   "workload": "refpass",
+   "toolchain": "zkotlin",
+   "metric": "cpu_time",
+   "unit": "ms",
+   "values": [
+    167.217,
+    168.016,
+    171.129,
+    167.997,
+    168.857
+   ]
+  },
+  {
+   "workload": "refpass",
+   "toolchain": "zkotlin",
+   "metric": "peak_rss",
+   "unit": "MiB",
+   "values": [
+    2.39,
+    2.39,
+    2.39,
+    2.39,
+    2.39
+   ]
+  },
+  {
+   "workload": "refpass",
+   "toolchain": "zkotlin",
+   "metric": "avg_rss",
+   "unit": "MiB",
+   "values": [
+    1.75,
+    1.75,
+    1.77,
+    1.76,
+    1.76
+   ]
+  },
+  {
+   "workload": "refpass",
+   "toolchain": "zkotlin",
+   "metric": "throughput",
+   "unit": "runs/s",
+   "values": [
+    6.017,
+    5.989,
+    5.873,
+    5.992,
+    5.959
+   ]
+  },
+  {
+   "workload": "refpass",
+   "toolchain": "kotlin-native",
+   "metric": "run_time",
+   "unit": "ms",
+   "values": [
+    171.579,
+    169.082,
+    172.329,
+    261.388,
+    422.577
+   ]
+  },
+  {
+   "workload": "refpass",
+   "toolchain": "kotlin-native",
+   "metric": "wall_time",
+   "unit": "ms",
+   "values": [
+    174.206,
+    172.984,
+    175.757,
+    264.518,
+    424.684
+   ]
+  },
+  {
+   "workload": "refpass",
+   "toolchain": "kotlin-native",
+   "metric": "cpu_time",
+   "unit": "ms",
+   "values": [
+    172.917,
+    170.71,
+    173.978,
+    262.572,
+    424.365
+   ]
+  },
+  {
+   "workload": "refpass",
+   "toolchain": "kotlin-native",
+   "metric": "peak_rss",
+   "unit": "MiB",
+   "values": [
+    4.07,
+    4.07,
+    4.07,
+    4.06,
+    5.97
+   ]
+  },
+  {
+   "workload": "refpass",
+   "toolchain": "kotlin-native",
+   "metric": "avg_rss",
+   "unit": "MiB",
+   "values": [
+    3.39,
+    3.4,
+    3.4,
+    3.4,
+    5.32
+   ]
+  },
+  {
+   "workload": "refpass",
+   "toolchain": "kotlin-native",
+   "metric": "throughput",
+   "unit": "runs/s",
+   "values": [
+    5.828,
+    5.914,
+    5.803,
+    3.826,
+    2.366
+   ]
+  },
+  {
+   "workload": "refpass",
+   "toolchain": "all",
+   "metric": "checksum",
+   "unit": "",
+   "values": [],
+   "checksums": {
+    "zkotlin": [
+     "-538200000"
+    ],
+    "kotlin-native": [
+     "-538200000"
+    ]
+   },
+   "checksums_match": true
+  },
+  {
+   "workload": "sort",
+   "toolchain": "zkotlin",
+   "metric": "compile_time",
+   "unit": "s",
+   "values": [
+    0.414,
+    0.414,
+    0.395
+   ]
+  },
+  {
+   "workload": "sort",
+   "toolchain": "zkotlin",
+   "metric": "compile_peak_rss",
+   "unit": "MiB",
+   "values": [
+    106.8,
+    107.4,
+    107.5
+   ]
+  },
+  {
+   "workload": "sort",
+   "toolchain": "zkotlin",
+   "metric": "binary_size",
+   "unit": "bytes",
+   "values": [
+    347216
+   ]
+  },
+  {
+   "workload": "sort",
+   "toolchain": "zkotlin",
+   "metric": "binary_size_stripped",
+   "unit": "bytes",
+   "values": [
+    135464
+   ]
+  },
+  {
+   "workload": "sort",
+   "toolchain": "kotlin-native",
+   "metric": "compile_time",
+   "unit": "s",
+   "values": [
+    19.576,
+    19.039,
+    19.43
+   ]
+  },
+  {
+   "workload": "sort",
+   "toolchain": "kotlin-native",
+   "metric": "compile_peak_rss",
+   "unit": "MiB",
+   "values": [
+    696.4,
+    738.5,
+    713.4
+   ]
+  },
+  {
+   "workload": "sort",
+   "toolchain": "kotlin-native",
+   "metric": "binary_size",
+   "unit": "bytes",
+   "values": [
+    554008
+   ]
+  },
+  {
+   "workload": "sort",
+   "toolchain": "kotlin-native",
+   "metric": "binary_size_stripped",
+   "unit": "bytes",
+   "values": [
+    373336
+   ]
+  },
+  {
+   "workload": "sort",
+   "toolchain": "zkotlin",
+   "metric": "run_time",
+   "unit": "ms",
+   "values": [
+    65.881,
+    66.29,
+    65.962,
+    67.359,
+    68.746
+   ]
+  },
+  {
+   "workload": "sort",
+   "toolchain": "zkotlin",
+   "metric": "wall_time",
+   "unit": "ms",
+   "values": [
+    69.689,
+    69.416,
+    68.666,
+    70.213,
+    71.849
+   ]
+  },
+  {
+   "workload": "sort",
+   "toolchain": "zkotlin",
+   "metric": "cpu_time",
+   "unit": "ms",
+   "values": [
+    67.158,
+    67.737,
+    67.506,
+    69.118,
+    70.105
+   ]
+  },
+  {
+   "workload": "sort",
+   "toolchain": "zkotlin",
+   "metric": "peak_rss",
+   "unit": "MiB",
+   "values": [
+    9.92,
+    9.91,
+    9.92,
+    9.92,
+    9.92
+   ]
+  },
+  {
+   "workload": "sort",
+   "toolchain": "zkotlin",
+   "metric": "avg_rss",
+   "unit": "MiB",
+   "values": [
+    8.96,
+    8.94,
+    8.93,
+    8.98,
+    8.96
+   ]
+  },
+  {
+   "workload": "sort",
+   "toolchain": "zkotlin",
+   "metric": "throughput",
+   "unit": "runs/s",
+   "values": [
+    15.179,
+    15.085,
+    15.16,
+    14.846,
+    14.546
+   ]
+  },
+  {
+   "workload": "sort",
+   "toolchain": "kotlin-native",
+   "metric": "run_time",
+   "unit": "ms",
+   "values": [
+    92.1,
+    94.275,
+    96.228,
+    97.144,
+    96.677
+   ]
+  },
+  {
+   "workload": "sort",
+   "toolchain": "kotlin-native",
+   "metric": "wall_time",
+   "unit": "ms",
+   "values": [
+    94.724,
+    96.759,
+    100.264,
+    100.905,
+    99.058
+   ]
+  },
+  {
+   "workload": "sort",
+   "toolchain": "kotlin-native",
+   "metric": "cpu_time",
+   "unit": "ms",
+   "values": [
+    93.536,
+    95.886,
+    97.965,
+    98.874,
+    98.225
+   ]
+  },
+  {
+   "workload": "sort",
+   "toolchain": "kotlin-native",
+   "metric": "peak_rss",
+   "unit": "MiB",
+   "values": [
+    10.43,
+    10.43,
+    12.38,
+    10.43,
+    10.43
+   ]
+  },
+  {
+   "workload": "sort",
+   "toolchain": "kotlin-native",
+   "metric": "avg_rss",
+   "unit": "MiB",
+   "values": [
+    9.44,
+    9.45,
+    11.34,
+    9.45,
+    9.46
+   ]
+  },
+  {
+   "workload": "sort",
+   "toolchain": "kotlin-native",
+   "metric": "throughput",
+   "unit": "runs/s",
+   "values": [
+    10.858,
+    10.607,
+    10.392,
+    10.294,
+    10.344
+   ]
+  },
+  {
+   "workload": "sort",
+   "toolchain": "all",
+   "metric": "checksum",
+   "unit": "",
+   "values": [],
+   "checksums": {
+    "zkotlin": [
+     "-5669152051897089489"
+    ],
+    "kotlin-native": [
+     "-5669152051897089489"
+    ]
+   },
+   "checksums_match": true
+  },
+  {
+   "workload": "strings",
+   "toolchain": "zkotlin",
+   "metric": "compile_time",
+   "unit": "s",
+   "values": [
+    0.421,
+    0.369,
+    0.393
+   ]
+  },
+  {
+   "workload": "strings",
+   "toolchain": "zkotlin",
+   "metric": "compile_peak_rss",
+   "unit": "MiB",
+   "values": [
+    108.3,
+    108.4,
+    108.0
+   ]
+  },
+  {
+   "workload": "strings",
+   "toolchain": "zkotlin",
+   "metric": "binary_size",
+   "unit": "bytes",
+   "values": [
+    347192
+   ]
+  },
+  {
+   "workload": "strings",
+   "toolchain": "zkotlin",
+   "metric": "binary_size_stripped",
+   "unit": "bytes",
+   "values": [
+    135464
+   ]
+  },
+  {
+   "workload": "strings",
+   "toolchain": "kotlin-native",
+   "metric": "compile_time",
+   "unit": "s",
+   "values": [
+    18.781,
+    17.726,
+    18.802
+   ]
+  },
+  {
+   "workload": "strings",
+   "toolchain": "kotlin-native",
+   "metric": "compile_peak_rss",
+   "unit": "MiB",
+   "values": [
+    780.7,
+    749.5,
+    728.6
+   ]
+  },
+  {
+   "workload": "strings",
+   "toolchain": "kotlin-native",
+   "metric": "binary_size",
+   "unit": "bytes",
+   "values": [
+    553192
+   ]
+  },
+  {
+   "workload": "strings",
+   "toolchain": "kotlin-native",
+   "metric": "binary_size_stripped",
+   "unit": "bytes",
+   "values": [
+    372872
+   ]
+  },
+  {
+   "workload": "strings",
+   "toolchain": "zkotlin",
+   "metric": "run_time",
+   "unit": "ms",
+   "values": [
+    41.867,
+    43.039,
+    39.364,
+    39.422,
+    39.057
+   ]
+  },
+  {
+   "workload": "strings",
+   "toolchain": "zkotlin",
+   "metric": "wall_time",
+   "unit": "ms",
+   "values": [
+    46.382,
+    47.658,
+    42.905,
+    42.506,
+    42.094
+   ]
+  },
+  {
+   "workload": "strings",
+   "toolchain": "zkotlin",
+   "metric": "cpu_time",
+   "unit": "ms",
+   "values": [
+    44.91,
+    45.904,
+    41.803,
+    41.748,
+    41.337
+   ]
+  },
+  {
+   "workload": "strings",
+   "toolchain": "zkotlin",
+   "metric": "peak_rss",
+   "unit": "MiB",
+   "values": [
+    33.87,
+    33.87,
+    33.86,
+    33.87,
+    33.86
+   ]
+  },
+  {
+   "workload": "strings",
+   "toolchain": "zkotlin",
+   "metric": "avg_rss",
+   "unit": "MiB",
+   "values": [
+    20.85,
+    21.22,
+    20.44,
+    21.24,
+    21.21
+   ]
+  },
+  {
+   "workload": "strings",
+   "toolchain": "zkotlin",
+   "metric": "throughput",
+   "unit": "runs/s",
+   "values": [
+    23.885,
+    23.235,
+    25.404,
+    25.367,
+    25.604
+   ]
+  },
+  {
+   "workload": "strings",
+   "toolchain": "kotlin-native",
+   "metric": "run_time",
+   "unit": "ms",
+   "values": [
+    144.604,
+    141.402,
+    152.652,
+    139.989,
+    140.432
+   ]
+  },
+  {
+   "workload": "strings",
+   "toolchain": "kotlin-native",
+   "metric": "wall_time",
+   "unit": "ms",
+   "values": [
+    150.343,
+    148.465,
+    159.365,
+    145.372,
+    146.398
+   ]
+  },
+  {
+   "workload": "strings",
+   "toolchain": "kotlin-native",
+   "metric": "cpu_time",
+   "unit": "ms",
+   "values": [
+    151.338,
+    148.658,
+    159.726,
+    146.635,
+    146.946
+   ]
+  },
+  {
+   "workload": "strings",
+   "toolchain": "kotlin-native",
+   "metric": "peak_rss",
+   "unit": "MiB",
+   "values": [
+    71.57,
+    71.57,
+    71.58,
+    71.58,
+    71.57
+   ]
+  },
+  {
+   "workload": "strings",
+   "toolchain": "kotlin-native",
+   "metric": "avg_rss",
+   "unit": "MiB",
+   "values": [
+    30.35,
+    30.56,
+    30.75,
+    29.89,
+    30.81
+   ]
+  },
+  {
+   "workload": "strings",
+   "toolchain": "kotlin-native",
+   "metric": "throughput",
+   "unit": "runs/s",
+   "values": [
+    6.915,
+    7.072,
+    6.551,
+    7.143,
+    7.121
+   ]
+  },
+  {
+   "workload": "strings",
+   "toolchain": "all",
+   "metric": "checksum",
+   "unit": "",
+   "values": [],
+   "checksums": {
+    "zkotlin": [
+     "2000030888890"
+    ],
+    "kotlin-native": [
+     "2000030888890"
+    ]
+   },
+   "checksums_match": true
+  },
+  {
+   "workload": "trees",
+   "toolchain": "zkotlin",
+   "metric": "compile_time",
+   "unit": "s",
+   "values": [
+    0.405,
+    0.368,
+    0.413
+   ]
+  },
+  {
+   "workload": "trees",
+   "toolchain": "zkotlin",
+   "metric": "compile_peak_rss",
+   "unit": "MiB",
+   "values": [
+    108.2,
+    108.0,
+    108.2
+   ]
+  },
+  {
+   "workload": "trees",
+   "toolchain": "zkotlin",
+   "metric": "binary_size",
+   "unit": "bytes",
+   "values": [
+    347576
+   ]
+  },
+  {
+   "workload": "trees",
+   "toolchain": "zkotlin",
+   "metric": "binary_size_stripped",
+   "unit": "bytes",
+   "values": [
+    135544
+   ]
+  },
+  {
+   "workload": "trees",
+   "toolchain": "kotlin-native",
+   "metric": "compile_time",
+   "unit": "s",
+   "values": [
+    17.421,
+    17.865,
+    17.827
+   ]
+  },
+  {
+   "workload": "trees",
+   "toolchain": "kotlin-native",
+   "metric": "compile_peak_rss",
+   "unit": "MiB",
+   "values": [
+    766.8,
+    702.0,
+    743.5
+   ]
+  },
+  {
+   "workload": "trees",
+   "toolchain": "kotlin-native",
+   "metric": "binary_size",
+   "unit": "bytes",
+   "values": [
+    554768
+   ]
+  },
+  {
+   "workload": "trees",
+   "toolchain": "kotlin-native",
+   "metric": "binary_size_stripped",
+   "unit": "bytes",
+   "values": [
+    374168
+   ]
+  },
+  {
+   "workload": "trees",
+   "toolchain": "zkotlin",
+   "metric": "run_time",
+   "unit": "ms",
+   "values": [
+    113.974,
+    113.551,
+    112.928,
+    129.335,
+    125.289
+   ]
+  },
+  {
+   "workload": "trees",
+   "toolchain": "zkotlin",
+   "metric": "wall_time",
+   "unit": "ms",
+   "values": [
+    116.473,
+    116.597,
+    115.124,
+    132.672,
+    126.74
+   ]
+  },
+  {
+   "workload": "trees",
+   "toolchain": "zkotlin",
+   "metric": "cpu_time",
+   "unit": "ms",
+   "values": [
+    115.488,
+    114.739,
+    114.093,
+    130.761,
+    126.611
+   ]
+  },
+  {
+   "workload": "trees",
+   "toolchain": "zkotlin",
+   "metric": "peak_rss",
+   "unit": "MiB",
+   "values": [
+    10.31,
+    10.31,
+    10.31,
+    10.32,
+    10.32
+   ]
+  },
+  {
+   "workload": "trees",
+   "toolchain": "zkotlin",
+   "metric": "avg_rss",
+   "unit": "MiB",
+   "values": [
+    6.41,
+    6.43,
+    6.41,
+    6.44,
+    6.47
+   ]
+  },
+  {
+   "workload": "trees",
+   "toolchain": "zkotlin",
+   "metric": "throughput",
+   "unit": "runs/s",
+   "values": [
+    8.774,
+    8.807,
+    8.855,
+    7.732,
+    7.982
+   ]
+  },
+  {
+   "workload": "trees",
+   "toolchain": "kotlin-native",
+   "metric": "run_time",
+   "unit": "ms",
+   "values": [
+    230.825,
+    232.036,
+    257.935,
+    257.847,
+    314.7
+   ]
+  },
+  {
+   "workload": "trees",
+   "toolchain": "kotlin-native",
+   "metric": "wall_time",
+   "unit": "ms",
+   "values": [
+    234.196,
+    235.755,
+    261.544,
+    262.354,
+    319.206
+   ]
+  },
+  {
+   "workload": "trees",
+   "toolchain": "kotlin-native",
+   "metric": "cpu_time",
+   "unit": "ms",
+   "values": [
+    259.947,
+    260.608,
+    291.949,
+    290.102,
+    358.918
+   ]
+  },
+  {
+   "workload": "trees",
+   "toolchain": "kotlin-native",
+   "metric": "peak_rss",
+   "unit": "MiB",
+   "values": [
+    30.11,
+    30.1,
+    30.1,
+    30.11,
+    32.0
+   ]
+  },
+  {
+   "workload": "trees",
+   "toolchain": "kotlin-native",
+   "metric": "avg_rss",
+   "unit": "MiB",
+   "values": [
+    14.37,
+    14.45,
+    14.38,
+    14.45,
+    16.29
+   ]
+  },
+  {
+   "workload": "trees",
+   "toolchain": "kotlin-native",
+   "metric": "throughput",
+   "unit": "runs/s",
+   "values": [
+    4.332,
+    4.31,
+    3.877,
+    3.878,
+    3.178
+   ]
+  },
+  {
+   "workload": "trees",
+   "toolchain": "all",
+   "metric": "checksum",
+   "unit": "",
+   "values": [],
+   "checksums": {
+    "zkotlin": [
+     "14723759"
+    ],
+    "kotlin-native": [
+     "14723759"
+    ]
+   },
+   "checksums_match": true
+  },
+  {
+   "workload": "bigheap",
+   "toolchain": "zkotlin-perceus",
+   "metric": "compile_time",
+   "unit": "s",
+   "values": [
+    0.41,
+    0.409,
+    0.403
+   ]
+  },
+  {
+   "workload": "bigheap",
+   "toolchain": "zkotlin-perceus",
+   "metric": "compile_peak_rss",
+   "unit": "MiB",
+   "values": [
+    107.4,
+    107.4,
+    107.5
+   ]
+  },
+  {
+   "workload": "bigheap",
+   "toolchain": "zkotlin-perceus",
+   "metric": "binary_size",
+   "unit": "bytes",
+   "values": [
+    159608
+   ]
+  },
+  {
+   "workload": "bigheap",
+   "toolchain": "zkotlin-perceus",
+   "metric": "binary_size_stripped",
+   "unit": "bytes",
+   "values": [
+    69832
+   ]
+  },
+  {
+   "workload": "bigheap",
+   "toolchain": "zkotlin-perceus",
+   "metric": "run_time",
+   "unit": "ms",
+   "values": [
+    113.198,
+    111.514,
+    112.702,
+    107.967,
+    107.689
+   ]
+  },
+  {
+   "workload": "bigheap",
+   "toolchain": "zkotlin-perceus",
+   "metric": "wall_time",
+   "unit": "ms",
+   "values": [
+    133.322,
+    132.53,
+    132.776,
+    128.631,
+    127.762
+   ]
+  },
+  {
+   "workload": "bigheap",
+   "toolchain": "zkotlin-perceus",
+   "metric": "cpu_time",
+   "unit": "ms",
+   "values": [
+    131.732,
+    131.134,
+    131.536,
+    126.606,
+    126.489
+   ]
+  },
+  {
+   "workload": "bigheap",
+   "toolchain": "zkotlin-perceus",
+   "metric": "peak_rss",
+   "unit": "MiB",
+   "values": [
+    64.46,
+    64.46,
+    64.45,
+    64.45,
+    64.45
+   ]
+  },
+  {
+   "workload": "bigheap",
+   "toolchain": "zkotlin-perceus",
+   "metric": "avg_rss",
+   "unit": "MiB",
+   "values": [
+    54.25,
+    54.1,
+    53.81,
+    53.79,
+    54.06
+   ]
+  },
+  {
+   "workload": "bigheap",
+   "toolchain": "zkotlin-perceus",
+   "metric": "throughput",
+   "unit": "runs/s",
+   "values": [
+    8.834,
+    8.967,
+    8.873,
+    9.262,
+    9.286
+   ]
+  },
+  {
+   "workload": "cycles",
+   "toolchain": "zkotlin-perceus",
+   "metric": "compile_time",
+   "unit": "s",
+   "values": [
+    0.395,
+    0.425,
+    0.414
+   ]
+  },
+  {
+   "workload": "cycles",
+   "toolchain": "zkotlin-perceus",
+   "metric": "compile_peak_rss",
+   "unit": "MiB",
+   "values": [
+    107.4,
+    106.8,
+    108.3
+   ]
+  },
+  {
+   "workload": "cycles",
+   "toolchain": "zkotlin-perceus",
+   "metric": "binary_size",
+   "unit": "bytes",
+   "values": [
+    159136
+   ]
+  },
+  {
+   "workload": "cycles",
+   "toolchain": "zkotlin-perceus",
+   "metric": "binary_size_stripped",
+   "unit": "bytes",
+   "values": [
+    69832
+   ]
+  },
+  {
+   "workload": "cycles",
+   "toolchain": "zkotlin-perceus",
+   "metric": "run_time",
+   "unit": "ms",
+   "values": [
+    44.185,
+    46.32,
+    45.198,
+    47.064,
+    46.053
+   ]
+  },
+  {
+   "workload": "cycles",
+   "toolchain": "zkotlin-perceus",
+   "metric": "wall_time",
+   "unit": "ms",
+   "values": [
+    46.33,
+    48.684,
+    47.45,
+    48.623,
+    48.301
+   ]
+  },
+  {
+   "workload": "cycles",
+   "toolchain": "zkotlin-perceus",
+   "metric": "cpu_time",
+   "unit": "ms",
+   "values": [
+    44.982,
+    47.115,
+    45.926,
+    47.77,
+    46.683
+   ]
+  },
+  {
+   "workload": "cycles",
+   "toolchain": "zkotlin-perceus",
+   "metric": "peak_rss",
+   "unit": "MiB",
+   "values": [
+    3.03,
+    3.02,
+    3.02,
+    3.02,
+    3.03
+   ]
+  },
+  {
+   "workload": "cycles",
+   "toolchain": "zkotlin-perceus",
+   "metric": "avg_rss",
+   "unit": "MiB",
+   "values": [
+    2.76,
+    2.75,
+    2.74,
+    2.76,
+    2.77
+   ]
+  },
+  {
+   "workload": "cycles",
+   "toolchain": "zkotlin-perceus",
+   "metric": "throughput",
+   "unit": "runs/s",
+   "values": [
+    22.632,
+    21.589,
+    22.125,
+    21.248,
+    21.714
+   ]
+  },
+  {
+   "workload": "lru",
+   "toolchain": "zkotlin-perceus",
+   "metric": "compile_time",
+   "unit": "s",
+   "values": [
+    0.397,
+    0.414,
+    0.393
+   ]
+  },
+  {
+   "workload": "lru",
+   "toolchain": "zkotlin-perceus",
+   "metric": "compile_peak_rss",
+   "unit": "MiB",
+   "values": [
+    107.7,
+    107.7,
+    107.5
+   ]
+  },
+  {
+   "workload": "lru",
+   "toolchain": "zkotlin-perceus",
+   "metric": "binary_size",
+   "unit": "bytes",
+   "values": [
+    159432
+   ]
+  },
+  {
+   "workload": "lru",
+   "toolchain": "zkotlin-perceus",
+   "metric": "binary_size_stripped",
+   "unit": "bytes",
+   "values": [
+    69864
+   ]
+  },
+  {
+   "workload": "lru",
+   "toolchain": "zkotlin-perceus",
+   "metric": "run_time",
+   "unit": "ms",
+   "values": [
+    90.529,
+    90.635,
+    93.966,
+    90.27,
+    93.405
+   ]
+  },
+  {
+   "workload": "lru",
+   "toolchain": "zkotlin-perceus",
+   "metric": "wall_time",
+   "unit": "ms",
+   "values": [
+    96.516,
+    97.719,
+    100.782,
+    96.204,
+    98.844
+   ]
+  },
+  {
+   "workload": "lru",
+   "toolchain": "zkotlin-perceus",
+   "metric": "cpu_time",
+   "unit": "ms",
+   "values": [
+    95.215,
+    95.671,
+    99.114,
+    95.119,
+    98.133
+   ]
+  },
+  {
+   "workload": "lru",
+   "toolchain": "zkotlin-perceus",
+   "metric": "peak_rss",
+   "unit": "MiB",
+   "values": [
+    27.69,
+    27.69,
+    27.7,
+    27.7,
+    27.68
+   ]
+  },
+  {
+   "workload": "lru",
+   "toolchain": "zkotlin-perceus",
+   "metric": "avg_rss",
+   "unit": "MiB",
+   "values": [
+    20.82,
+    20.65,
+    20.34,
+    20.92,
+    20.85
+   ]
+  },
+  {
+   "workload": "lru",
+   "toolchain": "zkotlin-perceus",
+   "metric": "throughput",
+   "unit": "runs/s",
+   "values": [
+    11.046,
+    11.033,
+    10.642,
+    11.078,
+    10.706
+   ]
+  }
+ ],
+ "failures": [
+  {
+   "workload": "bigheap",
+   "toolchain": "zkotlin",
+   "stage": "warm-up run",
+   "exit": 1,
+   "message": "Exception in thread \"main\" java.lang.IllegalStateException: epoch GC: heap address outside the page bitmap"
+  },
+  {
+   "workload": "bigheap",
+   "toolchain": "zkotlin",
+   "stage": "run",
+   "exit": 1,
+   "message": "Exception in thread \"main\" java.lang.IllegalStateException: epoch GC: heap address outside the page bitmap"
+  },
+  {
+   "workload": "bigheap",
+   "toolchain": "zkotlin",
+   "stage": "run",
+   "exit": 1,
+   "message": "Exception in thread \"main\" java.lang.IllegalStateException: epoch GC: heap address outside the page bitmap"
+  },
+  {
+   "workload": "bigheap",
+   "toolchain": "zkotlin",
+   "stage": "run",
+   "exit": 1,
+   "message": "Exception in thread \"main\" java.lang.IllegalStateException: epoch GC: heap address outside the page bitmap"
+  },
+  {
+   "workload": "bigheap",
+   "toolchain": "zkotlin",
+   "stage": "run",
+   "exit": 1,
+   "message": "Exception in thread \"main\" java.lang.IllegalStateException: epoch GC: heap address outside the page bitmap"
+  },
+  {
+   "workload": "bigheap",
+   "toolchain": "zkotlin",
+   "stage": "run",
+   "exit": 1,
+   "message": "Exception in thread \"main\" java.lang.IllegalStateException: epoch GC: heap address outside the page bitmap"
+  },
+  {
+   "workload": "cycles",
+   "toolchain": "zkotlin",
+   "stage": "warm-up run",
+   "exit": 1,
+   "message": "Exception in thread \"main\" java.lang.IllegalStateException: epoch GC: heap address outside the page bitmap"
+  },
+  {
+   "workload": "cycles",
+   "toolchain": "zkotlin",
+   "stage": "run",
+   "exit": 1,
+   "message": "Exception in thread \"main\" java.lang.IllegalStateException: epoch GC: heap address outside the page bitmap"
+  },
+  {
+   "workload": "cycles",
+   "toolchain": "zkotlin",
+   "stage": "run",
+   "exit": 1,
+   "message": "Exception in thread \"main\" java.lang.IllegalStateException: epoch GC: heap address outside the page bitmap"
+  },
+  {
+   "workload": "cycles",
+   "toolchain": "zkotlin",
+   "stage": "run",
+   "exit": 1,
+   "message": "Exception in thread \"main\" java.lang.IllegalStateException: epoch GC: heap address outside the page bitmap"
+  },
+  {
+   "workload": "cycles",
+   "toolchain": "zkotlin",
+   "stage": "run",
+   "exit": 1,
+   "message": "Exception in thread \"main\" java.lang.IllegalStateException: epoch GC: heap address outside the page bitmap"
+  },
+  {
+   "workload": "cycles",
+   "toolchain": "zkotlin",
+   "stage": "run",
+   "exit": 1,
+   "message": "Exception in thread \"main\" java.lang.IllegalStateException: epoch GC: heap address outside the page bitmap"
+  },
+  {
+   "workload": "lru",
+   "toolchain": "zkotlin",
+   "stage": "warm-up run",
+   "exit": 1,
+   "message": "Exception in thread \"main\" java.lang.IllegalStateException: epoch GC: heap address outside the page bitmap"
+  },
+  {
+   "workload": "lru",
+   "toolchain": "zkotlin",
+   "stage": "run",
+   "exit": 1,
+   "message": "Exception in thread \"main\" java.lang.IllegalStateException: epoch GC: heap address outside the page bitmap"
+  },
+  {
+   "workload": "lru",
+   "toolchain": "zkotlin",
+   "stage": "run",
+   "exit": 1,
+   "message": "Exception in thread \"main\" java.lang.IllegalStateException: epoch GC: heap address outside the page bitmap"
+  },
+  {
+   "workload": "lru",
+   "toolchain": "zkotlin",
+   "stage": "run",
+   "exit": 1,
+   "message": "Exception in thread \"main\" java.lang.IllegalStateException: epoch GC: heap address outside the page bitmap"
+  },
+  {
+   "workload": "lru",
+   "toolchain": "zkotlin",
+   "stage": "run",
+   "exit": 1,
+   "message": "Exception in thread \"main\" java.lang.IllegalStateException: epoch GC: heap address outside the page bitmap"
+  },
+  {
+   "workload": "lru",
+   "toolchain": "zkotlin",
+   "stage": "run",
+   "exit": 1,
+   "message": "Exception in thread \"main\" java.lang.IllegalStateException: epoch GC: heap address outside the page bitmap"
+  }
+ ]
+}
