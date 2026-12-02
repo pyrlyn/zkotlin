@@ -14,7 +14,8 @@ const val KN_END = "// kx:kn-end"
  *
  * When the source has neither `//@zk` nor [KN_BEGIN], the text is returned unchanged so ordinary
  * programs keep the same bytes (and the same line numbers). An unclosed [KN_BEGIN] is a
- * [CompileError]. Line numbers after a dropped block do not match the combined file.
+ * [CompileError]. Marker lines may end in `\r` (CRLF); the `\r` is stripped before the comparison.
+ * Line numbers after a dropped block do not match the combined file.
  */
 fun stripCombinedBindings(src: String): String {
     if (!src.contains(ZK_EMPTY_LINE) && !src.contains(KN_BEGIN)) return src
@@ -29,7 +30,7 @@ internal fun extractZkFromCombined(src: String): String {
     while (i < n) {
         var j = i
         while (j < n && src[j] != '\n') j++
-        val line = src.substring(i, j)
+        val line = src.substring(i, j).removeSuffix("\r")
         val hasNl = j < n
         if (inKn) {
             if (line == KN_END) inKn = false

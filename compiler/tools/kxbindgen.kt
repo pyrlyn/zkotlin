@@ -599,6 +599,13 @@ fun isConstCharPtr(raw: String): Boolean {
     return t == "const char *" || t == "char const *"
 }
 
+/** A CRLF combined file has `\r` on the marker line; comparisons are against the LF spelling. */
+fun dropCr(line: String): String {
+    val n = line.length
+    if (n > 0 && line[n - 1] == '\r') return line.substring(0, n - 1)
+    return line
+}
+
 fun isDigits(s: String): Boolean {
     if (s.length == 0) return false
     var i = 0
@@ -1083,8 +1090,14 @@ class Gen(val backend: BindingBackend) {
         }
         return null
     }
+    fun constCharPtr(t: String?): Boolean {
+        if (t == null || t == "") return false
+        if (isConstCharPtr(t)) return true
+        return isConstCharPtr(resolve(t))
+    }
     fun classify(qual: String, desugared: String?, isParam: Boolean): Arg? {
-        if (optStrings && isConstCharPtr(qual)) return Arg(ARG_STR, "", "", "", ArrayList<String>(), "const char *")
+        // A typedef of `const char *` is often only visible in desugaredQualType, or only after TypedefDecl.
+        if (optStrings && (constCharPtr(qual) || constCharPtr(desugared))) return Arg(ARG_STR, "", "", "", ArrayList<String>(), "const char *")
         val t = ktType(qual, desugared)
         if (t != null) return Arg(ARG_PLAIN, t, "", "", ArrayList<String>(), squash(qual))
         if (optStructs) {
@@ -1209,7 +1222,7 @@ fun extractZk(text: String): String {
     while (i < n) {
         var j = i
         while (j < n && text[j] != '\n') j++
-        val line = text.substring(i, j)
+        val line = dropCr(text.substring(i, j))
         val hasNl = j < n
         if (inKn) {
             if (line == KN_END) inKn = false
@@ -1233,7 +1246,7 @@ fun extractKn(text: String): String {
     while (i < n) {
         var j = i
         while (j < n && text[j] != '\n') j++
-        val line = text.substring(i, j)
+        val line = dropCr(text.substring(i, j))
         val hasNl = j < n
         if (!inKn) {
             if (line == KN_BEGIN) inKn = true

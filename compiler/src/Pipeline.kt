@@ -45,7 +45,12 @@ private fun renameSuspendMain(toks: List<Tok>): List<Tok>? {
     val out = toks.toMutableList()
     for ((i, t) in toks.withIndex()) {
         if (t.k == K.OP && t.s == "{") depth++ else if (t.k == K.OP && t.s == "}") depth--
-        if (depth != 0 || t.k != K.ID || t.s != "suspend" || (i > 0 && toks[i - 1].k != K.NL) || i + 4 >= toks.size) continue
+        if (depth != 0 || t.k != K.ID || t.s != "suspend" || i + 4 >= toks.size) continue
+        // A top-level declaration may follow `;` on the same line (`fun f() = 1; suspend fun main()`).
+        if (i > 0) {
+            val prev = toks[i - 1]
+            if (prev.k != K.NL && !(prev.k == K.OP && prev.s == ";")) continue
+        }
         val f = toks[i + 1]; val m = toks[i + 2]; val l = toks[i + 3]; val r = toks[i + 4]
         if (f.k == K.ID && f.s == "fun" && m.k == K.ID && m.s == "main" && l.k == K.OP && l.s == "(" && r.k == K.OP && r.s == ")") {
             out[i + 2] = Tok(K.ID, SUSPEND_MAIN_NAME, m.line); hit = true

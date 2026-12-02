@@ -1,5 +1,6 @@
 fun main() {
     println(str_len("héllo €"))
+    println(str_td_len("ab"))
     println(str_greet())
     println(str_maybe(0) == null)
     println(str_maybe(1))

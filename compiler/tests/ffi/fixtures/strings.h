@@ -4,7 +4,9 @@
 #ifndef STRINGS_H
 #define STRINGS_H
 #include <stddef.h>
+typedef const char *kx_cstr;
 int str_len(const char *s);
+int str_td_len(kx_cstr s);
 const char *str_greet(void);
 const char *str_maybe(int want);
 const char *str_echo(const char *s);

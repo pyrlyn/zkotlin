@@ -111,8 +111,9 @@ than 32 bits is a `Long` with an `L` suffix, matching Python's integers.
 
 ### C strings
 
-`--strings`: a `const char *` / `char const *` parameter becomes a Kotlin `String` (UTF-8, NUL-terminated,
-borrowed for the call: C must copy it to keep it). A `const char *` result becomes `String?` (copied into a
+`--strings`: a `const char *` / `char const *` parameter, including a typedef of that type (followed through
+`TypedefDecl` or `desugaredQualType`), becomes a Kotlin `String` (UTF-8, NUL-terminated, borrowed for the
+call: C must copy it to keep it). A `const char *` result becomes `String?` (copied into a
 new Kotlin String by `rt_str_from_c`; NULL is `null`; C keeps its memory and it is not freed). A non-const
 `char *` stays a pointer. An embedded NUL truncates the string.
 

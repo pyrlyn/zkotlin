@@ -75,6 +75,10 @@ def is_const_char_ptr(raw):
     t = squash(raw)
     return t in ("const char *", "char const *")
 
+def drop_cr(line):
+    """A CRLF combined file keeps `\\r` on the marker line."""
+    return line[:-1] if line.endswith("\r") else line
+
 class Arg:
     """One parameter or result: kind is plain, str, struct or cb."""
     def __init__(self, kind, kt=None, struct=None, cb_ret=None, cb_args=None, c_type=None, name=None):
@@ -364,8 +368,15 @@ class Driver:
             return ret, args, t
         return None
 
+    def _const_char(self, t):
+        if not t: return False
+        if is_const_char_ptr(t): return True
+        return is_const_char_ptr(self.resolve(t))
+
     def classify(self, qual, desugared, is_param):
-        if self.opts["strings"] and is_const_char_ptr(qual): return Arg("str", c_type="const char *")
+        # A typedef of `const char *` is often only visible in desugaredQualType, or only after TypedefDecl.
+        if self.opts["strings"] and (self._const_char(qual) or self._const_char(desugared)):
+            return Arg("str", c_type="const char *")
         t = kt_type(qual, desugared, self.backend, self.typedefs)
         if t is not None: return Arg("plain", kt=t, c_type=squash(qual))
         if self.opts["structs"]:
@@ -432,9 +443,9 @@ def _each_line(text):
     while i < n:
         j = text.find("\n", i)
         if j < 0:
-            yield text[i:], False
+            yield drop_cr(text[i:]), False
             return
-        yield text[i:j], True
+        yield drop_cr(text[i:j]), True
         i = j + 1
 
 def extract_zk(text):

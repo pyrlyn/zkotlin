@@ -281,16 +281,44 @@ typedef int64_t rt_cnt;
 
 typedef struct { rt_cnt rc; char *buf; size_t len, cap; } SB;
 
+/* Initial StringBuilder buffer, and the open-addressing map's first table / dense-entry counts.
+ * Slots are int64_t (I64_BYTES), not machine pointers. */
+enum { SB_INIT_CAP = 32, MAP_INIT_CAP = 16, MAP_INIT_DENSE = 12, I64_BYTES = 8 };
+
+static void *must_alloc(size_t n) {
+    void *p = malloc(n ? n : 1);
+    if (!p) rt_panic("OutOfMemoryError");
+    return p;
+}
+static void *must_realloc(void *p, size_t n) {
+    void *q = realloc(p, n ? n : 1);
+    if (!q) rt_panic("OutOfMemoryError");
+    return q;
+}
+
 /* The buffer keeps 8 spare bytes in front, so rt_sb_done can hand it over as a string without copying. */
-SB *rt_sb_new(void) { SB *s = malloc(sizeof *s); s->rc = 1; s->cap = 32; s->len = 0; s->buf = (char *)malloc(s->cap + 8) + 8; s->buf[0] = 0; LK(LK_SB, 1); return s; }
+SB *rt_sb_new(void) {
+    SB *s = must_alloc(sizeof *s);
+    s->rc = 1; s->cap = SB_INIT_CAP; s->len = 0;
+    s->buf = (char *)must_alloc(s->cap + 8) + 8;
+    s->buf[0] = 0; LK(LK_SB, 1); return s;
+}
+/* Grow so `len + n + 1` fits. A failed realloc used to leave a null buffer. The fast path in sb_reserve
+ * is one compare; a size that wraps size_t is rejected here when growth runs, and doubling stops at SIZE_MAX/2. */
+static void sb_grow(SB *s, size_t n) {
+    if (n > SIZE_MAX - 1 || s->len > SIZE_MAX - 1 - n) rt_panic("OutOfMemoryError");
+    while (s->len + n + 1 > s->cap) {
+        if (s->cap > SIZE_MAX / 2) rt_panic("OutOfMemoryError");
+        s->cap *= 2;
+    }
+    s->buf = (char *)must_realloc(s->buf - 8, s->cap + 8) + 8;
+}
 #ifdef RT_JS
 /* One out-of-line growth path instead of a copy (with 64-bit size arithmetic) in every append. */
-__attribute__((noinline)) static void sb_grow(SB *s, size_t n) { while (s->len + n + 1 > s->cap) s->cap *= 2; s->buf = (char *)realloc(s->buf - 8, s->cap + 8) + 8; }
-static inline void sb_reserve(SB *s, size_t n) { if (s->len + n + 1 > s->cap) sb_grow(s, n); }
+__attribute__((noinline)) static void sb_grow_ol(SB *s, size_t n) { sb_grow(s, n); }
+static inline void sb_reserve(SB *s, size_t n) { if (s->len + n + 1 > s->cap) sb_grow_ol(s, n); }
 #else
-static inline void sb_reserve(SB *s, size_t n) {
-    if (s->len + n + 1 > s->cap) { while (s->len + n + 1 > s->cap) s->cap *= 2; s->buf = (char *)realloc(s->buf - 8, s->cap + 8) + 8; }
-}
+static inline void sb_reserve(SB *s, size_t n) { if (s->len + n + 1 > s->cap) sb_grow(s, n); }
 #endif
 static void sb_bytes(SB *s, const char *x, size_t n) { sb_reserve(s, n); memcpy(s->buf + s->len, x, n); s->len += n; s->buf[s->len] = 0; }
 void rt_sb_str(SB *s, const char *x) { if (!x) x = "null"; sb_bytes(s, x, strlen(x)); }
@@ -564,11 +592,15 @@ static inline uint64_t map_hash_str(const char *s) {
 static inline uint64_t map_hash_of(Map *m, int64_t k) { return m->skeys ? map_hash_str((const char *)(intptr_t)k) : map_hash(k); }
 static inline int map_eq(Map *m, int64_t a, int64_t b) { return m->skeys ? strcmp((const char *)(intptr_t)a, (const char *)(intptr_t)b) == 0 : a == b; }
 Map *rt_map_new(void) {
-    Map *m = malloc(sizeof *m);
+    Map *m = must_alloc(sizeof *m);
     m->skeys = 0; m->vrel = NULL; m->h = (Holders){0}; m->gc = 0; m->ctrav = 0;
-    m->rc = 1; m->size = 0; m->cap = 16; m->n = 0; m->dcap = 12; m->tombs = 0;
-    m->keys = malloc(12 * 8); m->vals = rt_gc_mem_alloc(12 * 8); m->used = malloc(12);
-    m->idx = malloc(16 * 8); for (int i = 0; i < 16; i++) m->idx[i] = MAP_EMPTY;
+    m->rc = 1; m->size = 0; m->cap = MAP_INIT_CAP; m->n = 0; m->dcap = MAP_INIT_DENSE; m->tombs = 0;
+    m->keys = must_alloc((size_t)MAP_INIT_DENSE * (size_t)I64_BYTES);
+    m->vals = rt_gc_mem_alloc((size_t)MAP_INIT_DENSE * (size_t)I64_BYTES);
+    if (!m->vals) rt_panic("OutOfMemoryError");
+    m->used = must_alloc((size_t)MAP_INIT_DENSE);
+    m->idx = must_alloc((size_t)MAP_INIT_CAP * (size_t)I64_BYTES);
+    for (int i = 0; i < MAP_INIT_CAP; i++) m->idx[i] = MAP_EMPTY;
     LK(LK_MAP, 1);
     return m;
 }
@@ -591,7 +623,8 @@ static void map_rehash(Map *m, int64_t cap) {
     int64_t w = 0;
     for (int64_t r = 0; r < m->n; r++) if (m->used[r]) { m->keys[w] = m->keys[r]; ST(m->vals[w], m->vals[r]); STR(m->used[w], 1); w++; }
     STR(m->n, w); m->tombs = 0;
-    free(m->idx); m->cap = cap; m->idx = malloc((size_t)cap * 8);
+    free(m->idx); m->cap = cap; m->idx = malloc((size_t)cap * (size_t)I64_BYTES);
+    if (!m->idx) rt_panic("OutOfMemoryError");
     for (int64_t i = 0; i < cap; i++) m->idx[i] = MAP_EMPTY;
     uint64_t mask = (uint64_t)cap - 1;
     for (int64_t e = 0; e < m->n; e++) { uint64_t i = map_hash_of(m, m->keys[e]) & mask; while (m->idx[i] != MAP_EMPTY) i = (i + 1) & mask; m->idx[i] = e; }
@@ -600,12 +633,18 @@ static void map_rehash(Map *m, int64_t cap) {
  * may still read) into zeroed blocks, then publishes values before flags. */
 static void map_grow_dense(Map *m) {
     int64_t old = m->dcap;
+    if (m->dcap > INT64_MAX / 2) rt_panic("OutOfMemoryError");
     m->dcap *= 2;
-    m->keys = realloc(m->keys, (size_t)m->dcap * 8);
-    if (!m->gc) { m->used = realloc(m->used, (size_t)m->dcap); m->vals = rt_gc_mem_realloc(m->vals, (size_t)m->dcap * 8); return; }
-    int64_t *v = rt_gc_mem_calloc((size_t)m->dcap * 8); uint8_t *u = calloc((size_t)m->dcap, 1);
-    if (!u) rt_panic("OutOfMemoryError");
-    memcpy(v, m->vals, (size_t)old * 8); memcpy(u, m->used, (size_t)old);
+    m->keys = must_realloc(m->keys, (size_t)m->dcap * (size_t)I64_BYTES);
+    if (!m->gc) {
+        m->used = must_realloc(m->used, (size_t)m->dcap);
+        m->vals = rt_gc_mem_realloc(m->vals, (size_t)m->dcap * (size_t)I64_BYTES);
+        if (!m->vals) rt_panic("OutOfMemoryError");
+        return;
+    }
+    int64_t *v = rt_gc_mem_calloc((size_t)m->dcap * (size_t)I64_BYTES); uint8_t *u = calloc((size_t)m->dcap, 1);
+    if (!v || !u) rt_panic("OutOfMemoryError");
+    memcpy(v, m->vals, (size_t)old * (size_t)I64_BYTES); memcpy(u, m->used, (size_t)old);
     int64_t *ov = m->vals; uint8_t *ou = m->used;
     STR(m->vals, v); STR(m->used, u);
     rt_gc_free_later(ov); rt_gc_free_later(ou);

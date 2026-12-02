@@ -85,6 +85,25 @@ while emitting IR.
 | stdlib methods | built-in methods on String/List/Map/arrays are hand-written cases in `method`, `listLambda`, `genNamedCall`; or Kotlin code in `Prelude.kt` (preferred for new API when performance is not critical) |
 | runtime | `runtime/runtime.c` (`rt_*`: strings, lists, maps, printing); memory manager behind `compiler/gc/kxgc.h` |
 
+## Strings, shifts, and literals
+
+Strings are UTF-8 C strings. `length`, `s[i]`, and `for (c in s)` count and yield bytes, not UTF-16 code
+units. `hashCode` is the Kotlin UTF-16 hash (`rt_str_hash`); `compareTo` is bytewise for non-ASCII
+(`rt_str_cmp`). This is not a switch: there is no flag to select UTF-16 indexing. `s[i]` outside
+`0 until length` throws `IndexOutOfBoundsException` when the program uses exceptions, and otherwise calls
+`rt_oob` (the same path as an array index).
+
+`shl` / `shr` / `ushr` keep the value's width. `UInt` and `ULong` shifts are logical; `Int.shr` / `Long.shr`
+are arithmetic; `ushr` is logical. The count is masked with 31 or 63 (`INT_SHIFT_MASK`, `LONG_SHIFT_MASK`).
+
+Numeric literals that are not valid (`0xGG`, `0b102`, `0b`, `1.0e`) are a `CompileError`. An underscore in
+an exponent (`1.0e1_0`) is part of the exponent. A call argument list needs a comma between arguments
+(`println(1 _0)` is an error, not a second argument). `print` and `println` take at most one argument.
+A `${...}` template skips nested `/* */` comments, so a `}` inside one does not end the template.
+
+A combined binding file (`//@zk` / `// kx:kn-begin`) may use CRLF; the `\r` is stripped before the markers
+are matched. See [ffi.md](ffi.md) for kxbindgen (`--strings` follows a typedef of `const char *`).
+
 ## How to add a feature
 
 1. Reproduce: pick a failing upstream test from `compiler/tests/upstream/manifest.json` (status `UNSUPPORTED`, field
