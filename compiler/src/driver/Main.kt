@@ -24,7 +24,7 @@ private const val USAGE = """usage: zkotlinc <input.kt> -o <output> [options]
   --leak-check         count live runtime objects; report at exit, exit 3 on a leak
   --alloc <mimalloc|malloc|pool> object allocator: mimalloc (default; found via ${'$'}ZKOTLIN_MIMALLOC_DIR,
                        pkg-config or Homebrew), system malloc/free, or free-list pool
-  --gc <name>          collector name (also --gc=<name>; default: ${'$'}ZKOTLIN_GC or epoch):
+  --gc <name>          collector name (also --gc=<name>; default: ${'$'}ZGC or epoch):
                        epoch (deferred RC + background cycle collection; alias "default"),
                        perceus (RC + synchronous cycle collector), incremental (budgeted
                        cycle steps), compact (RC + small synchronous cycle collector, made for
@@ -44,11 +44,20 @@ private fun hasLib(dir: String): Boolean =
 private fun pkgConfigLibdir(): String? =
     if (onPath("pkg-config") == null) null else execLine(listOf("pkg-config", "--variable=libdir", "mimalloc"))
 
-/** `ZKOTLIN_<suffix>`, or the deprecated `NEWKOTLIN_<suffix>` if the new name is unset or empty. */
-internal fun envZk(suffix: String): String? {
-    getenv("ZKOTLIN_$suffix")?.toKString()?.takeIf { it.isNotEmpty() }?.let { return it }
-    return getenv("NEWKOTLIN_$suffix")?.toKString()?.takeIf { it.isNotEmpty() }
+/** The first of the environment variables `names` that is set and non-empty (earlier names take precedence). */
+internal fun envFirst(vararg names: String): String? {
+    for (name in names) getenv(name)?.toKString()?.takeIf { it.isNotEmpty() }?.let { return it }
+    return null
 }
+
+/** `ZKOTLIN_<suffix>`, or the deprecated `NEWKOTLIN_<suffix>` if the new name is unset or empty. */
+internal fun envZk(suffix: String): String? = envFirst("ZKOTLIN_$suffix", "NEWKOTLIN_$suffix")
+
+/** Collector name: `ZGC`, then the deprecated `ZKOTLIN_GC`, then the deprecated `NEWKOTLIN_GC` (unset or empty: next). */
+internal fun envGc(): String? = envFirst("ZGC", "ZKOTLIN_GC", "NEWKOTLIN_GC")
+
+/** Directory with the collector implementations: `ZGC_DIR`, then the deprecated `ZKOTLIN_GC_DIR`, then `NEWKOTLIN_GC_DIR`. */
+internal fun envGcDir(): String? = envFirst("ZGC_DIR", "ZKOTLIN_GC_DIR", "NEWKOTLIN_GC_DIR")
 
 /** Directory with libmimalloc: ${'$'}ZKOTLIN_MIMALLOC_DIR, pkg-config, then Homebrew/system paths (incl. Debian multiarch). */
 private fun findMimalloc(): String? {
@@ -59,7 +68,7 @@ private fun findMimalloc(): String? {
         .firstOrNull { hasLib(it) }
 }
 
-/** Collector used when neither --gc nor ZKOTLIN_GC is given (and what --gc=default means). */
+/** Collector used when neither --gc nor ZGC is given (and what --gc=default means). */
 const val DEFAULT_GC = "epoch"
 
 /** Collector for --target=wasm when none is given: synchronous cycle collection, no threads. */
@@ -73,7 +82,7 @@ const val WASM_ZIG_PREFIX = "zig-out/wasm32-wasi"
 data class Options(
     val input: String? = null, val output: String? = null,
     val runtime: String? = null, val target: Target = Target.NATIVE,
-    /** `--gc` / `--gc=` (null: ${'$'}ZKOTLIN_GC or the target's default). */ val gc: String? = null,
+    /** `--gc` / `--gc=` (null: ${'$'}ZGC or the target's default). */ val gc: String? = null,
     /** `--gc-runtime` / `--gc-runtime=` (null: not given on the command line). */ val gcRuntime: String? = null,
     val alloc: String? = null, val leakCheck: Boolean = false, val emitLl: Boolean = false, val onlyIr: Boolean = false,
     val minify: Boolean = false, val cc: String? = null, val cflags: String = "-O3 -flto", val opt: String? = null,
@@ -166,7 +175,7 @@ private fun compile(args: Array<String>) {
     val runtime = o.runtime ?: envZk("RUNTIME") ?: "compiler/runtime/runtime.c"
     val target = o.target
     if (envZk("NO_BORROW_FIELD_LOCALS")?.let { it != "0" } == true) borrowFieldLocals = false
-    var gc = o.gc ?: envZk("GC")
+    var gc = o.gc ?: envGc()
     // --gc-runtime given on the command line (bin/zkotlinc always exports ZKOTLIN_GC_RUNTIME)
     val gcRuntimeSet = o.gcRuntime != null
     var gcRuntime = o.gcRuntime ?: envZk("GC_RUNTIME")
@@ -186,7 +195,7 @@ private fun compile(args: Array<String>) {
     val wasm32 = wasm || target == Target.JS
     if (target == Target.JS) llvmTarget = LlvmTarget.JS32
     // wasm32-wasi has no threads (epoch collects in the background); js uses the compact collector.
-    // js without --gc / ZKOTLIN_GC: compact, or rc when the program allocates no possibly cyclic object (below).
+    // js without --gc / ZGC: compact, or rc when the program allocates no possibly cyclic object (below).
     val jsAutoGc = gc == null && target == Target.JS
     if (gc == null) gc = if (wasm) WASM_GC else if (target == Target.JS) JS_DEFAULT_GC else DEFAULT_GC
     if (gc == "default") gc = DEFAULT_GC // "default" names whatever the default collector is (epoch); old one: perceus
@@ -214,12 +223,12 @@ private fun compile(args: Array<String>) {
     if (output == null) usageExit("no output file (-o <output>)")
     // GC: caps/metadata and C sources under <gcDir>; Zig static libs under <zigLibDir>/libgc-<name>.a.
     // Only the collector backend is zig|c; runtime.c is always the shared ZKotlin runtime.
-    val gcDir = envZk("GC_DIR") ?: (runtime.substringBeforeLast('/', ".") + "/../../native/gc/c")
+    val gcDir = envGcDir() ?: (runtime.substringBeforeLast('/', ".") + "/../../native/gc/c")
     // The collector name is validated before its caps are read (it is a path component).
     fun checkGc(name: String): Boolean {
         if (name.isEmpty() || '/' in name || name == "." || name == "..") { fprintf(stderr, "unknown --gc %s\n", name); exit(2); return false }
         if (access("$gcDir/$name/caps", F_OK) != 0 && access("$gcDir/$name/gc.c", F_OK) != 0) {
-            fprintf(stderr, "unknown --gc %s: no %s/%s/caps or %s/%s/gc.c (set ZKOTLIN_GC_DIR or use bin/zkotlinc)\n", name, gcDir, name, gcDir, name)
+            fprintf(stderr, "unknown --gc %s: no %s/%s/caps or %s/%s/gc.c (set ZGC_DIR or use bin/zkotlinc)\n", name, gcDir, name, gcDir, name)
             exit(2); return false
         }
         return true
