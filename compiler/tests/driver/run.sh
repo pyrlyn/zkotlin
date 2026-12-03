@@ -80,20 +80,38 @@ for f in "-O2 -flto=thin" "-O2 -flto=full" "-O3 -flto"; do
   else bad "cflags[$f]" "$(head -c 300 "$out/err")"; fi
 done
 
-# Environment: ZKOTLIN_* is canonical; deprecated NEWKOTLIN_* is still read when the new name is unset.
+# Environment: ZGC (collector name) and ZGC_DIR (collector tree) are canonical. The deprecated ZKOTLIN_GC / NEWKOTLIN_GC
+# and ZKOTLIN_GC_DIR / NEWKOTLIN_GC_DIR are read, in that order, when the new name is unset or empty.
 # `-S` still validates `--gc` (and therefore these variables) without linking.
-if ! ZKOTLIN_GC=not_a_real_gc "$NKC" -S "$out/hi.kt" -o "$out/env1.ll" >/dev/null 2>"$out/err"; then
-  if grep -q "unknown --gc not_a_real_gc" "$out/err"; then pass env-zkotlin-gc
-  else bad env-zkotlin-gc "$(head -c 200 "$out/err")"; fi
-else bad env-zkotlin-gc "expected an unknown --gc failure"; fi
-if ! env -u ZKOTLIN_GC NEWKOTLIN_GC=legacy_gc_name "$NKC" -S "$out/hi.kt" -o "$out/env2.ll" >/dev/null 2>"$out/err"; then
-  if grep -q "unknown --gc legacy_gc_name" "$out/err"; then pass env-newkotlin-gc-fallback
-  else bad env-newkotlin-gc-fallback "$(head -c 200 "$out/err")"; fi
-else bad env-newkotlin-gc-fallback "expected an unknown --gc failure"; fi
-if ! ZKOTLIN_GC=new_gc_name NEWKOTLIN_GC=legacy_gc_name "$NKC" -S "$out/hi.kt" -o "$out/env3.ll" >/dev/null 2>"$out/err"; then
-  if grep -q "unknown --gc new_gc_name" "$out/err" && ! grep -q "legacy_gc_name" "$out/err"; then pass env-zkotlin-gc-wins
-  else bad env-zkotlin-gc-wins "$(head -c 200 "$out/err")"; fi
-else bad env-zkotlin-gc-wins "expected an unknown --gc failure"; fi
+# env_case <test name> <expected substring> <forbidden substring or -> <gc args...> -- VAR=value...
+# runs the compiler with only the listed GC variables set; it must fail with the expected message.
+GC_ENV_VARS="ZGC ZKOTLIN_GC NEWKOTLIN_GC ZGC_DIR ZKOTLIN_GC_DIR NEWKOTLIN_GC_DIR"
+env_case() {
+  local name=$1 want=$2 deny=$3; shift 3
+  local args=() unset_args=() v
+  while [ "$1" != "--" ]; do args+=("$1"); shift; done; shift
+  for v in $GC_ENV_VARS; do unset_args+=(-u "$v"); done
+  if ! env "${unset_args[@]}" "$@" "$NKC" -S "$out/hi.kt" -o "$out/env.ll" ${args[@]+"${args[@]}"} >/dev/null 2>"$out/err"; then
+    if grep -q -- "$want" "$out/err" && { [ "$deny" = - ] || ! grep -q -- "$deny" "$out/err"; }; then pass "$name"
+    else bad "$name" "$(head -c 200 "$out/err")"; fi
+  else bad "$name" "expected a failure mentioning $want"; fi
+}
+env_case env-zgc "unknown --gc zgc_name" - -- ZGC=zgc_name
+env_case env-zgc-wins-over-zkotlin-gc "unknown --gc zgc_name" "zkotlin_gc_name" -- ZGC=zgc_name ZKOTLIN_GC=zkotlin_gc_name
+env_case env-zgc-wins-over-newkotlin-gc "unknown --gc zgc_name" "legacy_gc_name" -- ZGC=zgc_name NEWKOTLIN_GC=legacy_gc_name
+env_case env-zkotlin-gc-fallback "unknown --gc zkotlin_gc_name" - -- ZKOTLIN_GC=zkotlin_gc_name
+env_case env-empty-zgc-falls-back "unknown --gc zkotlin_gc_name" - -- ZGC= ZKOTLIN_GC=zkotlin_gc_name
+env_case env-zkotlin-gc-wins-over-newkotlin-gc "unknown --gc zkotlin_gc_name" "legacy_gc_name" -- ZKOTLIN_GC=zkotlin_gc_name NEWKOTLIN_GC=legacy_gc_name
+env_case env-newkotlin-gc-fallback "unknown --gc legacy_gc_name" - -- NEWKOTLIN_GC=legacy_gc_name
+env_case env-empty-zkotlin-gc-falls-back "unknown --gc legacy_gc_name" - -- ZGC= ZKOTLIN_GC= NEWKOTLIN_GC=legacy_gc_name
+env_case env-flag-wins-over-zgc "unknown --gc flag_gc_name" "zgc_name" --gc=flag_gc_name -- ZGC=zgc_name
+# ZGC_DIR: the "unknown --gc" message names the directory that was searched.
+env_case env-zgc-dir "/nonexistent/zgc-dir" - --gc=epoch -- ZGC_DIR=/nonexistent/zgc-dir
+env_case env-zgc-dir-wins-over-zkotlin-gc-dir "/nonexistent/zgc-dir" "/nonexistent/zkotlin-dir" --gc=epoch -- ZGC_DIR=/nonexistent/zgc-dir ZKOTLIN_GC_DIR=/nonexistent/zkotlin-dir
+env_case env-zkotlin-gc-dir-fallback "/nonexistent/zkotlin-dir" - --gc=epoch -- ZKOTLIN_GC_DIR=/nonexistent/zkotlin-dir
+env_case env-empty-zgc-dir-falls-back "/nonexistent/zkotlin-dir" - --gc=epoch -- ZGC_DIR= ZKOTLIN_GC_DIR=/nonexistent/zkotlin-dir
+env_case env-zkotlin-gc-dir-wins-over-newkotlin-gc-dir "/nonexistent/zkotlin-dir" "/nonexistent/legacy-dir" --gc=epoch -- ZKOTLIN_GC_DIR=/nonexistent/zkotlin-dir NEWKOTLIN_GC_DIR=/nonexistent/legacy-dir
+env_case env-newkotlin-gc-dir-fallback "/nonexistent/legacy-dir" - --gc=epoch -- NEWKOTLIN_GC_DIR=/nonexistent/legacy-dir
 # bin/newkotlinc is a deprecated wrapper for bin/zkotlinc (--gc-runtime=c skips the Zig GC build).
 if "$root/bin/newkotlinc" --gc-runtime=c --help >"$out/help" 2>"$out/err" && grep -q "usage: zkotlinc" "$out/help"; then pass wrapper-newkotlinc
 else bad wrapper-newkotlinc "$(head -c 200 "$out/err")$(head -c 200 "$out/help")"; fi
