@@ -96,7 +96,8 @@ units. `hashCode` is the Kotlin UTF-16 hash (`rt_str_hash`); `compareTo` is byte
 `shl` / `shr` / `ushr` keep the value's width. `UInt` and `ULong` shifts are logical; `Int.shr` / `Long.shr`
 are arithmetic; `ushr` is logical. The count is masked with 31 or 63 (`INT_SHIFT_MASK`, `LONG_SHIFT_MASK`).
 
-Numeric literals that are not valid (`0xGG`, `0b102`, `0b`, `1.0e`) are a `CompileError`. An underscore in
+Numeric literals that are not valid (`0xGG`, `0b102`, `0b`, `1.0e`) are a `CompileError`. A signed integer literal must fit in
+`Long` even with an explicit `L` suffix. Unsigned literals may use the full `ULong` range. An underscore in
 an exponent (`1.0e1_0`) is part of the exponent. A call argument list needs a comma between arguments
 (`println(1 _0)` is an error, not a second argument). `print` and `println` take at most one argument.
 A `${...}` template skips nested `/* */` comments, so a `}` inside one does not end the template.

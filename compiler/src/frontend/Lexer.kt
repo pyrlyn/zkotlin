@@ -168,7 +168,7 @@ class Lexer(private val src: String, private var line: Int = 1) {
         var long = false; var unsigned = false
         if (i < src.length && (src[i] == 'u' || src[i] == 'U')) { unsigned = true; i++ }
         if (i < src.length && src[i] == 'L') { long = true; i++ }
-        if (!unsigned && !long && v < 0) throw CompileError("line $line: integer literal out of range: ${src.substring(st, i)}")
+        if (!unsigned && v < 0) throw CompileError("line $line: integer literal out of range: ${src.substring(st, i)}")
         out.add(Tok(K.INT, src.substring(st, i), line, num = v, isLong = long, unsigned = unsigned))
     }
 

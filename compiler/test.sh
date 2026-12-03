@@ -162,11 +162,13 @@ case "$msg" in *"line 2: unknown name 'nope'"*) echo "PASS error-message";; *) e
 printf 'fun main() {\n  if (true) {\n' > "$out/eof.kt"
 msg=$("$NKC" "$out/eof.kt" -o "$out/eof" 2>&1)
 case "$msg" in *"error: line 3:"*) echo "PASS eof-error";; *) echo "FAIL eof-error: $msg"; fail=1;; esac
-# Bad numeric literals are compile errors, not a NumberFormatException crash or a split token.
+# Check the frontend exit status and diagnostic without invoking the linker.
 lit_err() { # lit_err <name> <source> <fragment>
-  printf '%s\n' "$2" > "$out/$1.kt"
-  msg=$("$NKC" "$out/$1.kt" -o "$out/$1" 2>&1 || true)
-  case "$msg" in *"$3"*) echo "PASS $1";; *) echo "FAIL $1: $msg"; fail=1;; esac
+  local msg rc
+  printf '%s' "$2" > "$out/$1.kt"
+  msg=$("$NKC" -S "$out/$1.kt" -o "$out/$1.ll" 2>&1); rc=$?
+  if [ "$rc" = 1 ] && [[ "$msg" == *"error: line "*"$3"* ]]; then echo "PASS $1"
+  else echo "FAIL $1: exit $rc: $msg"; fail=1; fi
 }
 lit_err bad-hex 'fun main() { println(0xGG) }' 'invalid hex literal'
 lit_err bad-bin 'fun main() { println(0b102) }' 'invalid binary literal'
@@ -177,6 +179,9 @@ lit_err juxtapose 'fun main() { println(1 _0) }' "expected ',' or ')'"
 lit_err param-comma 'fun f(a: Int b: Int) = a
 fun main() { println(f(1)) }' "expected ',' or ')'"
 lit_err print-arity 'fun main() { println(1, 2) }' 'expects at most one argument'
+lit_err long-overflow 'fun main() { println(9223372036854775808L) }' 'integer literal out of range'
+lit_err hex-long-overflow 'fun main() { println(0xFFFF_FFFF_FFFF_FFFFL) }' 'integer literal out of range'
+lit_err binary-long-overflow 'fun main() { println(0b10000000_00000000_00000000_00000000_00000000_00000000_00000000_00000000L) }' 'integer literal out of range'
 # --target=js: front-end errors are reported as for native; a program runs under node (when installed).
 msg=$("$NKC" --target=js "$out/bad.kt" -o "$out/x.js" 2>&1)
 case "$msg" in *"line 2: unknown name 'nope'"*) echo "PASS target-js-error";; *) echo "FAIL target-js-error: $msg"; fail=1;; esac
