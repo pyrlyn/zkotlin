@@ -33,3 +33,8 @@ Boehm stays under `c/bench/third_party/` as a benchmark-only alternative, not a 
 2. `zig fetch git+https://github.com/pyrlyn/zgc#<commit>` and copy the printed hash into `build.zig.zon`.
 3. Delete `native/gc/pkg` and `native/gc/zig-out-pkg`, run `native/gc/ensure_pkg.sh`.
 4. Run `compiler/test.sh` and the GC / wasm / js benches against main.
+
+## License
+
+The collectors are not vendored in this tree. They come from the pinned
+[pyrlyn/zgc](https://github.com/pyrlyn/zgc) package, licensed under Apache License 2.0.
