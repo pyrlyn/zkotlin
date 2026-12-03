@@ -167,7 +167,7 @@ lit_err() { # lit_err <name> <source> <fragment>
   local msg rc
   printf '%s' "$2" > "$out/$1.kt"
   msg=$("$NKC" -S "$out/$1.kt" -o "$out/$1.ll" 2>&1); rc=$?
-  if [ "$rc" = 1 ] && [[ "$msg" == *"error: line "*"$3"* ]]; then echo "PASS $1"
+  if [ "$rc" = 1 ] && [[ "$msg" == *"error: "*"$3"* ]]; then echo "PASS $1"
   else echo "FAIL $1: exit $rc: $msg"; fail=1; fi
 }
 lit_err bad-hex 'fun main() { println(0xGG) }' 'invalid hex literal'
@@ -182,6 +182,13 @@ lit_err print-arity 'fun main() { println(1, 2) }' 'expects at most one argument
 lit_err long-overflow 'fun main() { println(9223372036854775808L) }' 'integer literal out of range'
 lit_err hex-long-overflow 'fun main() { println(0xFFFF_FFFF_FFFF_FFFFL) }' 'integer literal out of range'
 lit_err binary-long-overflow 'fun main() { println(0b10000000_00000000_00000000_00000000_00000000_00000000_00000000_00000000L) }' 'integer literal out of range'
+lit_err char-eof "fun main() { println('" 'line 1: bad char literal'
+lit_err char-missing-quote "fun main() { println('a" 'line 1: bad char literal'
+lit_err char-escape-eof "fun main() { println('\n" 'line 1: bad char literal'
+lit_err char-newline "fun main() { println('
+') }" 'line 1: bad char literal'
+lit_err char-empty "fun main() { println('') }" 'line 1: bad char literal'
+lit_err char-unescaped-quote "fun main() { println(''') }" 'line 1: bad char literal'
 # --target=js: front-end errors are reported as for native; a program runs under node (when installed).
 msg=$("$NKC" --target=js "$out/bad.kt" -o "$out/x.js" 2>&1)
 case "$msg" in *"line 2: unknown name 'nope'"*) echo "PASS target-js-error";; *) echo "FAIL target-js-error: $msg"; fail=1;; esac

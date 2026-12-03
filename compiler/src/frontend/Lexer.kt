@@ -262,8 +262,12 @@ class Lexer(private val src: String, private var line: Int = 1) {
 
     private fun char() {
         i++
-        val ch = if (src[i] == '\\') escape() else src[i++]
-        if (src[i] != '\'') throw CompileError("line $line: bad char literal")
+        val ch = when (src.getOrNull(i)) {
+            null, '\n', '\r', '\'' -> throw CompileError("line $line: bad char literal")
+            '\\' -> escape()
+            else -> src[i++]
+        }
+        if (src.getOrNull(i) != '\'') throw CompileError("line $line: bad char literal")
         i++
         out.add(Tok(K.CHAR, "'$ch'", line, num = ch.code.toLong()))
     }

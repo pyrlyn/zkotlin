@@ -100,6 +100,8 @@ Numeric literals that are not valid (`0xGG`, `0b102`, `0b`, `1.0e`) are a `Compi
 `Long` even with an explicit `L` suffix. Unsigned literals may use the full `ULong` range. An underscore in
 an exponent (`1.0e1_0`) is part of the exponent. A call argument list needs a comma between arguments
 (`println(1 _0)` is an error, not a second argument). `print` and `println` take at most one argument.
+A character literal requires one character or escape followed by a closing quote. A missing quote or an
+unescaped line break is a compile error on the opening line.
 A `${...}` template skips nested `/* */` comments, so a `}` inside one does not end the template.
 
 A combined binding file (`//@zk` / `// kx:kn-begin`) may use CRLF; the `\r` is stripped before the markers
