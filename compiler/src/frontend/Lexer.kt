@@ -107,6 +107,12 @@ class Lexer(private val src: String, private var line: Int = 1) {
         if (i < src.length && src[i] == '(') skipBalanced('(', ')')
     }
 
+    // A run of underscores is allowed only between digits of the same component.
+    private fun checkSeparators(start: Int) {
+        if (start < i && (src[start] == '_' || src[i - 1] == '_'))
+            throw CompileError("line $line: invalid underscore in numeric literal")
+    }
+
     private fun number() {
         val st = i
         if (src.startsWith("0x", i) || src.startsWith("0X", i)) {
@@ -116,6 +122,7 @@ class Lexer(private val src: String, private var line: Int = 1) {
             // `0xGG` used to be swallowed by isLetterOrDigit and then crash in toULong; `0x1g` is not a literal plus a name.
             if (i < src.length && (src[i].isLetterOrDigit() || src[i] == '_') && src[i] !in "uUL")
                 throw CompileError("line $line: invalid hex literal")
+            checkSeparators(ds)
             val body = src.substring(ds, i).replace("_", "")
             if (body.isEmpty()) throw CompileError("line $line: invalid hex literal")
             val v = body.toULongOrNull(HEX_RADIX)?.toLong() ?: throw CompileError("line $line: integer literal out of range: $body")
@@ -127,24 +134,30 @@ class Lexer(private val src: String, private var line: Int = 1) {
             while (i < src.length && (src[i] == '0' || src[i] == '1' || src[i] == '_')) i++
             // `0b102` used to stop at `2` and lex a second decimal literal.
             if (i < src.length && src[i].isDigit()) throw CompileError("line $line: invalid binary literal")
+            checkSeparators(ds)
             val body = src.substring(ds, i).replace("_", "")
             if (body.isEmpty()) throw CompileError("line $line: invalid binary literal")
             val v = body.toULongOrNull(BIN_RADIX)?.toLong() ?: throw CompileError("line $line: integer literal out of range: $body")
             suffix(v, st); return
         }
         while (i < src.length && (src[i].isDigit() || src[i] == '_')) i++
+        checkSeparators(st)
         val frac = i + 1 < src.length && src[i] == '.' && src[i + 1].isDigit()
         val exp = !frac && i + 1 < src.length && (src[i] == 'e' || src[i] == 'E') && (src[i + 1].isDigit() || src[i + 1] == '-' || src[i + 1] == '+' || src[i + 1] == '_')
         if (frac || exp) {
-            if (frac) i++
-            while (i < src.length && (src[i].isDigit() || src[i] == '_')) i++
+            if (frac) {
+                i++
+                val fractionAt = i
+                while (i < src.length && (src[i].isDigit() || src[i] == '_')) i++
+                checkSeparators(fractionAt)
+            }
             if (i < src.length && (src[i] == 'e' || src[i] == 'E')) {
                 i++
                 if (i < src.length && (src[i] == '+' || src[i] == '-')) i++
                 val expAt = i
                 while (i < src.length && (src[i].isDigit() || src[i] == '_')) i++
-                val expDigits = src.substring(expAt, i).replace("_", "")
-                if (expDigits.isEmpty() || expDigits.any { !it.isDigit() }) throw CompileError("line $line: bad floating-point exponent")
+                checkSeparators(expAt)
+                if (i == expAt) throw CompileError("line $line: bad floating-point exponent")
             }
             val text = src.substring(st, i).replace("_", "")
             val f = i < src.length && (src[i] == 'f' || src[i] == 'F'); if (f) i++
