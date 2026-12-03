@@ -33,10 +33,14 @@ if [ "$dotnet_target" = dotnet ]; then exec "$exe" "$@"; fi
 # native/gc/zig and native/gc/c/<collector> symlinks. Offline after the first fetch.
 "$root/native/gc/ensure_pkg.sh" || exit 1
 # C GC metadata/sources (caps, kxgc.h, optional --gc-runtime=c) from the pin.
-export ZKOTLIN_GC_DIR="${ZKOTLIN_GC_DIR:-${NEWKOTLIN_GC_DIR:-$root/native/gc/c}}"
+# ZGC_DIR is canonical; the deprecated ZKOTLIN_GC_DIR and NEWKOTLIN_GC_DIR are read when it is unset or empty.
+export ZGC_DIR="${ZGC_DIR:-${ZKOTLIN_GC_DIR:-${NEWKOTLIN_GC_DIR:-$root/native/gc/c}}}"
 export ZKOTLIN_GC_ZIG_LIB_DIR="${ZKOTLIN_GC_ZIG_LIB_DIR:-${NEWKOTLIN_GC_ZIG_LIB_DIR:-$root/native/gc/zig/zig-out/lib}}"
 # Default collector backend is Zig (experimental). Set ZKOTLIN_GC_RUNTIME=c for the C collectors.
 export ZKOTLIN_GC_RUNTIME="${ZKOTLIN_GC_RUNTIME:-${NEWKOTLIN_GC_RUNTIME:-zig}}"
+
+# Collector name from the environment: ZGC, then the deprecated ZKOTLIN_GC, then NEWKOTLIN_GC (empty counts as unset).
+ENV_GC="${ZGC:-${ZKOTLIN_GC:-${NEWKOTLIN_GC:-}}}"
 
 # Parse CLI for --gc-runtime / --gc (env defaults apply when flags absent).
 parse_gc_cli() {
@@ -72,8 +76,8 @@ parse_gc_cli() {
   done
   if [ "$GC_NAME_CLI" = "default" ]; then GC_NAME_CLI="epoch"; fi
   JS_AUTO_GC=""
-  if [ "$TARGET_CLI" = "js" ] && [ -z "$GC_NAME_CLI" ] && [ -z "${ZKOTLIN_GC:-${NEWKOTLIN_GC:-}}" ]; then JS_AUTO_GC=1; fi
-  if [ "$TARGET_CLI" = "js" ] && [ -z "$GC_NAME_CLI" ]; then GC_NAME_CLI="${ZKOTLIN_GC:-${NEWKOTLIN_GC:-compact}}"; fi
+  if [ "$TARGET_CLI" = "js" ] && [ -z "$GC_NAME_CLI" ] && [ -z "$ENV_GC" ]; then JS_AUTO_GC=1; fi
+  if [ "$TARGET_CLI" = "js" ] && [ -z "$GC_NAME_CLI" ]; then GC_NAME_CLI="${ENV_GC:-compact}"; fi
   # the jvm target translates the C collector with the program
   if [ "$TARGET_CLI" = "jvm" ]; then GC_RUNTIME_CLI=c; fi
   WASM_CLI=""
