@@ -1,5 +1,7 @@
 package zkotlin.mutation
 
+import java.math.BigDecimal
+import java.math.BigInteger
 import java.nio.file.Files
 import java.nio.file.Path
 import org.junit.jupiter.api.Assertions.assertEquals
@@ -41,7 +43,7 @@ class CilCfgTest {
         return run("dotnet", "program.dll").replace("\r\n", "\n")
     }
 
-    private fun lower(body: String) = CilBackend("""
+    private fun lower(body: String, functions: String = "") = CilBackend("""
         declare void @rt_print_i64(i64)
         declare void @rt_newline()
         define void @k.init.globals() {
@@ -51,6 +53,7 @@ class CilCfgTest {
         define void @k.main() {
         $body
         }
+        $functions
     """.trimIndent()).generate()
 
     @Test
@@ -136,6 +139,207 @@ class CilCfgTest {
     }
 
     @Test
+    fun mixedScalarCallAbiAndMaxStackMetadata() {
+        val cil = lower("""
+            entry:
+              %r = call i64 @k.mixed(i1 true, i8 255, i16 65535, i32 -2147483648, i64 2147483648, float 3.75, double -2.5)
+              call void @rt_print_i64(i64 %r)
+              call void @rt_newline()
+              ret void
+        """.trimIndent(), """
+            define i64 @k.mixed(i1 %a, i8 %b, i16 %c, i32 %d, i64 %e, float %f, double %g) {
+            entry:
+              %a1 = zext i1 %a to i64
+              %b1 = sext i8 %b to i64
+              %c1 = sext i16 %c to i64
+              %d1 = sext i32 %d to i64
+              %f1 = call i64 @llvm.fptosi.sat.i64.f32(float %f)
+              %g1 = call i64 @llvm.fptosi.sat.i64.f64(double %g)
+              call void @rt_print_i64(i64 %a1)
+              call void @rt_newline()
+              call void @rt_print_i64(i64 %b1)
+              call void @rt_newline()
+              call void @rt_print_i64(i64 %c1)
+              call void @rt_newline()
+              call void @rt_print_i64(i64 %d1)
+              call void @rt_newline()
+              call void @rt_print_i64(i64 %e)
+              call void @rt_newline()
+              call void @rt_print_i64(i64 %f1)
+              call void @rt_newline()
+              call void @rt_print_i64(i64 %g1)
+              call void @rt_newline()
+              ret i64 123
+            }
+        """.trimIndent())
+        assertEquals("1\n-1\n-1\n-2147483648\n2147483648\n3\n-2\n123\n", execute(cil))
+
+        // Inspect the actual serialized PE/CLI metadata using the stock framework,
+        // independently of the producer. Tiny-body headers imply MaxStack=8;
+        // k.main has locals, so its fat header must record the computed arity.
+        val inspector = Files.createDirectory(temp.resolve("inspector"))
+        for (name in listOf("CilAssembler.csproj", "NuGet.Config"))
+            Files.copy(temp.resolve(name), inspector.resolve(name))
+        Files.writeString(inspector.resolve("Program.cs"), """
+            using System;
+            using System.IO;
+            using System.Reflection.Metadata;
+            using System.Reflection.PortableExecutable;
+            using var file = File.OpenRead(args[0]);
+            using var pe = new PEReader(file);
+            var cor = pe.PEHeaders.CorHeader ?? throw new Exception("Missing CLI header");
+            if (!pe.HasMetadata || !cor.Flags.HasFlag(CorFlags.ILOnly) ||
+                cor.EntryPointTokenOrRelativeVirtualAddress != 0x06000001)
+                throw new Exception("Not the expected managed entry point");
+            var md = pe.GetMetadataReader();
+            foreach (var h in md.MethodDefinitions) {
+                var m = md.GetMethodDefinition(h);
+                var name = md.GetString(m.Name);
+                if (name is "k2" or "k3") {
+                    Console.WriteLine(name + ":" + pe.GetMethodBody(m.RelativeVirtualAddress).MaxStack);
+                    if (name == "k3") Console.WriteLine(Convert.ToHexString(md.GetBlobBytes(m.Signature)));
+                }
+            }
+        """.trimIndent())
+        // Avoid recursive default compile globs from the producer project by
+        // building only the inspector project after the original binary exists.
+        run("dotnet", "build", "inspector/CilAssembler.csproj", "--configuration", "Release",
+            "--disable-build-servers", "--nologo", "-o", "inspector/tool")
+        // 00 static signature, argument count 07, I8 result (0A), four I4
+        // arguments (08), I8 (0A), R4 (0C), R8 (0D). Callee maxstack=2.
+        assertEquals("k2:7\nk3:2\n00070A080808080A0C0D\n",
+            run("dotnet", "inspector/tool/CilAssembler.dll", "program.dll").replace("\r\n", "\n"))
+    }
+
+    @Test
+    fun generatedIntegerWidthDifferential() {
+        val zero = BigInteger.ZERO
+        val one = BigInteger.ONE
+        val expected = StringBuilder()
+        val body = buildString {
+            appendLine("entry:")
+            var n = 0
+            fun check(width: Int, instruction: String, value: BigInteger) {
+                // Normalize every oracle output to its bit pattern; rt_print_i64
+                // prints signed bits at width 64, so map those to signed Long.
+                val modulus = one.shiftLeft(width)
+                val raw = value.and(modulus - one)
+                val printed = if (width == 64 && raw.testBit(63)) raw - modulus else raw
+                appendLine("  %r$n = $instruction")
+                val v = if (width == 64) "%r$n" else {
+                    appendLine("  %v$n = zext i$width %r$n to i64")
+                    "%v$n"
+                }
+                appendLine("  call void @rt_print_i64(i64 $v)")
+                appendLine("  call void @rt_newline()")
+                expected.append(printed).append('\n')
+                n++
+            }
+            for (w in listOf(1, 8, 16, 32, 64)) {
+                val mod = one.shiftLeft(w)
+                val mask = mod - one
+                val half = one.shiftLeft(w - 1)
+                fun signed(x: BigInteger) = if (x.testBit(w - 1)) x - mod else x
+                val values = listOf(zero, one, half - one, half, mask, mask - one).distinct()
+                for (a in values) for (b in values) {
+                    val sa = signed(a); val sb = signed(b)
+                    for ((op, result) in listOf("add" to a + b, "sub" to a - b,
+                        "mul" to a * b, "and" to a.and(b), "or" to a.or(b), "xor" to a.xor(b)))
+                        check(w, "$op i$w $a, $b", result)
+                    for ((pred, result) in listOf("eq" to (a == b), "ne" to (a != b),
+                        "ult" to (a < b), "ule" to (a <= b), "ugt" to (a > b), "uge" to (a >= b),
+                        "slt" to (sa < sb), "sle" to (sa <= sb), "sgt" to (sa > sb), "sge" to (sa >= sb)))
+                        check(1, "icmp $pred i$w $a, $b", if (result) one else zero)
+                    // Raw LLVM division is undefined for divisor 0 and signed MIN/-1.
+                    // Kotlin's wrapping guard and zero path are covered by driver fixtures.
+                    if (w != 1 && b != zero) {
+                        check(w, "udiv i$w $a, $b", a / b)
+                        check(w, "urem i$w $a, $b", a % b)
+                        if (!(sa == -half && sb == -one)) {
+                            check(w, "sdiv i$w $a, $b", sa / sb)
+                            check(w, "srem i$w $a, $b", sa % sb)
+                        }
+                    }
+                }
+                for (a in values) {
+                    for (count in listOf(0, w - 1).distinct()) {
+                        check(w, "shl i$w $a, $count", a.shiftLeft(count))
+                        check(w, "lshr i$w $a, $count", a.shiftRight(count))
+                        check(w, "ashr i$w $a, $count", signed(a).shiftRight(count))
+                    }
+                    for (dst in listOf(1, 8, 16, 32, 64)) {
+                        if (dst > w) {
+                            check(dst, "zext i$w $a to i$dst", a)
+                            check(dst, "sext i$w $a to i$dst", signed(a))
+                        } else if (dst < w) {
+                            check(dst, "trunc i$w $a to i$dst", a)
+                        }
+                    }
+                }
+            }
+            appendLine("  ret void")
+        }
+        assertEquals(expected.toString(), execute(lower(body)))
+    }
+
+    @Test
+    fun generatedSaturatingFloatConversions() {
+        val expected = StringBuilder()
+        val body = buildString {
+            appendLine("entry:")
+            var n = 0
+            for (floating in listOf("float", "double")) for (width in listOf(32, 64)) for (unsigned in listOf(false, true)) {
+                val upper = Math.scalb(1.0, width - if (unsigned) 0 else 1)
+                val lower = if (unsigned) 0.0 else -upper
+                val max = BigInteger.ONE.shiftLeft(width - if (unsigned) 0 else 1) - BigInteger.ONE
+                val min = if (unsigned) BigInteger.ZERO else -BigInteger.ONE.shiftLeft(width - 1)
+                fun down(x: Double) = if (floating == "float") Math.nextDown(x.toFloat()).toDouble() else Math.nextDown(x)
+                fun up(x: Double) = if (floating == "float") Math.nextUp(x.toFloat()).toDouble() else Math.nextUp(x)
+                val values = listOf(Double.NaN, Double.NEGATIVE_INFINITY, Double.POSITIVE_INFINITY,
+                    -1.9, -0.0, 0.0, 1.9, lower, down(lower), up(lower),
+                    upper, down(upper), up(upper))
+                for (raw in values) {
+                    val d = if (floating == "float") raw.toFloat().toDouble() else raw
+                    val result = when {
+                        d.isNaN() -> BigInteger.ZERO
+                        d >= upper -> max
+                        d <= lower -> min
+                        else -> BigDecimal(d).toBigInteger()
+                    }.and(BigInteger.ONE.shiftLeft(width) - BigInteger.ONE)
+                    val printed = if (width == 64 && result.testBit(63)) result - BigInteger.ONE.shiftLeft(64) else result
+                    val bits = java.lang.Long.toUnsignedString(d.toRawBits(), 16).padStart(16, '0')
+                    val op = if (unsigned) "fptoui" else "fptosi"
+                    val suffix = if (floating == "float") 32 else 64
+                    appendLine("  %r$n = call i$width @llvm.$op.sat.i$width.f$suffix($floating 0x$bits)")
+                    val v = if (width == 64) "%r$n" else {
+                        appendLine("  %v$n = zext i32 %r$n to i64")
+                        "%v$n"
+                    }
+                    appendLine("  call void @rt_print_i64(i64 $v)")
+                    appendLine("  call void @rt_newline()")
+                    expected.append(printed).append('\n')
+                    n++
+                }
+            }
+            appendLine("  ret void")
+        }
+        assertEquals(expected.toString(), execute(lower(body)))
+    }
+
+    @Test
+    fun refusesUnsupportedPointerWithIrLocation() {
+        val exception = assertThrows(CompileError::class.java) {
+            lower("""
+                entry:
+                  %p = alloca ptr
+                  ret void
+            """.trimIndent())
+        }
+        assertTrue(exception.message.orEmpty().contains("@k.main IR line"), exception.message)
+        assertTrue(exception.message.orEmpty().contains("unsupported scalar type ptr"), exception.message)
+    }
+
+    @Test
     fun rejectsMissingPhiInput() {
         assertThrows(CompileError::class.java) {
             lower("""
@@ -156,7 +360,28 @@ class CilCfgTest {
     fun preservesSparseLongSwitchAndSelect() {
         val cil = lower("""
             entry:
-              %x = select i1 true, i64 4294967297, i64 -7
+              %first = call i64 @k.side(i64 4294967297)
+              %second = call i64 @k.side(i64 -7)
+              %x = select i1 true, i64 %first, i64 %second
+              %a = call i64 @k.route(i64 %x)
+              %b = call i64 @k.route(i64 %second)
+              %c = call i64 @k.route(i64 1)
+              call void @rt_print_i64(i64 %a)
+              call void @rt_newline()
+              call void @rt_print_i64(i64 %b)
+              call void @rt_newline()
+              call void @rt_print_i64(i64 %c)
+              call void @rt_newline()
+              ret void
+        """.trimIndent(), """
+            define i64 @k.side(i64 %x) {
+            entry:
+              call void @rt_print_i64(i64 %x)
+              call void @rt_newline()
+              ret i64 %x
+            }
+            define i64 @k.route(i64 %x) {
+            entry:
               switch i64 %x, label %other [
                 i64 4294967297, label %match
                 i64 -7, label %match
@@ -167,12 +392,11 @@ class CilCfgTest {
               br label %finish
             finish:
               %v = phi i64 [ 3, %match ], [ 4, %other ]
-              call void @rt_print_i64(i64 %v)
-              call void @rt_newline()
-              ret void
+              ret i64 %v
+            }
         """.trimIndent())
         assertTrue(cil.contains("ldc8 4294967297\nceq\nbrtrue"))
         assertTrue(cil.contains("ldc8 -7\nceq\nbrtrue"))
-        assertEquals("3\n", execute(cil))
+        assertEquals("4294967297\n-7\n3\n3\n4\n", execute(cil))
     }
 }

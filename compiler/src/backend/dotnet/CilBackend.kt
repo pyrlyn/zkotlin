@@ -74,6 +74,13 @@ class CilBackend(ir: String) {
             emit("br $dest")
         }
         private fun err(i: Inst, why: String): Nothing = fail("@${f.name} IR line ${i.line}: $why")
+        private inline fun <T> located(i: Inst, action: () -> T): T {
+            try { return action() } catch (e: CompileError) {
+                val message = e.message ?: "unsupported instruction"
+                if (message.startsWith("dotnet: @")) throw e
+                err(i, message.removePrefix("dotnet: "))
+            }
+        }
         private fun emit(op: String) { code.append(op).append('\n') }
         private fun local(t: LType): Int {
             if (ty(t) == "void") fail("void local")
@@ -349,10 +356,12 @@ class CilBackend(ir: String) {
             ty(f.ret)
             for ((b, block) in f.blocks.withIndex()) for (i in block.insts) {
                 val r = i.res ?: continue
-                if (i.op == "alloca") {
-                    if (b != 0 || i.ops.isNotEmpty()) err(i, "dynamic/non-entry alloca unsupported")
-                    allocations[r] = local(i.srcElem ?: err(i, "missing alloca type"))
-                } else slots[r] = local(i.ty)
+                located(i) {
+                    if (i.op == "alloca") {
+                        if (b != 0 || i.ops.isNotEmpty()) err(i, "dynamic/non-entry alloca unsupported")
+                        allocations[r] = local(i.srcElem ?: err(i, "missing alloca type"))
+                    } else slots[r] = local(i.ty)
+                }
             }
             // Validate phi placement and incoming predecessor sets independently of
             // emission, including blocks with no predecessor and duplicate edges.
@@ -375,7 +384,7 @@ class CilBackend(ir: String) {
                         err(phi, "phi inputs do not match predecessors")
                 }
                 emit("label $b")
-                for (i in block.insts) generateInst(i, block)
+                for (i in block.insts) located(i) { generateInst(i, block) }
             }
             fun types(ts: List<LType>) = ts.joinToString(",") { ty(it) }.ifEmpty { "-" }
             // Numeric generated private method identifiers avoid collisions/escaping in the wire protocol.
