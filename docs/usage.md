@@ -25,7 +25,7 @@ pinned by the repo's `mise.toml` unless `NK_OPT` is set. `bin/newkotlinc` is a d
 | `--no-opt` | Skip the `opt` step. |
 | `--leak-check` | Count live runtime objects and report at exit; the program exits 3 on a leak. |
 | `--alloc <a>` | `mimalloc` (default), `malloc` or `pool`. |
-| `--gc <name>`, `--gc=<name>` | Collector: `epoch` / `perceus` / `incremental` / `compact` / `rc` (default `$ZKOTLIN_GC` or `epoch`; for `--target=js`: `rc` when the program allocates no possibly cyclic object, else `compact`; js has no threads for `epoch`). Caps from `native/gc/c/<name>/`; `compact` exists only in Zig (`--gc-runtime=zig`). |
+| `--gc <name>`, `--gc=<name>` | Collector: `epoch` / `perceus` / `incremental` / `compact` / `rc` (default `$ZGC` or `epoch`; for `--target=js`: `rc` when the program allocates no possibly cyclic object, else `compact`; js has no threads for `epoch`). Caps from `native/gc/c/<name>/`; `compact` exists only in Zig (`--gc-runtime=zig`). |
 | `--gc-runtime <zig\|c>` | Collector backend (default `$ZKOTLIN_GC_RUNTIME` or `zig`). `zig` links `libgc-<name>.a`; `c` compiles `native/gc/c/<name>/gc.c`. Shared `runtime.c` always. |
 | `-h`, `--help` | Print the usage text. |
 
@@ -34,8 +34,8 @@ pinned by the repo's `mise.toml` unless `NK_OPT` is set. `bin/newkotlinc` is a d
 | Variable | Used for |
 | --- | --- |
 | `ZKOTLIN_RUNTIME` | Default `--runtime`. |
-| `ZKOTLIN_GC` | Default `--gc`. |
-| `ZKOTLIN_GC_DIR` | Caps / `kxgc.h` / C `gc.c` tree (default: `native/gc/c`, filled by `native/gc/ensure_pkg.sh` from the pyrlyn/zgc pin). |
+| `ZGC` | Default `--gc`. Deprecated names, read when `ZGC` is unset or empty: `ZKOTLIN_GC`, then `NEWKOTLIN_GC`. |
+| `ZGC_DIR` | Caps / `kxgc.h` / C `gc.c` tree (default: `native/gc/c`, filled by `native/gc/ensure_pkg.sh` from the pyrlyn/zgc pin). Deprecated names, read when `ZGC_DIR` is unset or empty: `ZKOTLIN_GC_DIR`, then `NEWKOTLIN_GC_DIR`. |
 | `ZKOTLIN_GC_RUNTIME` | `zig` (default) or `c` — collector backend language. |
 | `ZKOTLIN_GC_ZIG_LIB_DIR` | Directory with `libgc-<name>.a` (default: `native/gc/zig/zig-out/lib`). |
 | `ZKOTLIN_GC_ZIG_WASM_LIB_DIR` | Same for `--target=wasm` and the `libgc-<name>.bc` of `--target=js` (default: `native/gc/zig/zig-out/wasm32-wasi/lib`). |
@@ -43,10 +43,12 @@ pinned by the repo's `mise.toml` unless `NK_OPT` is set. `bin/newkotlinc` is a d
 | `NK_CC`, `NK_OPT` | Default C compiler and `opt`. |
 | `NK_WASM_CC` | C compiler and linker for `--target=wasm`, C compiler for `--target=js` (default: `zig cc -target wasm32-wasi`). |
 
-The same variables under the deprecated `NEWKOTLIN_` prefix (`NEWKOTLIN_RUNTIME`, `NEWKOTLIN_GC`,
-`NEWKOTLIN_GC_DIR`, `NEWKOTLIN_GC_RUNTIME`, `NEWKOTLIN_GC_ZIG_LIB_DIR`, `NEWKOTLIN_GC_ZIG_WASM_LIB_DIR`,
+The other `ZKOTLIN_*` variables also work under the deprecated `NEWKOTLIN_` prefix (`NEWKOTLIN_RUNTIME`,
+`NEWKOTLIN_GC_RUNTIME`, `NEWKOTLIN_GC_ZIG_LIB_DIR`, `NEWKOTLIN_GC_ZIG_WASM_LIB_DIR`,
 `NEWKOTLIN_MIMALLOC_DIR`, and `NEWKOTLIN_NO_BORROW_FIELD_LOCALS`) are still read when the corresponding
-`ZKOTLIN_` name is unset or empty. New scripts should use `ZKOTLIN_*`. `bin/newkotlinc` is kept as a
+`ZKOTLIN_` name is unset or empty. `ZGC` and `ZGC_DIR` replace `ZKOTLIN_GC` and `ZKOTLIN_GC_DIR`, which
+keep working as deprecated fallbacks (as do `NEWKOTLIN_GC` and `NEWKOTLIN_GC_DIR`). New scripts should use `ZGC`,
+`ZGC_DIR` and the other `ZKOTLIN_*` names. `bin/newkotlinc` is kept as a
 wrapper that execs `bin/zkotlinc`. Building the compiler itself accepts `ZKOTLIN_KN_FLAGS` (or deprecated
 `NEWKOTLIN_KN_FLAGS`) for extra `kotlinc-native` flags such as `-opt`.
 

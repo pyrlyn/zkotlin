@@ -1,0 +1,437 @@
+{
+ "meta": {
+  "date": "2026-12-02T18:19:37+00:00",
+  "commit": null,
+  "machine": "aarch64",
+  "kernel": "7.0.0-28-generic",
+  "os": "Ubuntu 26.04 LTS",
+  "cpus": 2,
+  "mem_total": "MemTotal:        3990512 kB",
+  "toolchains": {
+   "zkotlin-perceus": {
+    "compiler": "/home/listepo.guest/zk/repo/compiler/build/zkotlinc.kexe",
+    "flags": "--gc perceus",
+    "built_with_kotlin_native": "2.4.21",
+    "clang": [
+     "Ubuntu clang version 21.1.8 (6ubuntu1)"
+    ],
+    "opt": [
+     "Ubuntu LLVM version 21.1.8",
+     "  Optimized build."
+    ],
+    "gc_runtime": "zig"
+   }
+  },
+  "method": {
+   "compile_warmups": 1,
+   "compile_runs": 3,
+   "run_warmups": 1,
+   "run_runs": 5,
+   "rss_sample_interval_s": 0.002,
+   "statistic": "median (min and max kept)",
+   "run_time": "nanos= printed by the program (timed region only)",
+   "peak_rss": "VmHWM of the benchmark process, read in-process at exit (vmhwm.c LD_PRELOAD shim)",
+   "avg_rss": "mean of VmRSS samples from /proc/<pid>/status while it runs",
+   "throughput": "1 / run_time (timed region executions per second)",
+   "compile_peak_rss": "GNU time %M of the compiler: largest single process in its tree",
+   "compile_time": "wall clock of one compiler invocation (source to linked binary)"
+  },
+  "note": "supplementary: zkotlinc --gc perceus on workloads that crash with the default epoch collector"
+ },
+ "results": [
+  {
+   "workload": "bigheap",
+   "toolchain": "zkotlin-perceus",
+   "metric": "compile_time",
+   "unit": "s",
+   "values": [
+    0.41,
+    0.409,
+    0.403
+   ]
+  },
+  {
+   "workload": "bigheap",
+   "toolchain": "zkotlin-perceus",
+   "metric": "compile_peak_rss",
+   "unit": "MiB",
+   "values": [
+    107.4,
+    107.4,
+    107.5
+   ]
+  },
+  {
+   "workload": "bigheap",
+   "toolchain": "zkotlin-perceus",
+   "metric": "binary_size",
+   "unit": "bytes",
+   "values": [
+    159608
+   ]
+  },
+  {
+   "workload": "bigheap",
+   "toolchain": "zkotlin-perceus",
+   "metric": "binary_size_stripped",
+   "unit": "bytes",
+   "values": [
+    69832
+   ]
+  },
+  {
+   "workload": "bigheap",
+   "toolchain": "zkotlin-perceus",
+   "metric": "run_time",
+   "unit": "ms",
+   "values": [
+    113.198,
+    111.514,
+    112.702,
+    107.967,
+    107.689
+   ]
+  },
+  {
+   "workload": "bigheap",
+   "toolchain": "zkotlin-perceus",
+   "metric": "wall_time",
+   "unit": "ms",
+   "values": [
+    133.322,
+    132.53,
+    132.776,
+    128.631,
+    127.762
+   ]
+  },
+  {
+   "workload": "bigheap",
+   "toolchain": "zkotlin-perceus",
+   "metric": "cpu_time",
+   "unit": "ms",
+   "values": [
+    131.732,
+    131.134,
+    131.536,
+    126.606,
+    126.489
+   ]
+  },
+  {
+   "workload": "bigheap",
+   "toolchain": "zkotlin-perceus",
+   "metric": "peak_rss",
+   "unit": "MiB",
+   "values": [
+    64.46,
+    64.46,
+    64.45,
+    64.45,
+    64.45
+   ]
+  },
+  {
+   "workload": "bigheap",
+   "toolchain": "zkotlin-perceus",
+   "metric": "avg_rss",
+   "unit": "MiB",
+   "values": [
+    54.25,
+    54.1,
+    53.81,
+    53.79,
+    54.06
+   ]
+  },
+  {
+   "workload": "bigheap",
+   "toolchain": "zkotlin-perceus",
+   "metric": "throughput",
+   "unit": "runs/s",
+   "values": [
+    8.834,
+    8.967,
+    8.873,
+    9.262,
+    9.286
+   ]
+  },
+  {
+   "workload": "bigheap",
+   "toolchain": "all",
+   "metric": "checksum",
+   "unit": "",
+   "values": [],
+   "checksums": {
+    "zkotlin-perceus": [
+     "3721955867440"
+    ]
+   },
+   "checksums_match": true
+  },
+  {
+   "workload": "cycles",
+   "toolchain": "zkotlin-perceus",
+   "metric": "compile_time",
+   "unit": "s",
+   "values": [
+    0.395,
+    0.425,
+    0.414
+   ]
+  },
+  {
+   "workload": "cycles",
+   "toolchain": "zkotlin-perceus",
+   "metric": "compile_peak_rss",
+   "unit": "MiB",
+   "values": [
+    107.4,
+    106.8,
+    108.3
+   ]
+  },
+  {
+   "workload": "cycles",
+   "toolchain": "zkotlin-perceus",
+   "metric": "binary_size",
+   "unit": "bytes",
+   "values": [
+    159136
+   ]
+  },
+  {
+   "workload": "cycles",
+   "toolchain": "zkotlin-perceus",
+   "metric": "binary_size_stripped",
+   "unit": "bytes",
+   "values": [
+    69832
+   ]
+  },
+  {
+   "workload": "cycles",
+   "toolchain": "zkotlin-perceus",
+   "metric": "run_time",
+   "unit": "ms",
+   "values": [
+    44.185,
+    46.32,
+    45.198,
+    47.064,
+    46.053
+   ]
+  },
+  {
+   "workload": "cycles",
+   "toolchain": "zkotlin-perceus",
+   "metric": "wall_time",
+   "unit": "ms",
+   "values": [
+    46.33,
+    48.684,
+    47.45,
+    48.623,
+    48.301
+   ]
+  },
+  {
+   "workload": "cycles",
+   "toolchain": "zkotlin-perceus",
+   "metric": "cpu_time",
+   "unit": "ms",
+   "values": [
+    44.982,
+    47.115,
+    45.926,
+    47.77,
+    46.683
+   ]
+  },
+  {
+   "workload": "cycles",
+   "toolchain": "zkotlin-perceus",
+   "metric": "peak_rss",
+   "unit": "MiB",
+   "values": [
+    3.03,
+    3.02,
+    3.02,
+    3.02,
+    3.03
+   ]
+  },
+  {
+   "workload": "cycles",
+   "toolchain": "zkotlin-perceus",
+   "metric": "avg_rss",
+   "unit": "MiB",
+   "values": [
+    2.76,
+    2.75,
+    2.74,
+    2.76,
+    2.77
+   ]
+  },
+  {
+   "workload": "cycles",
+   "toolchain": "zkotlin-perceus",
+   "metric": "throughput",
+   "unit": "runs/s",
+   "values": [
+    22.632,
+    21.589,
+    22.125,
+    21.248,
+    21.714
+   ]
+  },
+  {
+   "workload": "cycles",
+   "toolchain": "all",
+   "metric": "checksum",
+   "unit": "",
+   "values": [],
+   "checksums": {
+    "zkotlin-perceus": [
+     "120488000000"
+    ]
+   },
+   "checksums_match": true
+  },
+  {
+   "workload": "lru",
+   "toolchain": "zkotlin-perceus",
+   "metric": "compile_time",
+   "unit": "s",
+   "values": [
+    0.397,
+    0.414,
+    0.393
+   ]
+  },
+  {
+   "workload": "lru",
+   "toolchain": "zkotlin-perceus",
+   "metric": "compile_peak_rss",
+   "unit": "MiB",
+   "values": [
+    107.7,
+    107.7,
+    107.5
+   ]
+  },
+  {
+   "workload": "lru",
+   "toolchain": "zkotlin-perceus",
+   "metric": "binary_size",
+   "unit": "bytes",
+   "values": [
+    159432
+   ]
+  },
+  {
+   "workload": "lru",
+   "toolchain": "zkotlin-perceus",
+   "metric": "binary_size_stripped",
+   "unit": "bytes",
+   "values": [
+    69864
+   ]
+  },
+  {
+   "workload": "lru",
+   "toolchain": "zkotlin-perceus",
+   "metric": "run_time",
+   "unit": "ms",
+   "values": [
+    90.529,
+    90.635,
+    93.966,
+    90.27,
+    93.405
+   ]
+  },
+  {
+   "workload": "lru",
+   "toolchain": "zkotlin-perceus",
+   "metric": "wall_time",
+   "unit": "ms",
+   "values": [
+    96.516,
+    97.719,
+    100.782,
+    96.204,
+    98.844
+   ]
+  },
+  {
+   "workload": "lru",
+   "toolchain": "zkotlin-perceus",
+   "metric": "cpu_time",
+   "unit": "ms",
+   "values": [
+    95.215,
+    95.671,
+    99.114,
+    95.119,
+    98.133
+   ]
+  },
+  {
+   "workload": "lru",
+   "toolchain": "zkotlin-perceus",
+   "metric": "peak_rss",
+   "unit": "MiB",
+   "values": [
+    27.69,
+    27.69,
+    27.7,
+    27.7,
+    27.68
+   ]
+  },
+  {
+   "workload": "lru",
+   "toolchain": "zkotlin-perceus",
+   "metric": "avg_rss",
+   "unit": "MiB",
+   "values": [
+    20.82,
+    20.65,
+    20.34,
+    20.92,
+    20.85
+   ]
+  },
+  {
+   "workload": "lru",
+   "toolchain": "zkotlin-perceus",
+   "metric": "throughput",
+   "unit": "runs/s",
+   "values": [
+    11.046,
+    11.033,
+    10.642,
+    11.078,
+    10.706
+   ]
+  },
+  {
+   "workload": "lru",
+   "toolchain": "all",
+   "metric": "checksum",
+   "unit": "",
+   "values": [],
+   "checksums": {
+    "zkotlin-perceus": [
+     "322182091481"
+    ]
+   },
+   "checksums_match": true
+  }
+ ],
+ "failures": []
+}

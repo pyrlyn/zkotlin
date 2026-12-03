@@ -1,0 +1,34 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="800" height="471" viewBox="0 0 800 471" role="img" aria-label="ZKotlin vs Kotlin/Native 2.5.0 overview" font-family="'IBM Plex Mono', 'JetBrains Mono', ui-monospace, 'SF Mono', SFMono-Regular, Menlo, Consolas, 'DejaVu Sans Mono', 'Liberation Mono', monospace">
+<title>ZKotlin vs Kotlin/Native 2.5.0: overview</title>
+<text x="32" y="40.0" font-size="10.5" font-family="Inter, ui-sans-serif, system-ui, -apple-system, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif" font-weight="700" letter-spacing="0.8" fill="#3B7DF0">ZKOTLIN · BENCHMARKS</text>
+<text x="32" y="70.0" font-size="24" font-family="Inter, ui-sans-serif, system-ui, -apple-system, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif" font-weight="700" fill="#727B87">ZKotlin vs Kotlin/Native 2.5.0: overview</text>
+<text x="32" y="94.0" font-size="13" font-family="Inter, ui-sans-serif, system-ui, -apple-system, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif" fill="#727B87">ZKotlin (zkotlinc defaults, epoch GC) vs Kotlin/Native 2.5.0 (kotlinc-native -opt). Lower is better.</text>
+<rect x="32.5" y="114.5" width="82.7" height="26" rx="13" fill="none" stroke="#8B949E" stroke-opacity="0.4"/>
+<circle cx="50" cy="127" r="4.5" fill="#3B7DF0"/>
+<text x="62" y="131.2" font-size="12" font-family="Inter, ui-sans-serif, system-ui, -apple-system, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif" fill="#727B87">ZKotlin</text>
+<rect x="123.22" y="114.5" width="166.2" height="26" rx="13" fill="none" stroke="#8B949E" stroke-opacity="0.4"/>
+<circle cx="140.72" cy="127" r="4.5" fill="#8B949E"/>
+<text x="152.7" y="131.2" font-size="12" font-family="Inter, ui-sans-serif, system-ui, -apple-system, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif" fill="#727B87">Kotlin/Native 2.5.0</text>
+<rect x="32.5" y="166.5" width="735.0" height="199" rx="12" fill="none" stroke="#8B949E" stroke-opacity="0.32"/>
+<text x="52.0" y="197.0" font-size="14" font-family="Inter, ui-sans-serif, system-ui, -apple-system, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif" font-weight="700" fill="#727B87">Geometric mean of the ratio</text>
+<text x="52.0" y="216.0" font-size="10.5" font-family="Inter, ui-sans-serif, system-ui, -apple-system, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif" letter-spacing="0.8" fill="#727B87">ZKOTLIN ÷ KOTLIN/NATIVE 2.5.0 · LEFT OF 1.0 MEANS ZKOTLIN IS BETTER</text>
+<line x1="256.0" y1="228" x2="256.0" y2="318" stroke="#8B949E" stroke-opacity="0.28" stroke-dasharray="2 4"/>
+<text x="256.0" y="334.0" font-size="10.5" text-anchor="middle" fill="#727B87">0.2</text>
+<line x1="509.9" y1="228" x2="509.9" y2="318" stroke="#8B949E" stroke-opacity="0.28" stroke-dasharray="2 4"/>
+<text x="509.9" y="334.0" font-size="10.5" text-anchor="middle" fill="#727B87">0.5</text>
+<line x1="702.0" y1="228" x2="702.0" y2="318" stroke="#8B949E" stroke-opacity="0.5"/>
+<text x="702.0" y="334.0" font-size="10.5" text-anchor="middle" fill="#727B87">1</text>
+<text x="479.0" y="354.0" font-size="10.5" font-family="Inter, ui-sans-serif, system-ui, -apple-system, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif" text-anchor="middle" fill="#727B87">ratio, log scale</text>
+<text x="200.0" y="245.0" font-size="12" text-anchor="end" fill="#727B87">run time (n=14)</text>
+<rect x="465.9" y="232" width="236.1" height="18" rx="3.5" fill="#3B7DF0"/>
+<text x="458.9" y="245.0" font-size="12" font-weight="700" text-anchor="end" fill="#3B7DF0">0.43×</text>
+<text x="200.0" y="277.0" font-size="12" text-anchor="end" fill="#727B87">peak RSS (n=14)</text>
+<rect x="493.3" y="264" width="208.7" height="18" rx="3.5" fill="#3B7DF0"/>
+<text x="486.3" y="277.0" font-size="12" font-weight="700" text-anchor="end" fill="#3B7DF0">0.47×</text>
+<text x="200.0" y="309.0" font-size="12" text-anchor="end" fill="#727B87">stripped size (n=17)</text>
+<rect x="414.1" y="296" width="287.9" height="18" rx="3.5" fill="#3B7DF0"/>
+<text x="407.1" y="309.0" font-size="12" font-weight="700" text-anchor="end" fill="#3B7DF0">0.35×</text>
+<text x="32" y="398.0" font-size="12" font-family="Inter, ui-sans-serif, system-ui, -apple-system, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif" fill="#727B87">Lima VM zjit-bench, 2 vCPU / 4 GiB, Ubuntu 26.04 LTS aarch64; median of 5 runs. Binary size: one build.</text>
+<text x="32" y="417.0" font-size="12" font-family="Inter, ui-sans-serif, system-ui, -apple-system, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif" fill="#727B87">Workloads where default ZKotlin and Kotlin/Native both finished; the three epoch crashes are left out.</text>
+<text x="32" y="436.0" font-size="12" font-family="Inter, ui-sans-serif, system-ui, -apple-system, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif" fill="#727B87">Compile time is not charted: Kotlin/Native ran under Rosetta 2, so it would not be a fair comparison.</text>
+</svg>
