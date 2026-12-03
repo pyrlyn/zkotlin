@@ -195,6 +195,9 @@ lit_err binary-separator 'fun main() { println(0b_10) }' 'invalid underscore'
 lit_err fraction-separator 'fun main() { println(1.0_f) }' 'invalid underscore'
 lit_err exponent-leading-separator 'fun main() { println(1.0e+_1) }' 'invalid underscore'
 lit_err exponent-trailing-separator 'fun main() { println(1e1_) }' 'invalid underscore'
+lit_err template-extra-token 'fun main() { println("${1 2}") }' 'unexpected token in string template'
+lit_err raw-template-extra-token 'fun main() { println("""${1
+2}""") }' 'line 2: unexpected token in string template'
 # --target=js: front-end errors are reported as for native; a program runs under node (when installed).
 msg=$("$NKC" --target=js "$out/bad.kt" -o "$out/x.js" 2>&1)
 case "$msg" in *"line 2: unknown name 'nope'"*) echo "PASS target-js-error";; *) echo "FAIL target-js-error: $msg"; fail=1;; esac

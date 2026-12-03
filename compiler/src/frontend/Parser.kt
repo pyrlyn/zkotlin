@@ -2979,7 +2979,9 @@ class Parser(toks: List<Tok>) {
         val parser = Parser(Lexer(part.code, part.line).lex())
         parser.userInfix.addAll(userInfix)
         parser.depth[0] = 1
-        return parser.expr()
+        val expression = parser.expr()
+        if (parser.peek().k != K.EOF) parser.fail("unexpected token in string template")
+        return expression
     }
 
     private fun primary(): E {

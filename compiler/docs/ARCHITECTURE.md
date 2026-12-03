@@ -104,7 +104,8 @@ A call argument list needs a comma between arguments
 A character literal requires one character or escape followed by a closing quote. A missing quote or an
 unescaped line break is a compile error on the opening line.
 A `${...}` template skips nested `/* */` comments, so a `}` inside one does not end the template.
-Template expressions recognize the enclosing file's `infix` functions, including in raw and nested strings.
+Each template must contain exactly one expression. Extra tokens such as the second number in `${1 2}` are a
+compile error. Template expressions recognize the enclosing file's `infix` functions, including in raw and nested strings.
 
 A combined binding file (`//@zk` / `// kx:kn-begin`) may use CRLF; the `\r` is stripped before the markers
 are matched. See [ffi.md](ffi.md) for kxbindgen (`--strings` follows a typedef of `const char *`).
