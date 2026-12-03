@@ -363,13 +363,15 @@ class IrParser(src: String) {
             while (!isW("alias")) p++
             p++; type(); expectP(","); val tv = typedValue(); m.aliases[name] = tv.v; skipLine(); return
         }
-        while (t.k == TK.WORD && (t.s in LINKAGE || t.s == "addrspace")) { if (t.s == "addrspace") { p++; skipParens() } else p++ }
+        var external = false
+        while (t.k == TK.WORD && (t.s in LINKAGE || t.s == "addrspace")) {
+            if (t.s == "addrspace") { p++; skipParens() }
+            else { if (t.s == "external" || t.s == "extern_weak") external = true; p++ }
+        }
         val kind = word()
         if (kind != "global" && kind != "constant") err("unsupported global kind $kind")
         val ty = type()
-        val external = toks.subList(0, p).asReversed().take(12).any { it.s == "external" || it.s == "extern_weak" } && toks[p].line != toks[p - 1].line + 1 &&
-            (t.k == TK.EOF || t.line != toks[p - 1].line || isP(","))
-        val init = if (external) null else value(ty)
+        val init = if (external && (t.k == TK.EOF || t.line != toks[p - 1].line || isP(","))) null else value(ty)
         var align = 0
         while (t.k != TK.EOF && t.line == toks[p - 1].line && isP(",")) {
             p++

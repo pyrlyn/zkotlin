@@ -38,6 +38,11 @@ driver/Process.kt           tools (clang, opt, llvm-link, zig cc, javac, jar, mi
   -> opt (internalize, scalarizer, O3, no vectorizing) -> backend/js: LlParser.kt (LLVM IR text) -> JsGen.kt
   (one JS function per LLVM function, structured control flow, i64 as two int32 words) -> JsBackend.kt
   (runtime/js/runtime.js, only the parts used, + code + data segment) = one .js file for node
+--target=dotnet (experimental scalar slice): shared frontend -> unlinked native LLVM program IR -> shared
+  backend/jvm/LlvmIr.kt parser -> backend/dotnet/CilBackend.kt -> CIL instruction stream -> package-free
+  runtime/dotnet/CilAssembler (System.Reflection.Metadata; stock .NET SDK 10) -> managed PE DLL + runtimeconfig.
+  Native pointers, collector and C runtime are not linked. Reachable unsupported instructions fail closed.
+  See [CLR roadmap](https://github.com/pyrlyn/zkotlin/issues/253) and [CLR notes](dotnet.md).
 ```
 
 There is no separate typed IR: the parser produces an AST, desugars it into a smaller AST, and the backend type-checks

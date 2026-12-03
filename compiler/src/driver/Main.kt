@@ -11,7 +11,8 @@ private const val USAGE = """usage: zkotlinc <input.kt> -o <output> [options]
                        linked with ${'$'}NK_WASM_CC or `zig cc -target wasm32-wasi`; GC perceus, --alloc pool; Zig GC
                        archives from native/gc/zig/zig-out/wasm32-wasi/lib or ${'$'}ZKOTLIN_GC_ZIG_WASM_LIB_DIR),
                        jvm (executable jar; LLVM IR translated to JVM
-                       bytecode, needs java 21+; GC perceus, --gc-runtime c, --alloc pool)
+                       bytecode, needs java 21+; GC perceus, --gc-runtime c, --alloc pool),
+                       dotnet (experimental scalar CLR DLL; .NET SDK 10; run with dotnet <output.dll>)
   --runtime <file.c>   C runtime to link (default: ${'$'}ZKOTLIN_RUNTIME or compiler/runtime/runtime.c)
   --emit-llvm          also keep <output>.ll
   --minify             --target=js: minify the output with esbuild or bun (whichever is on PATH; NK_MINIFIER)
@@ -98,7 +99,7 @@ fun parseArgs(args: Array<String>): Options {
         if (i + 1 >= args.size) throw UsageError("option $opt needs a value")
         return args[++i]
     }
-    fun target(t: String) = Target.parse(t) ?: throw UsageError("unknown target: $t (native, js, wasm or jvm)")
+    fun target(t: String) = Target.parse(t) ?: throw UsageError("unknown target: $t (native, js, wasm, jvm or dotnet)")
     fun alloc(a: String) = a.also { if (it !in ALLOCS) throw UsageError("--alloc must be mimalloc, malloc or pool (got $it)") }
     while (i < args.size) {
         val a = args[i]
@@ -165,6 +166,18 @@ private fun compile(args: Array<String>) {
     val input = o.input; val output = o.output
     val runtime = o.runtime ?: envZk("RUNTIME") ?: "compiler/runtime/runtime.c"
     val target = o.target
+    if (target == Target.DOTNET) {
+        if (input == null) usageExit("no input file")
+        if (output == null) usageExit("no output file (-o <output>)")
+        if (o.gc != null || o.gcRuntime != null || o.alloc != null || o.leakCheck || o.links.isNotEmpty() ||
+            o.minify || o.cc != null || o.opt != null || o.noOpt || o.cflags != "-O3 -flto" || o.emitLl)
+            usageExit("dotnet scalar prototype does not support native runtime, toolchain or linking options")
+        val sourceFile = input.substringAfterLast('/').ifEmpty { DEBUG_DEFAULT_FILE }
+        val sourceDir = if ('/' in input) input.substringBeforeLast('/') else DEBUG_DEFAULT_DIR
+        val ir = compileToIr(readFile(input), sourceFile, sourceDir, emitDebugInfo = o.onlyIr)
+        if (o.onlyIr) writeFile(output, ir) else linkDotnet(ir, output, runtime)
+        return
+    }
     if (envZk("NO_BORROW_FIELD_LOCALS")?.let { it != "0" } == true) borrowFieldLocals = false
     var gc = o.gc ?: envZk("GC")
     // --gc-runtime given on the command line (bin/zkotlinc always exports ZKOTLIN_GC_RUNTIME)

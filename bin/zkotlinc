@@ -13,6 +13,15 @@ root="$(cd "$(dirname "$0")/.." && pwd)"
 exe="$root/compiler/build/zkotlinc.kexe"
 [ -x "$exe" ] || "$root/compiler/build.sh" >&2 || exit 1
 export ZKOTLIN_RUNTIME="${ZKOTLIN_RUNTIME:-${NEWKOTLIN_RUNTIME:-$root/compiler/runtime/runtime.c}}"
+# CLR scalar target has no native runtime/GC dependency; defer all option validation to the driver.
+dotnet_target=
+prev=
+for arg in "$@"; do
+  if [ "$prev" = "--target" ]; then dotnet_target="$arg"; prev=; continue; fi
+  case "$arg" in --target=*) dotnet_target="${arg#--target=}";; --target) prev=--target;; *) prev=;; esac
+done
+if [ "$dotnet_target" = dotnet ]; then exec "$exe" "$@"; fi
+
 # Pinned pyrlyn/zgc (kxgc) package: ensure_pkg.sh materializes it and writes the
 # native/gc/zig and native/gc/c/<collector> symlinks. Offline after the first fetch.
 "$root/native/gc/ensure_pkg.sh" || exit 1
