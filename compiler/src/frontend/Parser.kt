@@ -20,7 +20,7 @@ class Parser(toks: List<Tok>) {
     /** Tokens padded with extra EOF tokens, so lookahead (`t[p + 1]`) at the end of an unclosed file is an error, not a crash. */
     private val t: List<Tok> = companionExtensions(if (toks.isNotEmpty() && toks.last().k == K.EOF) toks + List(8) { toks.last() } else toks)
     /** Names of `infix fun`s declared in the source (`a name b` parses as `a.name(b)`). */
-    private val userInfix: Set<String> = hashSetOf("to").also { set ->
+    private val userInfix: MutableSet<String> = hashSetOf("to").also { set ->
         for (i in t.indices) if (t[i].k == K.ID && t[i].s == "infix") {
             var j = i + 1
             while (j < t.size && !(t[j].k == K.OP && t[j].s == "(")) j++
@@ -2975,6 +2975,13 @@ class Parser(toks: List<Tok>) {
         return e
     }
 
+    private fun templateExpression(part: TemplateCode): E {
+        val parser = Parser(Lexer(part.code, part.line).lex())
+        parser.userInfix.addAll(userInfix)
+        parser.depth[0] = 1
+        return parser.expr()
+    }
+
     private fun primary(): E {
         // `context(c: C) fun R.() = ...`: an anonymous function with context parameters (function() takes them).
         if (isContextDecl()) { contextDecl(); if (!isId("fun")) fail("expected an anonymous function after 'context(...)'") }
@@ -2991,7 +2998,7 @@ class Parser(toks: List<Tok>) {
             K.CHAR -> CharL(tk.num)
             K.DBL -> DblL(tk.dbl, tk.flt)
             K.STR -> StrL(tk.parts.map {
-                if (it is TemplateCode) Parser(Lexer(it.code, it.line).lex()).also { p -> p.depth[0] = 1 }.expr() else StrText(it as String)
+                if (it is TemplateCode) templateExpression(it) else StrText(it as String)
             })
             K.ID -> when (tk.s) {
                 "object" -> if (isOp(":") || isOp("{")) anonObject(tk.line) else fail("unexpected 'object'", tk)
