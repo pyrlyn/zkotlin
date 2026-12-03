@@ -3,16 +3,19 @@
 set -euo pipefail
 root="$(cd "$(dirname "$0")/../../.." && pwd)"
 nkc="${NKC:-$root/compiler/build/zkotlinc.kexe}"
+"$root/compiler/tests/dotnet/launcher.sh"
 command -v dotnet >/dev/null || { echo "dotnet SDK missing" >&2; exit 1; }
 tmp="$(mktemp -d "${TMPDIR:-/tmp}/zkotlin-dotnet.XXXXXX")"
 trap 'rm -rf "$tmp"' EXIT
 export ZKOTLIN_RUNTIME="$root/compiler/runtime/runtime.c"
-"$nkc" --target dotnet "$root/compiler/tests/dotnet/scalar.kt" -o "$tmp/scalar.dll"
-dotnet "$tmp/scalar.dll" > "$tmp/scalar.out"
-diff -u "$root/compiler/tests/dotnet/scalar.out" "$tmp/scalar.out"
-test -s "$tmp/scalar.runtimeconfig.json"
-# Real PE header; CLR execution above checks the actual managed entry point.
-test "$(head -c2 "$tmp/scalar.dll")" = MZ
+for fixture in scalar signed; do
+    "$nkc" --target dotnet "$root/compiler/tests/dotnet/$fixture.kt" -o "$tmp/$fixture.dll"
+    dotnet "$tmp/$fixture.dll" > "$tmp/$fixture.out"
+    diff -u "$root/compiler/tests/dotnet/$fixture.out" "$tmp/$fixture.out"
+    test -s "$tmp/$fixture.runtimeconfig.json"
+    # Real PE header; CLR execution above checks the actual managed entry point.
+    test "$(head -c2 "$tmp/$fixture.dll")" = MZ
+done
 printf 'fun main() { val a = intArrayOf(1, 2); println(a[0]) }\n' > "$tmp/unsupported.kt"
 if "$nkc" --target dotnet "$tmp/unsupported.kt" -o "$tmp/bad.dll" >"$tmp/bad.out" 2>"$tmp/bad.err"; then
     echo "unsupported array accepted" >&2; exit 1

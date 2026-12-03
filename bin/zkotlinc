@@ -17,8 +17,15 @@ export ZKOTLIN_RUNTIME="${ZKOTLIN_RUNTIME:-${NEWKOTLIN_RUNTIME:-$root/compiler/r
 dotnet_target=
 prev=
 for arg in "$@"; do
-  if [ "$prev" = "--target" ]; then dotnet_target="$arg"; prev=; continue; fi
-  case "$arg" in --target=*) dotnet_target="${arg#--target=}";; --target) prev=--target;; *) prev=;; esac
+  if [ -n "$prev" ]; then
+    if [ "$prev" = "--target" ]; then dotnet_target="$arg"; fi
+    prev=
+    continue
+  fi
+  case "$arg" in
+    --target=*) dotnet_target="${arg#--target=}";;
+    --target|-o|--runtime|--gc|--gc-runtime|--alloc|--cc|--cflags|--opt|--link) prev="$arg";;
+  esac
 done
 if [ "$dotnet_target" = dotnet ]; then exec "$exe" "$@"; fi
 
