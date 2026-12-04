@@ -14,6 +14,10 @@ class CilBackend(ir: String) {
         throw CompileError("dotnet: ${e.message}")
     }
     private val methods = linkedMapOf<String, Int>()
+    // Only directly accessed, nonescaping scalar globals are materialized as
+    // managed fields. Address-taken/aggregate data is a separate memory lane.
+    private val fields = linkedMapOf<String, LGlobal>()
+    private val fieldIds = HashMap<String, Int>()
     private val lowered = ArrayList<String>()
     private fun fail(message: String): Nothing = throw CompileError("dotnet: $message")
     private fun ty(t: LType): String = when (t) {
@@ -37,13 +41,44 @@ class CilBackend(ir: String) {
         }
         // The CLR entry calls the same initializer then source-level main as the native entry.
         // Rust-style argv/leak-check/native cleanup is not part of the scalar CLR ABI.
-        lowered += "method 0 Main void - -\ncall ${id("k.init.globals")}\ncall ${id("k.main")}\nret\nend\n"
         var n = 0
         while (n < methods.size) {
             val name = methods.keys.elementAt(n++)
             lowered += Lower(fn(name), methods.getValue(name)).generate()
         }
-        return "zkotlin-cil-v1\n" + lowered.joinToString("")
+        return buildString {
+            appendLine("zkotlin-cil-v1")
+            for ((idx, g) in fields.values.withIndex()) appendLine("field $idx ${ty(g.ty)}")
+            appendLine("method 0 Main void - -")
+            // The zero-initialized CLI field is sufficient for LLVM zeroinitializer.
+            // Nonzero constant definitions must be installed before user init.
+            for ((idx, g) in fields.values.withIndex()) {
+                val init = g.init ?: fail("undefined field @${g.name}")
+                when (init) {
+                    CZero -> continue
+                    is CInt -> {
+                        val width = bits(g.ty)
+                        if (width == 64) appendLine("ldc8 ${init.v}")
+                        else {
+                            val value = if (width < 32) init.v.toInt() and ((1 shl width) - 1) else init.v.toInt()
+                            appendLine("ldc4 $value")
+                        }
+                    }
+                    is CFloat -> when (g.ty) {
+                        FloatT -> appendLine("ldc_r4 ${init.v.toFloat().toRawBits()}")
+                        DoubleT -> appendLine("ldc_r8 ${init.v.toRawBits()}")
+                        else -> fail("wrong floating field initializer @${g.name}")
+                    }
+                    else -> fail("unsupported field initializer @${g.name}")
+                }
+                appendLine("stglob $idx")
+            }
+            appendLine("call ${id("k.init.globals")}")
+            appendLine("call ${id("k.main")}")
+            appendLine("ret")
+            appendLine("end")
+            append(lowered.joinToString(""))
+        }
     }
 
     private inner class Lower(val f: LFunc, val methodId: Int) {
@@ -127,6 +162,15 @@ class CilBackend(ir: String) {
             if (v.t !== PtrT || !same(locals[a], valueType)) err(i, "mismatched scalar alloca access")
             return a
         }
+        private fun field(v: TV, valueType: LType, i: Inst, write: Boolean): Int? {
+            val name = (v.v as? GlobalRef)?.name ?: return null
+            val g = module.globals[name] ?: err(i, "unknown global @$name")
+            if (v.t !== PtrT || !same(g.ty, valueType) || g.init == null ||
+                g.init !is CInt && g.init !is CFloat && g.init !== CZero) err(i, "unsupported global @$name")
+            if (write && g.isConst) err(i, "write to constant global @$name")
+            if (ty(g.ty) == "void") err(i, "void global @$name")
+            return fieldIds.getOrPut(name) { fields.size.also { fields[name] = g } }
+        }
         private fun branch(name: String, i: Inst): Int = labels[name] ?: err(i, "unknown branch target $name")
         private fun literal(v: TV, i: Inst): String {
             val e = v.v as? CExpr ?: err(i, "only static string literals supported")
@@ -139,7 +183,7 @@ class CilBackend(ir: String) {
             val b = (a.getOrNull(1)?.v as? CBytes)?.bytes ?: err(i, "unsupported string bytes")
             val arr = s.fields.getOrNull(1) as? ArrayT ?: err(i, "unsupported string array")
             // Native string literals carry a mutable-header representation with a static refcount.
-            // This lane cannot observe global mutations; recognize only the compiler's exact literal form.
+            // Aggregate globals cannot be mutated in this lane; recognize only the compiler's exact literal form.
             if (!name.matches(Regex("\\.s[0-9]+")) || (a.getOrNull(0)?.v as? CInt)?.v != 4611686018427387904L ||
                 s.fields.size != 2 || !same(s, e.srcElem ?: VoidT) ||
                 !same(s.fields[0], IntT(64)) || !same(arr.elem, IntT(8)) || arr.n != b.size.toLong() ||
@@ -232,21 +276,19 @@ class CilBackend(ir: String) {
                 "alloca", "phi" -> Unit // allocated in advance; phi values are copied on predecessor edges
                 "store" -> {
                     val v = i.ops[0]; val ptr = i.ops[1]
-                    val global = (ptr.v as? GlobalRef)?.name?.let { module.globals[it] }
-                    // The frontend can initialize unused scalar stdlib globals even
-                    // when all of their consumers are unreachable (e.g. kt_parseOk
-                    // when resolving numeric conversions). Ignore only pure scalar
-                    // constant stores in the initializer: every subsequent global
-                    // load, escape or mutation is still rejected by this backend.
-                    if (f.name == "k.init.globals" && global != null && ptr.t === PtrT &&
-                        !global.isConst && global.init != null && same(v.t, global.ty) &&
-                        (v.v is CInt && v.t is IntT || v.v is CFloat && (v.t === FloatT || v.t === DoubleT))) {
-                        ty(v.t)
-                    } else {
+                    val g = field(ptr, v.t, i, write = true)
+                    if (g != null) { load(v, i); emit("stglob $g") }
+                    else {
                         val a = address(ptr, v.t, i); load(v, i); emit("stloc $a")
                     }
                 }
-                "load" -> { emit("ldloc ${address(i.ops[0], i.ty, i)}"); save(i) }
+                "load" -> {
+                    val ptr = i.ops[0]
+                    val g = field(ptr, i.ty, i, write = false)
+                    if (g != null) emit("ldglob $g")
+                    else emit("ldloc ${address(ptr, i.ty, i)}")
+                    save(i)
+                }
                 "add", "sub", "mul", "and", "or", "xor" -> {
                     val n = bits(i.ty)
                     i.ops.forEach { load(it, i) }; emit(i.op); normalize(n); save(i)

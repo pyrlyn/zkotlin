@@ -10,6 +10,7 @@ using System.Text;
 static class CilAssembler
 {
     record Method(int Id, string Name, string Ret, string[] Args, string[] Locals, List<string[]> Code);
+    record Module(List<string> Fields, List<Method> Methods);
 
     static string[] Types(string s) => s == "-" ? [] : s.Split(',');
     static int N(string s) => int.Parse(s, CultureInfo.InvariantCulture);
@@ -33,16 +34,22 @@ static class CilAssembler
             p => { foreach (string a in args) Type(p.AddParameter().Type(), a); });
         return md.GetOrAddBlob(b);
     }
-    static List<Method> Read(string path)
+    static Module Read(string path)
     {
         var lines = File.ReadAllLines(path);
         if (lines.Length == 0 || lines[0] != "zkotlin-cil-v1") throw new InvalidDataException("bad IR version");
+        var fields = new List<string>();
         var methods = new List<Method>();
         Method? cur = null;
         foreach (var line in lines.Skip(1)) {
             var w = line.Split(' ', StringSplitOptions.RemoveEmptyEntries);
             if (w.Length == 0) continue;
-            if (w[0] == "method") {
+            if (w[0] == "field") {
+                if (cur != null || methods.Count != 0 || w.Length != 3 || N(w[1]) != fields.Count)
+                    throw new InvalidDataException("bad field header");
+                if (w[2] is not ("i4" or "i8" or "r4" or "r8")) throw new InvalidDataException("bad field type");
+                fields.Add(w[2]);
+            } else if (w[0] == "method") {
                 if (cur != null || w.Length != 6 || N(w[1]) != methods.Count) throw new InvalidDataException("bad method header");
                 cur = new Method(N(w[1]), w[2], w[3], Types(w[4]), Types(w[5]), []);
             } else if (w[0] == "end") {
@@ -52,11 +59,11 @@ static class CilAssembler
         }
         if (cur != null || methods.Count == 0 || methods[0].Ret != "void" || methods[0].Args.Length != 0)
             throw new InvalidDataException("bad entry point");
-        return methods;
+        return new Module(fields, methods);
     }
     // The lowering deliberately has an empty evaluation stack at every label and
     // transfer. Validate this invariant and track the true maximum per method.
-    static int StackDepth(Method m, List<Method> methods)
+    static int StackDepth(Method m, List<Method> methods, List<string> fields)
     {
         var stack = new List<string>();
         int maximum = 0;
@@ -80,6 +87,8 @@ static class CilAssembler
         foreach (var w in m.Code) {
             switch (w[0]) {
                 case "ldloc": Push(m.Locals[N(w[1])]); break;
+                case "ldglob": Push(fields[N(w[1])]); break;
+                case "stglob": Expect(fields[N(w[1])]); break;
                 case "stloc": Expect(m.Locals[N(w[1])]); break;
                 case "ldarg": Push(m.Args[N(w[1])]); break;
                 case "ldc4": Push("i4"); break;
@@ -139,8 +148,10 @@ static class CilAssembler
         try { Write(Read(args[0]), args[1]); return 0; }
         catch (Exception e) { Console.Error.WriteLine("dotnet CIL assembly: " + e.Message); return 1; }
     }
-    static void Write(List<Method> methods, string output)
+    static void Write(Module module, string output)
     {
+        var methods = module.Methods;
+        var fields = module.Fields;
         var md = new MetadataBuilder();
         string asm = "ZKotlinProgram";
         md.AddModule(0, md.GetOrAddString(asm + ".dll"), md.GetOrAddGuid(Guid.NewGuid()), default, default);
@@ -161,6 +172,12 @@ static class CilAssembler
             r => r.Void(), p => p.AddParameter().Type().String());
         var arithmeticCtor = md.AddMemberReference(arithmetic, md.GetOrAddString(".ctor"), md.GetOrAddBlob(constructorSig));
         var newline = md.AddMemberReference(console, md.GetOrAddString("WriteLine"), Sig(md, "void", []));
+        for (int index = 0; index < fields.Count; index++) {
+            var sig = new BlobBuilder();
+            Type(new BlobEncoder(sig).FieldSignature(), fields[index]);
+            md.AddFieldDefinition(FieldAttributes.Private | FieldAttributes.Static,
+                md.GetOrAddString("g" + index.ToString(CultureInfo.InvariantCulture)), md.GetOrAddBlob(sig));
+        }
         var body = new BlobBuilder(); var writer = new MethodBodyStreamEncoder(body);
         var opcodes = new Dictionary<string, ILOpCode> {
             ["add"]=ILOpCode.Add, ["sub"]=ILOpCode.Sub, ["mul"]=ILOpCode.Mul, ["and"]=ILOpCode.And, ["or"]=ILOpCode.Or,
@@ -181,6 +198,12 @@ static class CilAssembler
                 switch (w[0]) {
                     case "label": il.MarkLabel(labels[N(w[1])]); break;
                     case "ldloc": il.LoadLocal(N(w[1])); break;
+                    case "ldglob": case "stglob":
+                        int fieldId = N(w[1]);
+                        if (fieldId < 0 || fieldId >= fields.Count) throw new InvalidDataException("bad field reference");
+                        il.OpCode(w[0] == "ldglob" ? ILOpCode.Ldsfld : ILOpCode.Stsfld);
+                        il.Token(MetadataTokens.FieldDefinitionHandle(fieldId + 1));
+                        break;
                     case "stloc": il.StoreLocal(N(w[1])); break;
                     case "ldarg": il.LoadArgument(N(w[1])); break;
                     case "ldc4": il.LoadConstantI4(N(w[1])); break;
@@ -211,7 +234,7 @@ static class CilAssembler
                 foreach (var l in m.Locals) Type(locals.AddVariable().Type(), l);
                 localSig = md.AddStandaloneSignature(md.GetOrAddBlob(b));
             }
-            int maxStack = StackDepth(m, methods);
+            int maxStack = StackDepth(m, methods, fields);
             int offset = writer.AddMethodBody(il, maxStack, localSig, MethodBodyAttributes.InitLocals);
             md.AddMethodDefinition(MethodAttributes.Public | MethodAttributes.Static | MethodAttributes.HideBySig,
                 MethodImplAttributes.IL | MethodImplAttributes.Managed, md.GetOrAddString(m.Name), Sig(md, m.Ret, m.Args),

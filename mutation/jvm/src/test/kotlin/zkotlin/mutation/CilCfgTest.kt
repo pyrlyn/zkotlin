@@ -327,6 +327,65 @@ class CilCfgTest {
     }
 
     @Test
+    fun typedGlobalsRespectInitializersAndSharedMutations() {
+        val cil = lower("""
+            entry:
+              %a = load i8, ptr @small
+              %a1 = sext i8 %a to i64
+              call void @rt_print_i64(i64 %a1)
+              call void @rt_newline()
+              %b = load i64, ptr @counter
+              call void @rt_print_i64(i64 %b)
+              call void @rt_newline()
+              call void @k.bump()
+              %c = load i64, ptr @counter
+              call void @rt_print_i64(i64 %c)
+              call void @rt_newline()
+              %d = load double, ptr @fraction
+              %d1 = call i64 @llvm.fptosi.sat.i64.f64(double %d)
+              call void @rt_print_i64(i64 %d1)
+              call void @rt_newline()
+              %z = load i32, ptr @zero
+              %z1 = zext i32 %z to i64
+              call void @rt_print_i64(i64 %z1)
+              call void @rt_newline()
+              ret void
+        """.trimIndent(), """
+            @small = internal constant i8 -1
+            @counter = internal global i64 42
+            @fraction = internal constant double 3.75
+            @zero = internal global i32 zeroinitializer
+            define void @k.bump() {
+            entry:
+              %b = load i64, ptr @counter
+              %next = add i64 %b, 1
+              store i64 %next, ptr @counter
+              ret void
+            }
+        """.trimIndent())
+        assertEquals("-1\n42\n43\n3\n0\n", execute(cil))
+    }
+
+    @Test
+    fun rejectsUndefinedConstantOrEscapedGlobal() {
+        val undefined = assertThrows(CompileError::class.java) {
+            lower("entry:\n %a = load i32, ptr @outside\n ret void",
+                "@outside = external global i32")
+        }
+        assertTrue(undefined.message.orEmpty().contains("unsupported global @outside"))
+        val constant = assertThrows(CompileError::class.java) {
+            lower("entry:\n store i32 1, ptr @value\n ret void",
+                "@value = internal constant i32 0")
+        }
+        assertTrue(constant.message.orEmpty().contains("write to constant global @value"))
+        val escaped = assertThrows(CompileError::class.java) {
+            lower("entry:\n %a = ptrtoint ptr @value to i64\n ret void",
+                "@value = internal global i32 0")
+        }
+        assertTrue(escaped.message.orEmpty().contains("unsupported instruction 'ptrtoint'"))
+    }
+
+    @Test
     fun refusesUnsupportedPointerWithIrLocation() {
         val exception = assertThrows(CompileError::class.java) {
             lower("""

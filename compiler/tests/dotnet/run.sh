@@ -8,7 +8,7 @@ command -v dotnet >/dev/null || { echo "dotnet SDK missing" >&2; exit 1; }
 tmp="$(mktemp -d "${TMPDIR:-/tmp}/zkotlin-dotnet.XXXXXX")"
 trap 'rm -rf "$tmp"' EXIT
 export ZKOTLIN_RUNTIME="$root/compiler/runtime/runtime.c"
-for fixture in scalar signed cfg numeric; do
+for fixture in scalar signed cfg numeric globals; do
     "$nkc" --target dotnet "$root/compiler/tests/dotnet/$fixture.kt" -o "$tmp/$fixture.dll"
     dotnet "$tmp/$fixture.dll" > "$tmp/$fixture.out"
     diff -u "$root/compiler/tests/dotnet/$fixture.out" "$tmp/$fixture.out"

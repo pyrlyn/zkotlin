@@ -1,0 +1,80 @@
+# CLR03 managed memory ABI (design and staged implementation)
+
+This is the runtime boundary of the .NET target, tracked by #256. CLR01/02
+emit real PE/CLI assemblies and use typed CLI locals for nonescaping scalars.
+The JVM backend translates the linked LLVM runtime and uses Unsafe/native
+addresses; copying that architecture literally into CLR would bypass managed
+bounds/lifetime checks and CLR's roots. It also assumes a C allocator and
+host ABI. Keep the existing native/JVM/JS/Wasm lanes unchanged.
+
+## Chosen representation, subject to measured validation
+
+1. **Direct nonescaping scalar storage.** Represent nonescaping entry scalar
+   allocas as typed CLI locals and direct defined scalar globals as static
+   fields. A scalar global's module initializer is installed before the
+   Kotlin global-init routine, which runs once before main. Reject writes
+   to constants, externals, address escape, aggregates and unsupported
+   initializer forms until explicitly handled. Field identity is private to
+   the generated module; do not expose a pseudo-native address for a field.
+2. **Checked logical pointer lane.** Represent runtime memory with managed
+   byte arrays rather than a host address, and retain a separate allocation
+   identity and byte offset in a 64-bit handle. An allocation's payload starts
+   at offset zero. Reserve handle zero for null, never reuse allocation IDs
+   while a stale pointer could survive, limit array and offset sizes to the
+   actual CLR array/index limits. Pointer addition preserves ID and performs
+   checked signed offset arithmetic; a one-past offset is representable but
+   cannot be dereferenced. Do not accept arbitrary int-to-pointer as host
+   memory. Equality compares logical handles; ordering/subtraction across
+   unrelated allocations needs an explicit semantics gate, not integer
+   ordering of allocation IDs.
+3. **Data layout.** Initially only the compiler's 64-bit little-endian
+   AArch64/x86-64 layout is covered (the existing shared LLVM layout helpers
+   use 8-byte pointers, scalar alignments 1/2/4/8, explicit struct padding
+   and packed layouts). Validate layout/triple and overflow on aggregate
+   size/offset computations. Define byte-order explicitly, independent of
+   CLR host endianness. Enforce allocation-local bounds for every read/write
+   of N bytes; do not permit arithmetic to cross allocation identity.
+4. **Lifetime and rooting.** Each live allocation owns a managed byte array
+   rooted by a managed allocation table. A free operation frees only a live
+   base handle, removes its strong reference, and invalidates every stale
+   handle; an interior pointer cannot free its owner. Managed references
+   are never stored as unmanaged addresses. A stack region has frame
+   lifetime and is reclaimed at return (including exceptional unwind once
+   general EH is supported). Existing scalar direct allocas remain CLI
+   locals when their address cannot escape. Pointer fields contain only
+   logical handles; the table roots allocations by the modeled runtime
+   lifetime, independently of managed physical relocation. Interop and
+   concurrency remain separate stages, not silently emulated.
+5. **Heap model.** Begin with the small allocation/free and scalar
+   load/store/GEP subset, then compare per-object byte arrays with a bounded
+   arena + object table. The latter must retain allocation-specific
+   checks and invalidation. Measure deterministic checksums, wall time,
+   allocation/GC bytes and retained memory under mixed tiny/large objects
+   and churn. The current choice favors safety and testability over
+   speculative speed. No claim of replacing ZGC or the C runtime until
+   actual comparative evidence.
+6. **Deployment.** Preserve stock CLR execution, no NativeMemory, Unsafe,
+   P/Invoke or custom loader. Prefer embedded CIL helper methods if the
+   metadata remains tractable; a managed package-free helper assembly is
+   acceptable only with a documented, collision-safe publication and
+   resolution contract and repeatable clean-directory execution. Do not
+   overwrite a shared unversioned runtime sidecar or require system
+   installation. Evaluate the extra artifact and startup cost explicitly.
+
+## Validation gates
+
+- Golden source: mutable and immutable scalar globals, side-effect order of
+  initializers, zero/nonzero module definitions, all scalar widths/casts,
+  recursive and direct calls. Raw LLVM: external/const/address escape
+  rejection.
+- Allocation: independent objects, null, one-past pointers, boundary and
+  overflow, signed offsets, little-endian scalar and pointer payloads,
+  packed/aligned aggregate layout, invalid free/double free, read/write
+  after free, frame lifetime, exception exit/unwind semantics. Real CLR
+  execution, deterministic reference oracle and metadata validation.
+- Run actual frontend driver and raw IR on Linux CI and full existing
+  compiler regression lanes. Keep unsupported managed-reference Kotlin
+  operations fail-closed with function/IR location. CLR04 strings/arrays,
+  CLR05 general exception handling, and later object graph/GC semantics
+  remain separate issues. Close CLR03 only after the agreed memory
+  representation is implemented, measured, verified, and merged.
