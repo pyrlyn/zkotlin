@@ -115,6 +115,9 @@ jobs:
         with:
           distribution: temurin
           java-version: "21"
+      - uses: actions/setup-dotnet@v5
+        with:
+          dotnet-version: "10.0.x"
       # ubuntu-26.04 images ship clang/opt 20–22. Picking the newest opt (LLVM 22)
       # leaves it ahead of clang / toolchain/cc (LLVM 21), which cannot read newer IR.
       # Pair NK_OPT to the same LLVM major as NK_CC, as the macOS job already does.
@@ -148,6 +151,9 @@ jobs:
         env:
           KN_STRICT: "1"
         run: compiler/test.sh
+      # The .NET target must produce and execute a genuine PE/CLI assembly; no skipped green check.
+      - name: .NET scalar CIL golden and rejection
+        run: compiler/tests/dotnet/run.sh
       - name: Upstream tests
         run: python3 compiler/tests/upstream/run.py --nkc compiler/build/zkotlinc.kexe --jobs 4
   mutation-jvm:
@@ -159,8 +165,15 @@ jobs:
         with:
           distribution: temurin
           java-version: "21"
+      - uses: actions/setup-dotnet@v5
+        with:
+          dotnet-version: "10.0.x"
       - uses: gradle/actions/setup-gradle@v6
-      # The JVM build compiles compiler/src (minus driver/); the order-independence test needs no C compiler.
-      - name: Build and order-independence test
+      # The JVM build compiles compiler/src (minus driver/); run raw IR and actual CLR tests, too.
+      - name: Build, order independence and raw CLR IR tests
         working-directory: mutation/jvm
-        run: gradle --no-daemon test --tests 'zkotlin.mutation.GoldenTest.compilationOrderDoesNotAffectIr'
+        run: >-
+          gradle --no-daemon test
+          --tests 'zkotlin.mutation.GoldenTest.compilationOrderDoesNotAffectIr'
+          --tests 'zkotlin.mutation.LlvmIrGlobalsTest'
+          --tests 'zkotlin.mutation.CilCfgTest'
