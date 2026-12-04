@@ -121,10 +121,6 @@ ensure_zig_gc_libs() {
   if [ -n "$WASM_CLI" ] || [ "$TARGET_CLI" = "js" ]; then
     zargs+=(-Dperceus-generations=false)
   fi
-  # Size-sensitive WASM Perceus static archives only; native and JS defaults unchanged.
-  if [ -n "$WASM_CLI" ] && [ "$GC_NAME_CLI" = perceus ]; then
-    zargs+=(-Dgc-lib-optimize=small)
-  fi
   case "$GC_NAME_CLI" in
     epoch|perceus|incremental|compact|rc) zargs+=(-Dgc="$GC_NAME_CLI") ;;
   esac

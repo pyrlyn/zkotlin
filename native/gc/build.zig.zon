@@ -12,10 +12,10 @@
         "ensure_pkg.sh",
     },
     .dependencies = .{
-        // pyrlyn/zgc#40 exact candidate (150a380) for WASM size/performance validation.
+        // pyrlyn/zgc#41 exact candidate (2093b2e) for WASM size/performance validation.
         .zgc = .{
-            .url = "git+https://github.com/pyrlyn/zgc#150a380c4962c3000bc9eec7440bcf719f0bb0cf",
-            .hash = "zgc-0.1.0-qQGyHi_gBwCOdYWTDjMNLXoq5M7LbIHEY9wA6K05JIdX",
+            .url = "git+https://github.com/pyrlyn/zgc#2093b2ef79b09a7bb5e6e4bd41247602877233d8",
+            .hash = "zgc-0.1.0-qQGyHu3fBwCK6hwwnBtrTIn5_saXnY5Ksi_rHUNV-zx-",
         },
     },
 }
