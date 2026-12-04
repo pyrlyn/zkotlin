@@ -1,7 +1,7 @@
 # Native GC integration (pinned pyrlyn/zgc)
 
 Collectors come from a pinned [pyrlyn/zgc](https://github.com/pyrlyn/zgc) package
-(`kxgc` in [`build.zig.zon`](build.zig.zon)). See [PROVENANCE.md](PROVENANCE.md).
+(`zgc` in [`build.zig.zon`](build.zig.zon)). See [PROVENANCE.md](PROVENANCE.md).
 
 ```sh
 native/gc/ensure_pkg.sh                 # fetch once, then offline; writes pkg/ + symlinks

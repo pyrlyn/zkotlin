@@ -1,6 +1,6 @@
 #!/bin/bash
 # Automatic parallel detection (cost model, no thresholds) vs default GC: for each benchmark, run
-# default, epoch KX_GC_THREADS=1 and epoch KX_GC_THREADS=4 (median of RUNS, default 3, interleaved) and
+# default, epoch ZGC_THREADS=1 and epoch ZGC_THREADS=4 (median of RUNS, default 3, interleaved) and
 # record max GC pause, run time (the benchmark's own nanos) and peak RSS.
 # Writes one file per benchmark: bench/results/gc/exp/${STEP:-d2-auto}/<case>.md (best value per row in bold).
 set -eu
@@ -17,7 +17,7 @@ for c in $cases; do
   for r in $(seq "$runs"); do
     for l in $labels; do
       case $l in default) b=$tmp/default.$c; t=1 ;; epoch-T1) b=$tmp/epoch.$c; t=1 ;; epoch-T4) b=$tmp/epoch.$c; t=4 ;; esac
-      o=$( { env KX_GC_THREADS=$t KX_GC_STATS=1 BENCH_DATA=data/words.txt /usr/bin/time -l "$b"; } 2>&1 )
+      o=$( { env ZGC_THREADS=$t ZGC_STATS=1 BENCH_DATA=data/words.txt /usr/bin/time -l "$b"; } 2>&1 )
       echo "$o" | grep -oE 'pause_max=[0-9.]+' | cut -d= -f2 >> "$tmp/$l.$c.pause"
       echo "$o" | grep -oE 'nanos=[0-9]+' | cut -d= -f2 | awk '{print $1/1e6}' >> "$tmp/$l.$c.time"
       echo "$o" | awk '/maximum resident set size/ {printf "%.1f\n", $1/1048576}' >> "$tmp/$l.$c.rss"

@@ -30,7 +30,7 @@ echo "== unit programs: C original vs Zig port (stdout + exit code)"
 obj="$here/zig-out/obj"
 gcs=${GCS:-$(for d in compiler/gc/*/gc.c; do basename "$(dirname "$d")"; done)}
 # Per-collector extra masks for the unit programs' final stats line (not printed by run.sh, which only checks
-# the exit code): incremental's collection count depends on its time budget (KX_GC_BUDGET_US slices; the C
+# the exit code): incremental's collection count depends on its time budget (ZGC_BUDGET_US slices; the C
 # binary alone varies run to run).
 unit_mask() { case "$1" in *incremental*) echo 's/collections=[0-9]+/collections=N/';; *) echo 's/^$//';; esac; }
 cmpbin() { # name, C binary, Zig binary, env, args for C, args for Zig
@@ -45,7 +45,7 @@ cmpbin() { # name, C binary, Zig binary, env, args for C, args for Zig
 for g in $gcs; do
   caps=$(cat "compiler/gc/$g/caps" 2>/dev/null); has() { case " $caps " in *" $1 "*) return 0;; esac; return 1; }
   extra=""; [ -f "compiler/gc/$g/config.sh" ] && extra=$(sh "compiler/gc/$g/config.sh")
-  def=""; zargs=""; has cycles && { def=-DKX_CAP_CYCLES; zargs=cycles; }; has precise && { def="$def -DKX_CAP_PRECISE"; zargs="$zargs precise"; }
+  def=""; zargs=""; has cycles && { def=-DZGC_CAP_CYCLES; zargs=cycles; }; has precise && { def="$def -DZGC_CAP_PRECISE"; zargs="$zargs precise"; }
   for o in -O1 -O3; do
     if ! has deferred; then
       eval "$CC" $o -g -Icompiler/gc $def $extra compiler/gc/tests/archive/unit/gc_unit.c compiler/runtime/runtime.c "compiler/gc/$g/gc.c" -o "$OUT/unit-$g$o.c" 2>/dev/null
@@ -62,7 +62,7 @@ for g in $gcs; do
   if [ "$g" = incremental ]; then
     "$CC" -O1 -g -Icompiler/gc compiler/gc/tests/archive/incremental/one_pass.c compiler/runtime/runtime.c compiler/gc/incremental/gc.c -o "$OUT/one_pass.c" 2>/dev/null
     "$CC" -O1 -g -Icompiler/gc "$obj/one_pass.o" compiler/runtime/runtime.c compiler/gc/incremental/gc.c -o "$OUT/one_pass.zig" 2>/dev/null
-    cmpbin one_pass "$OUT/one_pass.c" "$OUT/one_pass.zig" KX_GC_BUDGET_US=0 "" ""
+    cmpbin one_pass "$OUT/one_pass.c" "$OUT/one_pass.zig" ZGC_BUDGET_US=0 "" ""
   fi
 done
 [ $fail -eq 0 ] && echo "COMPARE: IDENTICAL" || { echo "COMPARE: DIFFERENT"; exit 1; }

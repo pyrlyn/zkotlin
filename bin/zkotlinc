@@ -29,10 +29,10 @@ for arg in "$@"; do
 done
 if [ "$dotnet_target" = dotnet ]; then exec "$exe" "$@"; fi
 
-# Pinned pyrlyn/zgc (kxgc) package: ensure_pkg.sh materializes it and writes the
+# Pinned pyrlyn/zgc (zgc) package: ensure_pkg.sh materializes it and writes the
 # native/gc/zig and native/gc/c/<collector> symlinks. Offline after the first fetch.
 "$root/native/gc/ensure_pkg.sh" || exit 1
-# C GC metadata/sources (caps, kxgc.h, optional --gc-runtime=c) from the pin.
+# C GC metadata/sources (caps, zgc.h, optional --gc-runtime=c) from the pin.
 # ZGC_DIR is canonical; the deprecated ZKOTLIN_GC_DIR and NEWKOTLIN_GC_DIR are read when it is unset or empty.
 export ZGC_DIR="${ZGC_DIR:-${ZKOTLIN_GC_DIR:-${NEWKOTLIN_GC_DIR:-$root/native/gc/c}}}"
 export ZKOTLIN_GC_ZIG_LIB_DIR="${ZKOTLIN_GC_ZIG_LIB_DIR:-${NEWKOTLIN_GC_ZIG_LIB_DIR:-$root/native/gc/zig/zig-out/lib}}"
