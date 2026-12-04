@@ -106,6 +106,7 @@ bin/zkotlinc /tmp/hello.kt -o /tmp/hello   # works from any directory
 ## Documentation
 
 - [Usage](docs/usage.md): every `zkotlinc` option, environment variable and exit code.
+- [Experimental .NET scalar target](compiler/docs/dotnet.md): managed CIL/PE output and tracked roadmap.
 - [Allocator, LLVM opt and GC](docs/toolchain.md): how mimalloc, `opt` and `clang` are found; GC choices.
 - [Testing](docs/testing.md): golden, leak, GC and upstream tests.
 - [Benchmarks](#benchmarks): ZKotlin vs Kotlin/Native 2.5.0 (this README). How to rerun the suite: [docs/benchmarks.md](docs/benchmarks.md).

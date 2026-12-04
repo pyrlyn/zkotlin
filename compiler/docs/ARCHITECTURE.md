@@ -38,6 +38,11 @@ driver/Process.kt           tools (clang, opt, llvm-link, zig cc, javac, jar, mi
   -> opt (internalize, scalarizer, O3, no vectorizing) -> backend/js: LlParser.kt (LLVM IR text) -> JsGen.kt
   (one JS function per LLVM function, structured control flow, i64 as two int32 words) -> JsBackend.kt
   (runtime/js/runtime.js, only the parts used, + code + data segment) = one .js file for node
+--target=dotnet (experimental scalar slice): shared frontend -> unlinked native LLVM program IR -> shared
+  backend/jvm/LlvmIr.kt parser -> backend/dotnet/CilBackend.kt -> CIL instruction stream -> package-free
+  runtime/dotnet/CilAssembler (System.Reflection.Metadata; stock .NET SDK 10) -> managed PE DLL + runtimeconfig.
+  Native pointers, collector and C runtime are not linked. Reachable unsupported instructions fail closed.
+  See [CLR roadmap](https://github.com/pyrlyn/zkotlin/issues/253) and [CLR notes](dotnet.md).
 ```
 
 There is no separate typed IR: the parser produces an AST, desugars it into a smaller AST, and the backend type-checks
@@ -96,10 +101,16 @@ units. `hashCode` is the Kotlin UTF-16 hash (`rt_str_hash`); `compareTo` is byte
 `shl` / `shr` / `ushr` keep the value's width. `UInt` and `ULong` shifts are logical; `Int.shr` / `Long.shr`
 are arithmetic; `ushr` is logical. The count is masked with 31 or 63 (`INT_SHIFT_MASK`, `LONG_SHIFT_MASK`).
 
-Numeric literals that are not valid (`0xGG`, `0b102`, `0b`, `1.0e`) are a `CompileError`. An underscore in
-an exponent (`1.0e1_0`) is part of the exponent. A call argument list needs a comma between arguments
+Numeric literals that are not valid (`0xGG`, `0b102`, `0b`, `1.0e`) are a `CompileError`. A signed integer literal must fit in
+`Long` even with an explicit `L` suffix. Unsigned literals may use the full `ULong` range. Underscores must
+separate digits within the same part of a number (`1.0e1_0` is valid, `1.0e_1` and `0x_FF` are errors).
+A call argument list needs a comma between arguments
 (`println(1 _0)` is an error, not a second argument). `print` and `println` take at most one argument.
+A character literal requires one character or escape followed by a closing quote. A missing quote or an
+unescaped line break is a compile error on the opening line.
 A `${...}` template skips nested `/* */` comments, so a `}` inside one does not end the template.
+Each template must contain exactly one expression. Extra tokens such as the second number in `${1 2}` are a
+compile error. Template expressions recognize the enclosing file's `infix` functions, including in raw and nested strings.
 
 A combined binding file (`//@zk` / `// kx:kn-begin`) may use CRLF; the `\r` is stripped before the markers
 are matched. See [ffi.md](ffi.md) for kxbindgen (`--strings` follows a typedef of `const char *`).
