@@ -8,7 +8,7 @@ command -v dotnet >/dev/null || { echo "dotnet SDK missing" >&2; exit 1; }
 tmp="$(mktemp -d "${TMPDIR:-/tmp}/zkotlin-dotnet.XXXXXX")"
 trap 'rm -rf "$tmp"' EXIT
 export ZKOTLIN_RUNTIME="$root/compiler/runtime/runtime.c"
-for fixture in scalar signed cfg numeric; do
+for fixture in scalar signed cfg numeric globals heap; do
     "$nkc" --target dotnet "$root/compiler/tests/dotnet/$fixture.kt" -o "$tmp/$fixture.dll"
     dotnet "$tmp/$fixture.dll" > "$tmp/$fixture.out"
     diff -u "$root/compiler/tests/dotnet/$fixture.out" "$tmp/$fixture.out"
@@ -16,6 +16,36 @@ for fixture in scalar signed cfg numeric; do
     # Real PE header; CLR execution above checks the actual managed entry point.
     test "$(head -c2 "$tmp/$fixture.dll")" = MZ
 done
+# Only the memory-bearing fixture needs a managed helper DLL. Validate that
+# three published files alone work from another directory (no .deps/build files).
+runtimes=("$tmp"/ZKotlin.Runtime.*.dll)
+test "${#runtimes[@]}" -eq 1 && test -f "${runtimes[0]}"
+mkdir "$tmp/clean"
+cp "$tmp/heap.dll" "$tmp/heap.runtimeconfig.json" "${runtimes[0]}" "$tmp/clean/"
+(cd /; dotnet "$tmp/clean/heap.dll") > "$tmp/clean/heap.out"
+diff -u "$root/compiler/tests/dotnet/heap.out" "$tmp/clean/heap.out"
+# A second independent output must not overwrite the first helper.
+"$nkc" --target dotnet "$root/compiler/tests/dotnet/heap.kt" -o "$tmp/heap2.dll"
+runtimes=("$tmp"/ZKotlin.Runtime.*.dll)
+test "${#runtimes[@]}" -eq 2
+dotnet "$tmp/heap2.dll" > "$tmp/heap2.out"
+diff -u "$root/compiler/tests/dotnet/heap.out" "$tmp/heap2.out"
+dotnet "$tmp/heap.dll" > "$tmp/heap-after-second.out"
+diff -u "$root/compiler/tests/dotnet/heap.out" "$tmp/heap-after-second.out"
+# Pointer-valued source global is initialized before main and shares its
+# logical storage with accesses from another function.
+"$nkc" --target dotnet "$root/compiler/tests/dotnet/globalptr.kt" -o "$tmp/globalptr.dll"
+runtimes=("$tmp"/ZKotlin.Runtime.*.dll)
+test "${#runtimes[@]}" -eq 3
+dotnet "$tmp/globalptr.dll" > "$tmp/globalptr.out"
+diff -u "$root/compiler/tests/dotnet/globalptr.out" "$tmp/globalptr.out"
+# Independent BCL-only memory contract test in disposable scratch.
+contract="$tmp/contract/compiler"
+mkdir -p "$contract/tests/dotnet/memory" "$contract/runtime/dotnet/memory"
+cp "$root/compiler/tests/dotnet/memory/"{Program.cs,Benchmark.cs,MemoryTests.csproj,NuGet.Config} "$contract/tests/dotnet/memory/"
+cp "$root/compiler/runtime/dotnet/memory/LogicalMemory.cs" "$contract/runtime/dotnet/memory/"
+dotnet build "$contract/tests/dotnet/memory/MemoryTests.csproj" --configuration Release --disable-build-servers --nologo -o "$tmp/memory-test"
+dotnet "$tmp/memory-test/MemoryTests.dll"
 cat > "$tmp/divzero.kt" <<'EOF'
 fun denominator(x: Int): Int = x - 7
 fun main() { println(42 / denominator(7)) }

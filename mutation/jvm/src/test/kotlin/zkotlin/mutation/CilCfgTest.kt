@@ -15,7 +15,7 @@ import zkotlin.dotnet.CilBackend
 class CilCfgTest {
     @TempDir lateinit var temp: Path
 
-    private fun run(vararg args: String): String {
+    private fun process(vararg args: String): Pair<Int, String> {
         val log = Files.createTempFile(temp, "log", ".txt")
         val proc = ProcessBuilder(*args).directory(temp.toFile())
             .redirectErrorStream(true).redirectOutput(log.toFile()).start()
@@ -23,23 +23,42 @@ class CilCfgTest {
             proc.destroyForcibly()
             error("Timed out: ${args.toList()}")
         }
-        val output = Files.readString(log)
-        assertEquals(0, proc.exitValue(), output)
+        return proc.exitValue() to Files.readString(log)
+    }
+    private fun run(vararg args: String): String {
+        val (status, output) = process(*args)
+        assertEquals(0, status, output)
         return output
     }
 
     // Real ECMA-335 assembly and execution, not just golden instruction text.
     // The hosted mutation lane installs the same stock SDK as the driver lane.
-    private fun execute(cil: String): String {
+    private fun execute(cil: String, expectedError: String? = null): String {
         val root = Path.of(System.getProperty("kx.root"), "compiler", "runtime", "dotnet")
         for (name in listOf("Program.cs", "CilAssembler.csproj", "NuGet.Config"))
             Files.copy(root.resolve(name), temp.resolve(name))
         val input = temp.resolve("program.cil")
         Files.writeString(input, cil)
         run("dotnet", "build", "CilAssembler.csproj", "--configuration", "Release", "--disable-build-servers", "--nologo", "-o", "tool")
-        run("dotnet", "tool/CilAssembler.dll", "program.cil", "program.dll")
+        if (cil.lineSequence().any { it == "memory" }) {
+            val memory = Files.createDirectory(temp.resolve("memory"))
+            for (name in listOf("LogicalMemory.cs", "MemoryRuntime.csproj"))
+                Files.copy(root.resolve("memory").resolve(name), memory.resolve(name))
+            Files.copy(root.resolve("NuGet.Config"), memory.resolve("NuGet.Config"))
+            val asm = "ZKotlin.Runtime.Test"
+            run("dotnet", "build", "memory/MemoryRuntime.csproj", "--configuration", "Release",
+                "--disable-build-servers", "--nologo", "-p:AssemblyName=$asm", "-o", "memorytool")
+            Files.copy(temp.resolve("memorytool/$asm.dll"), temp.resolve("$asm.dll"))
+            run("dotnet", "tool/CilAssembler.dll", "program.cil", "program.dll", asm)
+        } else run("dotnet", "tool/CilAssembler.dll", "program.cil", "program.dll")
         Files.writeString(temp.resolve("program.runtimeconfig.json"),
             """{"runtimeOptions":{"tfm":"net10.0","framework":{"name":"Microsoft.NETCore.App","version":"10.0.0"}}}""")
+        if (expectedError != null) {
+            val (status, output) = process("bash", "-c", "ulimit -c 0; exec dotnet program.dll")
+            assertTrue(status != 0, output)
+            assertTrue(output.contains(expectedError), output)
+            return output
+        }
         return run("dotnet", "program.dll").replace("\r\n", "\n")
     }
 
@@ -327,16 +346,388 @@ class CilCfgTest {
     }
 
     @Test
-    fun refusesUnsupportedPointerWithIrLocation() {
+    fun logicalStackFramesPreserveRecursiveAndDynamicAllocations() {
+        val cil = lower("""
+            entry:
+              %a = alloca [2 x i32]
+              %first = getelementptr [2 x i32], ptr %a, i64 0, i64 0
+              %second = getelementptr [2 x i32], ptr %a, i64 0, i64 1
+              store i32 17, ptr %first
+              store i32 25, ptr %second
+              %sum = call i64 @k.sum(i64 4)
+              call void @rt_print_i64(i64 %sum)
+              call void @rt_newline()
+              %after = load i32, ptr %first
+              %after64 = zext i32 %after to i64
+              call void @rt_print_i64(i64 %after64)
+              call void @rt_newline()
+              br label %dynamic
+            dynamic:
+              %buf = alloca i8, i32 8
+              %p = getelementptr i8, ptr %buf, i32 7
+              store i8 255, ptr %p
+              %v = load i8, ptr %p
+              %v64 = zext i8 %v to i64
+              call void @rt_print_i64(i64 %v64)
+              call void @rt_newline()
+              ret void
+        """.trimIndent(), """
+            define i64 @k.sum(i64 %n) {
+            entry:
+              %a = alloca i64
+              %p = getelementptr i64, ptr %a, i64 0
+              store i64 %n, ptr %p
+              %done = icmp eq i64 %n, 0
+              br i1 %done, label %zero, label %recur
+            zero:
+              ret i64 0
+            recur:
+              %next = sub i64 %n, 1
+              %rest = call i64 @k.sum(i64 %next)
+              %old = load i64, ptr %p
+              %out = add i64 %old, %rest
+              ret i64 %out
+            }
+        """.trimIndent())
+        assertTrue(cil.contains("membeginframe\n"))
+        assertTrue(cil.lineSequence().count { it.startsWith("finally ") } == 2)
+        assertEquals("10\n17\n255\n", execute(cil))
+    }
+
+    @Test
+    fun returnedStackPointerBecomesStale() {
+        val cil = lower("""
+            entry:
+              %p = call ptr @k.make()
+              %v = load i8, ptr %p
+              ret void
+        """.trimIndent(), """
+            define ptr @k.make() {
+            entry:
+              %a = alloca [8 x i8]
+              ret ptr %a
+            }
+        """.trimIndent())
+        execute(cil, "null, stale or unknown logical pointer")
+    }
+
+    @Test
+    fun generatedFinallyReleasesNestedFramesAfterException() {
+        val cil = lower("""
+            entry:
+              %outer = alloca [8 x i8]
+              call void @k.inner(ptr %outer)
+              ret void
+        """.trimIndent(), """
+            define void @k.inner(ptr %parent) {
+            entry:
+              %inner = alloca [4 x i8]
+              store i8 11, ptr %parent
+              store i8 22, ptr %inner
+              %bad = getelementptr i8, ptr %inner, i64 5
+              ret void
+            }
+        """.trimIndent())
+        execute(cil, "logical pointer arithmetic leaves allocation")
+
+        // Independently inspect actual EH metadata, then invoke through
+        // reflection so the host catches the exception and observes roots
+        // after generated nested frames were unwound.
+        val inspector = Files.createDirectory(temp.resolve("frame-inspector"))
+        for (name in listOf("CilAssembler.csproj", "NuGet.Config"))
+            Files.copy(temp.resolve(name), inspector.resolve(name))
+        Files.writeString(inspector.resolve("Program.cs"), """
+            using System;
+            using System.IO;
+            using System.Linq;
+            using System.Reflection;
+            using System.Reflection.Metadata;
+            using System.Reflection.PortableExecutable;
+            using System.Runtime.Loader;
+            using (var stream = File.OpenRead("program.dll"))
+            using (var pe = new PEReader(stream)) {
+                var md = pe.GetMetadataReader();
+                int count = 0;
+                foreach (var handle in md.MethodDefinitions) {
+                    var method = md.GetMethodDefinition(handle);
+                    foreach (var region in pe.GetMethodBody(method.RelativeVirtualAddress).ExceptionRegions) {
+                        if (region.Kind != ExceptionRegionKind.Finally || region.TryLength <= 0 ||
+                            region.HandlerLength <= 0) throw new Exception("invalid stack cleanup region");
+                        count++;
+                    }
+                }
+                if (count != 2) throw new Exception("expected two generated finally regions, got " + count);
+            }
+            var helper = AssemblyLoadContext.Default.LoadFromAssemblyPath(Path.GetFullPath("ZKotlin.Runtime.Test.dll"));
+            var program = AssemblyLoadContext.Default.LoadFromAssemblyPath(Path.GetFullPath("program.dll"));
+            var memory = helper.GetType("ZKotlin.Runtime.Memory")!;
+            var main = program.GetType("Program")!.GetMethod("Main")!;
+            try {
+                main.Invoke(null, null);
+                throw new Exception("expected logical pointer exception");
+            } catch (TargetInvocationException e) when (e.InnerException is IndexOutOfRangeException) {}
+            if ((int)memory.GetProperty("LiveAllocations")!.GetValue(null)! != 0 ||
+                (int)memory.GetProperty("LiveFrames")!.GetValue(null)! != 0)
+                throw new Exception("generated finally leaked logical roots");
+            Console.WriteLine("PASS actual exception regions and nested unwind");
+        """.trimIndent())
+        run("dotnet", "build", "frame-inspector/CilAssembler.csproj", "--configuration", "Release",
+            "--disable-build-servers", "--nologo", "-o", "frame-inspector/tool")
+        assertEquals("PASS actual exception regions and nested unwind\n",
+            run("dotnet", "frame-inspector/tool/CilAssembler.dll").replace("\r\n", "\n"))
+    }
+
+    @Test
+    fun addressTakenAndAggregateGlobalsShareStorageAndRelocate() {
+        val cil = lower("""
+            entry:
+              %a = load i32, ptr @word
+              %a64 = sext i32 %a to i64
+              call void @rt_print_i64(i64 %a64)
+              call void @rt_newline()
+              %ptr = load ptr, ptr @wordPtr
+              store i32 456, ptr %ptr
+              %b = load i32, ptr @word
+              %b64 = sext i32 %b to i64
+              call void @rt_print_i64(i64 %b64)
+              call void @rt_newline()
+              %element = getelementptr [3 x i16], ptr @arr, i32 0, i32 2
+              %c = load i16, ptr %element
+              %c64 = zext i16 %c to i64
+              call void @rt_print_i64(i64 %c64)
+              call void @rt_newline()
+              %packedField = getelementptr <{i8, i32}>, ptr @packed, i32 0, i32 1
+              %d = load i32, ptr %packedField
+              %d64 = zext i32 %d to i64
+              call void @rt_print_i64(i64 %d64)
+              call void @rt_newline()
+              %byte = load i8, ptr getelementptr ([4 x i8], ptr @bytes, i32 0, i32 1)
+              %byte64 = zext i8 %byte to i64
+              call void @rt_print_i64(i64 %byte64)
+              call void @rt_newline()
+              %relocated = load ptr, ptr @bytePtr
+              %e = load i8, ptr %relocated
+              %e64 = zext i8 %e to i64
+              call void @rt_print_i64(i64 %e64)
+              call void @rt_newline()
+              %x = load ptr, ptr @cycleA
+              %y = load ptr, ptr %x
+              %same = icmp eq ptr %y, @cycleA
+              %same64 = zext i1 %same to i64
+              call void @rt_print_i64(i64 %same64)
+              call void @rt_newline()
+              ret void
+        """.trimIndent(), """
+            @word = internal global i32 123
+            @wordPtr = internal global ptr @word
+            @arr = internal global [3 x i16] [i16 5, i16 7, i16 65535]
+            @packed = internal global <{i8, i32}> <{i8 9, i32 305419896}>
+            @bytes = internal constant [4 x i8] c"ABCD"
+            @bytePtr = internal global ptr getelementptr ([4 x i8], ptr @bytes, i32 0, i32 2)
+            @cycleA = internal global ptr @cycleB
+            @cycleB = internal global ptr @cycleA
+        """.trimIndent())
+        assertEquals("123\n456\n65535\n305419896\n66\n67\n1\n", execute(cil))
+    }
+
+    @Test
+    fun aggregateConstantRejectsWriteViaPointerAlias() {
+        val cil = lower("""
+            entry:
+              %p = load ptr, ptr @alias
+              store i8 42, ptr %p
+              ret void
+        """.trimIndent(), """
+            @bytes = internal constant [2 x i8] c"AB"
+            @alias = internal global ptr getelementptr ([2 x i8], ptr @bytes, i64 0, i64 1)
+        """.trimIndent())
+        execute(cil, "cannot write to a read-only logical global")
+    }
+
+    @Test
+    fun checkedHeapPointersAndAggregateOffsets() {
+        val cil = lower("""
+            entry:
+              %a = call ptr @rt_alloc(i64 32)
+              %b = call ptr @rt_alloc(i64 16)
+              %slot = alloca ptr
+              store ptr %b, ptr %slot
+              %fromSlot = load ptr, ptr %slot
+              %f = getelementptr { i8, i64, ptr }, ptr %a, i64 0, i32 1
+              store i64 -1234567890123, ptr %f
+              %g = getelementptr { i8, i64, ptr }, ptr %a, i64 0, i32 2
+              store ptr %fromSlot, ptr %g
+              %p = load ptr, ptr %g
+              %same = icmp eq ptr %p, %b
+              %same64 = zext i1 %same to i64
+              call void @rt_print_i64(i64 %same64)
+              call void @rt_newline()
+              %v = load i64, ptr %f
+              call void @rt_print_i64(i64 %v)
+              call void @rt_newline()
+              %end = getelementptr i8, ptr %p, i64 16
+              %back = getelementptr i8, ptr %end, i32 -3
+              store i16 4660, ptr %back
+              %lo = load i8, ptr %back
+              %lo64 = zext i8 %lo to i64
+              call void @rt_print_i64(i64 %lo64)
+              call void @rt_newline()
+              %hi = getelementptr i8, ptr %back, i64 1
+              %h = load i8, ptr %hi
+              %h64 = zext i8 %h to i64
+              call void @rt_print_i64(i64 %h64)
+              call void @rt_newline()
+              %isnull = icmp eq ptr %p, null
+              %chosen = select i1 %isnull, ptr null, ptr %p
+              %returned = call ptr @k.identity(ptr %chosen)
+              %same2 = icmp eq ptr %returned, %b
+              %same264 = zext i1 %same2 to i64
+              call void @rt_print_i64(i64 %same264)
+              call void @rt_newline()
+              call void @rt_free(ptr %a, i64 32)
+              call void @rt_free(ptr %b, i64 16)
+              ret void
+        """.trimIndent(), """
+            declare ptr @rt_alloc(i64)
+            declare void @rt_free(ptr, i64)
+            define ptr @k.identity(ptr %p) {
+            entry:
+              ret ptr %p
+            }
+        """.trimIndent())
+        assertEquals("1\n-1234567890123\n52\n18\n1\n", execute(cil))
+    }
+
+    @Test
+    fun generatedHeapProgramRejectsStalePointer() {
+        val cil = lower("""
+            entry:
+              %p = call ptr @rt_alloc(i64 8)
+              call void @rt_free(ptr %p, i64 8)
+              %bad = load i64, ptr %p
+              call void @rt_print_i64(i64 %bad)
+              ret void
+        """.trimIndent(), "declare ptr @rt_alloc(i64)\ndeclare void @rt_free(ptr, i64)")
+        execute(cil, "null, stale or unknown logical pointer")
+    }
+
+    @Test
+    fun rejectsIncompatibleLogicalMemoryLayouts() {
+        val body = """
+            define void @k.init.globals() {
+            entry:
+              ret void
+            }
+            define void @k.main() {
+            entry:
+              %p = call ptr @rt_alloc(i64 8)
+              ret void
+            }
+        """.trimIndent()
+        for (header in listOf(
+            "target triple = \"wasm32-unknown-wasi\"",
+            "target datalayout = \"E-p:64:64\"",
+            "target datalayout = \"e-p:32:32\"",
+            "target datalayout = \"e-p:64:64-i64:32\""
+        )) {
+            assertThrows(CompileError::class.java) { CilBackend("$header\n$body").generate() }
+        }
+        assertTrue(CilBackend("target datalayout = \"e-p:64:64-i64:64\"\n$body").generate().contains("memory\n"))
+    }
+
+    @Test
+    fun rejectsPoisonInsteadOfConflatingWithNull() {
+        val error = assertThrows(CompileError::class.java) {
+            lower("entry:\n %p = icmp eq ptr poison, null\n ret void")
+        }
+        assertTrue(error.message.orEmpty().contains("unsupported operand ptr poison"), error.message)
+    }
+
+    @Test
+    fun typedGlobalsRespectInitializersAndSharedMutations() {
+        val cil = lower("""
+            entry:
+              %a = load i8, ptr @small
+              %a1 = sext i8 %a to i64
+              call void @rt_print_i64(i64 %a1)
+              call void @rt_newline()
+              %b = load i64, ptr @counter
+              call void @rt_print_i64(i64 %b)
+              call void @rt_newline()
+              call void @k.bump()
+              %c = load i64, ptr @counter
+              call void @rt_print_i64(i64 %c)
+              call void @rt_newline()
+              %d = load double, ptr @fraction
+              %d1 = call i64 @llvm.fptosi.sat.i64.f64(double %d)
+              call void @rt_print_i64(i64 %d1)
+              call void @rt_newline()
+              %z = load i32, ptr @zero
+              %z1 = zext i32 %z to i64
+              call void @rt_print_i64(i64 %z1)
+              call void @rt_newline()
+              ret void
+        """.trimIndent(), """
+            @small = internal constant i8 -1
+            @counter = internal global i64 42
+            @fraction = internal constant double 3.75
+            @zero = internal global i32 zeroinitializer
+            define void @k.bump() {
+            entry:
+              %b = load i64, ptr @counter
+              %next = add i64 %b, 1
+              store i64 %next, ptr @counter
+              ret void
+            }
+        """.trimIndent())
+        assertEquals("-1\n42\n43\n3\n0\n", execute(cil))
+    }
+
+    @Test
+    fun rejectsAtomicAndVolatileMemoryAccess() {
+        for (inst in listOf(
+            "%a = load atomic i32, ptr @value acquire, align 4",
+            "%a = load volatile i32, ptr @value",
+            "store atomic i32 1, ptr @value release, align 4",
+            "store volatile i32 1, ptr @value"
+        )) {
+            val error = assertThrows(CompileError::class.java) {
+                lower("entry:\n $inst\n ret void", "@value = internal global i32 0")
+            }
+            assertTrue(error.message.orEmpty().contains("atomic/volatile memory access"), error.message)
+        }
+    }
+
+    @Test
+    fun rejectsUndefinedConstantOrEscapedGlobal() {
+        val undefined = assertThrows(CompileError::class.java) {
+            lower("entry:\n %a = load i32, ptr @outside\n ret void",
+                "@outside = external global i32")
+        }
+        assertTrue(undefined.message.orEmpty().contains("unsupported global @outside"))
+        val constant = assertThrows(CompileError::class.java) {
+            lower("entry:\n store i32 1, ptr @value\n ret void",
+                "@value = internal constant i32 0")
+        }
+        assertTrue(constant.message.orEmpty().contains("write to constant global @value"))
+        val escaped = assertThrows(CompileError::class.java) {
+            lower("entry:\n %a = ptrtoint ptr @value to i64\n ret void",
+                "@value = internal global i32 0")
+        }
+        assertTrue(escaped.message.orEmpty().contains("unsupported instruction 'ptrtoint'"))
+    }
+
+    @Test
+    fun refusesUnsupportedLayoutWithIrLocation() {
         val exception = assertThrows(CompileError::class.java) {
             lower("""
                 entry:
-                  %p = alloca ptr
+                  %p = alloca i128
                   ret void
             """.trimIndent())
         }
         assertTrue(exception.message.orEmpty().contains("@k.main IR line"), exception.message)
-        assertTrue(exception.message.orEmpty().contains("unsupported scalar type ptr"), exception.message)
+        assertTrue(exception.message.orEmpty().contains("unsupported layout type i128"), exception.message)
     }
 
     @Test

@@ -36,8 +36,7 @@ a public pathname that may have been replaced. `-S` still emits the shared LLVM 
 ## Initial support and conservative boundary
 
 - Executable entry calls source global initializer and `k.main()` in order. Only `Unit` no-argument
-  main is supported. Nontrivial global initialization is rejected; the native leak-check/argv
-  wrapper is not translated.
+  main is supported. The native leak-check/argv wrapper is not translated.
 - CLR01: reachable scalar integer SSA, nonescaping entry-block scalar allocas, direct calls,
   arithmetic and comparisons, conditional/unconditional branches, return, and static UTF-8
   print literals / signed integer print / newline.
@@ -52,10 +51,23 @@ a public pathname that may have been replaced. `-S` still emits the shared LLVM 
 - The frontend's exact arithmetic-zero error guard throws a managed System.ArithmeticException
   with message "/ by zero". This is not yet general Kotlin exception handling, catch matching or
   native error-output equivalence. The frontend's signed MIN/-1 overflow guard remains intact.
-- Pure scalar constant stores in the global initializer can be eliminated, since all subsequent
-  global loads, escapes and mutations remain rejected. General memory, nonliteral strings, global
-  access, escaped pointers, heap allocations, arrays, exceptions other than the narrow arithmetic
-  guard, closures, references, native FFI and other runtime functions are **not** yet supported.
+- CLR03's first slices materialize directly used defined scalar globals as private static CLI
+  fields, and support a checked logical heap pointer subset via the managed runtime helper.
+  Constant definitions are initialized before the Kotlin initialization routine (which may call
+  scalar functions with side effects); direct mutable global loads/stores are supported.
+  Explicit `rt_alloc` / `rt_free`, scalar/ptr memory loads and stores, signed checked GEP,
+  null/equality, pointer select/phi and direct calls are supported on the logical heap.
+  Memory-bearing programs additionally require their uniquely named `ZKotlin.Runtime.*.dll`
+  sidecar. The logical handle does not represent a host address. Reachable aggregate and
+  address-taken scalar globals share one rooted logical allocation with typed direct aliases;
+  initializers and constant pointer relocations are installed before source initialization and
+  constants are frozen against writes. Address-taken, aggregate and dynamic stack
+  allocas use checked rooted frame allocations and a private CLI finally region
+  for normal return/exception cleanup (not general Kotlin EH). Undefined externals, writes to
+  constants, arbitrary integer/pointer casts, atomic and volatile
+  accesses, nonliteral strings, standard
+  arrays, general exceptions, closures, managed object graph, native FFI and other runtime
+  functions are **not** yet supported. See the [managed memory ABI design](dotnet-memory.md).
   The translation rejects any unsupported reachable instruction or incompatible operand instead of
   silently emitting invalid code. Source-to-CIL debug mapping and locale-independent formatting
   are not established; no cross-runtime, cross-platform or performance claims are made yet.
@@ -68,7 +80,7 @@ regression tests still gate integration.
 ## Validation
 
 `compiler/tests/dotnet/run.sh` compiles Kotlin fixtures through the actual driver, launches the
-managed DLL with dotnet, checks scalar, CFG, numeric and arithmetic-zero cases, and requires unsupported
+managed DLL with dotnet, checks scalar, CFG, numeric, scalar globals, explicit heap, pointer globals and arithmetic-zero cases, validates independent sidecar publication and clean-directory execution, and requires unsupported
 arrays to fail without a DLL/sidecar. The Linux compiler CI lane installs .NET 10 and runs the tests
 without skipping unavailable CLR execution. The JVM testing lane separately uses .NET 10 to
 execute raw LLVM cyclic-phi, sparse-switch/select and floating predicate fixtures as real managed PE.
@@ -88,7 +100,8 @@ failed with `dotnet: unsupported scalar type ptr` before producing a CIL stream 
 
 The integrated K/N CLI and all four compiler CI jobs were later verified on the final CLR01 PR
 [#268](https://github.com/pyrlyn/zkotlin/pull/268) ([CI](https://github.com/pyrlyn/zkotlin/actions/runs/47163223546));
-CLR01 was merged and #254 closed. CLR02 broad regression validation is tracked separately in #255.
+CLR01 was merged and #254 closed. CLR02 was also merged in [#269](https://github.com/pyrlyn/zkotlin/pull/269)
+([CI](https://github.com/pyrlyn/zkotlin/actions/runs/47228340189)); #255 is closed. CLR03 is tracked in #256.
 
 ## Stages
 

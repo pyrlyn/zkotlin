@@ -5,21 +5,30 @@ import zkotlin.jvm.*
 
 /**
  * Scalar CLR lane: the shared LLVM program IR, without the native C runtime or collector.
- * Only reachable scalar methods are lowered. Every LLVM SSA value and nonescaping scalar
- * alloca has a CLI local; the evaluation stack is empty at instruction/block boundaries.
+ * Only reachable supported methods are lowered. Every LLVM SSA value and nonescaping scalar
+ * alloca has a CLI local; heap pointers are distinct checked logical handles. The evaluation
+ * stack is empty at instruction/block boundaries.
  * The textual protocol is an internal CIL instruction stream, not C# source.
  */
 class CilBackend(ir: String) {
-    private val module = try { IrParser(ir).parse() } catch (e: CompileError) {
+    private val module = try { IrParser(ir, distinguishZero = true, strictMemory = true).parse() } catch (e: CompileError) {
         throw CompileError("dotnet: ${e.message}")
     }
     private val methods = linkedMapOf<String, Int>()
+    // Nonescaping scalars use direct static fields. Address-taken/aggregate
+    // globals instead use one logical allocation, rooted by a ptr field.
+    private class Field(val g: LGlobal, val logical: Boolean)
+    private val fields = linkedMapOf<String, Field>()
+    private val fieldIds = HashMap<String, Int>()
+    private val logicalGlobals = linkedSetOf<String>()
+    private var usesMemory = false
     private val lowered = ArrayList<String>()
     private fun fail(message: String): Nothing = throw CompileError("dotnet: $message")
     private fun ty(t: LType): String = when (t) {
         is IntT -> when (t.bits) { 1, 8, 16, 32 -> "i4"; 64 -> "i8"; else -> fail("unsupported integer width ${t.bits}") }
         FloatT -> "r4"
         DoubleT -> "r8"
+        PtrT -> "ptr"
         VoidT -> "void"
         else -> fail("unsupported scalar type $t")
     }
@@ -29,6 +38,261 @@ class CilBackend(ir: String) {
         ?: fail("no definition for @$name")
     private fun id(name: String): Int = methods.getOrPut(name) { methods.size + 1 }
 
+    private fun scalarFieldType(t: LType): Boolean =
+        t === FloatT || t === DoubleT || t is IntT && t.bits in listOf(1, 8, 16, 32, 64)
+
+    private fun globalId(name: String, logical: Boolean): Int {
+        val g = module.globals[name] ?: fail("unknown global @$name")
+        if (g.init == null) fail("unsupported global @$name")
+        if (!logical && !scalarFieldType(g.ty)) fail("unsupported direct global type @$name")
+        val old = fields[name]
+        if (old != null && old.logical != logical) fail("inconsistent global representation @$name")
+        return fieldIds.getOrPut(name) { fields.size.also { fields[name] = Field(g, logical) } }
+    }
+
+    // Classify based on reachable program instructions and transitive static
+    // initializers before assigning any field. A global cannot have both a
+    // direct scalar field and an independently mutable logical address.
+    private fun classifyGlobals() {
+        val seen = HashSet<String>()
+        val todo = arrayListOf("k.init.globals", "k.main")
+        fun visit(v: LValue) {
+            when (v) {
+                is GlobalRef -> if (module.globals.containsKey(v.name)) logicalGlobals.add(v.name)
+                is CAgg -> v.elems.forEach { visit(it.v) }
+                is CExpr -> v.args.forEach { visit(it.v) }
+                else -> Unit
+            }
+        }
+        var n = 0
+        while (n < todo.size) {
+            val name = todo[n++]
+            if (!seen.add(name)) continue
+            val f = module.funcs[name] ?: continue
+            for (b in f.blocks) for (i in b.insts) {
+                val callee = (i.callee as? GlobalRef)?.name
+                if (callee != null && callee.startsWith("k.")) todo.add(callee)
+                for ((k, v) in i.ops.withIndex()) {
+                    // Compiler-emitted static print/panic literal projections do
+                    // not escape into the runtime. If also used elsewhere, the
+                    // literal shortcut will reject that alias instead.
+                    if (callee == "rt_print_str" || callee == "rt_panic") continue
+                    val address = i.op == "load" && k == 0 || i.op == "store" && k == 1
+                    val global = (v.v as? GlobalRef)?.name?.let { module.globals[it] }
+                    val accessType = if (i.op == "load") i.ty else i.ops.firstOrNull()?.t
+                    if (address && global != null && accessType != null &&
+                        scalarFieldType(global.ty) && same(global.ty, accessType)) continue
+                    visit(v.v)
+                }
+                for ((v, _) in i.incoming) visit(v)
+            }
+        }
+        // Pointer relocation dependencies can be cyclic. Walk a growing set
+        // once and allocate every identity before initializing any content.
+        var k = 0
+        while (k < logicalGlobals.size) {
+            val name = logicalGlobals.elementAt(k++)
+            module.globals[name]?.init?.let { visit(it) }
+        }
+        for (name in logicalGlobals) globalId(name, logical = true)
+        if (logicalGlobals.isNotEmpty()) usesMemory = true
+    }
+
+    private fun memoryType(t: LType, error: (String) -> Nothing): String = when (t.r()) {
+        is IntT -> when ((t.r() as IntT).bits) {
+            1, 8 -> "i8"; 16 -> "i16"; 32 -> "i32"; 64 -> "i64"
+            else -> error("unsupported memory integer width $t")
+        }
+        PtrT -> "ptr"
+        FloatT -> "r4"
+        DoubleT -> "r8"
+        else -> error("unsupported memory value type $t")
+    }
+
+    private fun layoutSize(t: LType, error: (String) -> Nothing): Long {
+        val cap = Int.MAX_VALUE.toLong()
+        fun add(a: Long, b: Long): Long {
+            if (a < 0 || b < 0 || a > cap - b) error("logical layout exceeds byte-array limit")
+            return a + b
+        }
+        fun mul(a: Long, b: Long): Long {
+            if (a < 0 || b < 0 || b != 0L && a > cap / b) error("logical layout exceeds byte-array limit")
+            return a * b
+        }
+        fun align(a: Long, n: Int) = add(a, (n - (a % n)) % n)
+        return when (val r = t.r()) {
+            is IntT -> when (r.bits) { 1, 8, 16, 32, 64 -> sizeOf(r); else -> error("unsupported layout type $r") }
+            PtrT, FloatT, DoubleT -> sizeOf(r)
+            is ArrayT -> mul(r.n, layoutSize(r.elem, error))
+            is StructT -> {
+                var offset = 0L
+                for (f in r.fields) {
+                    val size = layoutSize(f, error)
+                    if (!r.packed) offset = align(offset, alignOf(f))
+                    offset = add(offset, size)
+                }
+                if (r.packed) offset else align(offset, alignOf(r))
+            }
+            else -> error("unsupported logical layout type $r")
+        }
+    }
+
+    private fun constantOffset(element: LType, indices: List<TV>, error: (String) -> Nothing): Long {
+        var t = element
+        var offset = 0L
+        fun add(a: Long, b: Long): Long {
+            if (b > 0 && a > Long.MAX_VALUE - b || b < 0 && a < Long.MIN_VALUE - b)
+                error("logical constant GEP overflow")
+            return a + b
+        }
+        fun multiply(a: Long, b: Long): Long {
+            if (b < 0 || b != 0L && (a > Long.MAX_VALUE / b || a < Long.MIN_VALUE / b))
+                error("logical constant GEP overflow")
+            return a * b
+        }
+        for ((n, index) in indices.withIndex()) {
+            val x = (index.v as? CInt)?.v ?: error("nonconstant global GEP")
+            val w = (index.t as? IntT)?.bits ?: error("noninteger global GEP index")
+            if (w !in listOf(1, 8, 16, 32, 64)) error("unsupported global GEP index width $w")
+            val idx = if (w == 64) x else (x shl (64 - w)) shr (64 - w)
+            if (n > 0 && t.r() is StructT) {
+                val struct = t.r() as StructT
+                layoutSize(struct, error)
+                if (idx < 0 || idx >= struct.fields.size) error("invalid struct field $idx")
+                offset = add(offset, fieldOffset(struct, idx.toInt()))
+                t = struct.fields[idx.toInt()]
+            } else {
+                if (n > 0) {
+                    val arr = t.r() as? ArrayT ?: error("unsupported global GEP indexing into $t")
+                    t = arr.elem
+                }
+                offset = add(offset, multiply(idx, layoutSize(t, error)))
+            }
+        }
+        return offset
+    }
+
+    private fun StringBuilder.emitPointerConstant(v: LValue, error: (String) -> Nothing) {
+        when (v) {
+            is GlobalRef -> {
+                if (v.name !in logicalGlobals) error("unsupported global address @${v.name}")
+                appendLine("ldglob ${globalId(v.name, logical = true)}")
+            }
+            is CExpr -> {
+                if (v.op != "getelementptr" || v.srcElem == null || v.args.firstOrNull()?.t !== PtrT)
+                    error("unsupported pointer constant $v")
+                emitPointerConstant(v.args[0].v, error)
+                appendLine("ldc8 ${constantOffset(v.srcElem, v.args.drop(1), error)}")
+                appendLine("memoffset")
+            }
+            is CSpecial -> if (v.spelling == "null") appendLine("ldnull") else error("unsupported pointer constant $v")
+            else -> error("unsupported pointer constant $v")
+        }
+    }
+
+    private fun StringBuilder.emitScalarConstant(t: LType, v: LValue, error: (String) -> Nothing) {
+        when (v) {
+            is CInt -> {
+                val width = (t.r() as? IntT)?.bits ?: error("integer initializer for $t")
+                if (width == 64) appendLine("ldc8 ${v.v}")
+                else if (width in listOf(1, 8, 16, 32)) {
+                    val value = if (width < 32) v.v.toInt() and ((1 shl width) - 1) else v.v.toInt()
+                    appendLine("ldc4 $value")
+                } else error("unsupported initializer width $width")
+            }
+            is CFloat -> when (t.r()) {
+                FloatT -> appendLine("ldc_r4 ${v.v.toFloat().toRawBits()}")
+                DoubleT -> appendLine("ldc_r8 ${v.v.toRawBits()}")
+                else -> error("floating initializer for $t")
+            }
+            else -> if (t.r() === PtrT) emitPointerConstant(v, error) else error("unsupported initializer $v")
+        }
+    }
+
+    private fun StringBuilder.emitGlobalInit(field: Field, id: Int) {
+        val g = field.g
+        val err: (String) -> Nothing = { fail("global @${g.name}: $it") }
+        fun address(offset: Long) {
+            appendLine("ldglob $id")
+            if (offset != 0L) { appendLine("ldc8 $offset"); appendLine("memoffset") }
+        }
+        fun init(t: LType, value: LValue, offset: Long) {
+            if (value === CZero || t.r() === PtrT && value is CSpecial && value.spelling == "null") return
+            when (value) {
+                is CAgg -> when (val r = t.r()) {
+                    is StructT -> {
+                        if (value.elems.size != r.fields.size) err("struct initializer arity")
+                        for ((k, e) in value.elems.withIndex()) {
+                            if (!same(e.t, r.fields[k])) err("struct initializer type mismatch")
+                            init(r.fields[k], e.v, offset + fieldOffset(r, k))
+                        }
+                    }
+                    is ArrayT -> {
+                        if (value.elems.size.toLong() != r.n) err("array initializer arity")
+                        val stride = layoutSize(r.elem, err)
+                        for ((k, e) in value.elems.withIndex()) {
+                            if (!same(e.t, r.elem)) err("array initializer type mismatch")
+                            init(r.elem, e.v, offset + k * stride)
+                        }
+                    }
+                    else -> err("aggregate initializer for $t")
+                }
+                is CBytes -> {
+                    val array = t.r() as? ArrayT ?: err("byte initializer is not an array")
+                    if (!same(array.elem, IntT(8)) || array.n != value.bytes.size.toLong()) err("byte initializer length/type mismatch")
+                    // Chunk constant strings so large byte initializers cannot
+                    // exceed CLI user-string limits or balloon one stack item.
+                    for (start in value.bytes.indices step 4096) {
+                        val end = minOf(value.bytes.size, start + 4096)
+                        val hex = value.bytes.copyOfRange(start, end).joinToString("") { (it.toInt() and 255).toString(16).padStart(2, '0') }
+                        val wire = hex.encodeToByteArray().joinToString("") { (it.toInt() and 255).toString(16).padStart(2, '0') }
+                        address(offset + start); appendLine("ldstr $wire"); appendLine("meminitbytes")
+                    }
+                }
+                else -> {
+                    address(offset)
+                    emitScalarConstant(t, value, err)
+                    appendLine("memwrite_${memoryType(t, err)}")
+                }
+            }
+        }
+        val value = g.init ?: err("undefined")
+        if (field.logical) init(g.ty, value, 0)
+        else if (value !== CZero) {
+            emitScalarConstant(g.ty, value, err)
+            appendLine("stglob $id")
+        }
+    }
+
+    private fun validateMemoryLayout() {
+        val arch = module.targetTriple?.substringBefore('-')
+        if (arch != null && arch !in listOf("x86_64", "aarch64", "arm64"))
+            fail("unsupported logical-memory target triple ${module.targetTriple}")
+        val layout = module.dataLayout ?: return
+        val parts = layout.split('-')
+        if (parts.firstOrNull() != "e") fail("logical memory requires little-endian data layout")
+        // The shared layout helper is intentionally the fixed 64-bit scalar ABI.
+        // Refuse overrides that would change it instead of silently host-laying out.
+        for (part in parts.drop(1)) {
+            val key = part.substringBefore(':')
+            val args = part.split(':').drop(1)
+            when {
+                key == "p" || key == "p0" -> if (args.take(2) != listOf("64", "64") ||
+                    args.size >= 4 && args[3] != "64") fail("unsupported pointer data layout $part")
+                key.matches(Regex("[if][0-9]+")) -> {
+                    val width = key.drop(1).toIntOrNull() ?: fail("invalid scalar layout $part")
+                    val align = when (width) { 1, 8 -> 8; 16 -> 16; 32 -> 32; 64 -> 64; else -> null }
+                    if (align != null && args.firstOrNull() != align.toString()) fail("unsupported scalar data layout $part")
+                }
+                key == "a" -> if (args.firstOrNull() != "0") fail("unsupported aggregate alignment $part")
+                key.startsWith("p") && key.drop(1).all { it.isDigit() } -> Unit // nondefault ptr types are rejected
+                key in listOf("m") || key.startsWith("n") || key.startsWith("S") || key.startsWith("v") || key.startsWith("F") -> Unit
+                key in listOf("A0", "P0", "G0") -> Unit
+                else -> fail("unsupported logical-memory data layout $part")
+            }
+        }
+    }
+
     fun generate(): String {
         for (name in listOf("k.init.globals", "k.main")) {
             val f = fn(name)
@@ -37,20 +301,49 @@ class CilBackend(ir: String) {
         }
         // The CLR entry calls the same initializer then source-level main as the native entry.
         // Rust-style argv/leak-check/native cleanup is not part of the scalar CLR ABI.
-        lowered += "method 0 Main void - -\ncall ${id("k.init.globals")}\ncall ${id("k.main")}\nret\nend\n"
+        classifyGlobals()
         var n = 0
         while (n < methods.size) {
             val name = methods.keys.elementAt(n++)
             lowered += Lower(fn(name), methods.getValue(name)).generate()
         }
-        return "zkotlin-cil-v1\n" + lowered.joinToString("")
+        if (usesMemory) validateMemoryLayout()
+        return buildString {
+            appendLine("zkotlin-cil-v1")
+            if (usesMemory) appendLine("memory")
+            for ((idx, field) in fields.values.withIndex())
+                appendLine("field $idx ${if (field.logical) "ptr" else ty(field.g.ty)}")
+            appendLine("method 0 Main void - -")
+            // Allocate every logical global before any pointer relocation, then
+            // initialize all bytes and freeze constants before source init.
+            for ((idx, field) in fields.values.withIndex()) if (field.logical) {
+                val size = layoutSize(field.g.ty) { fail("global @${field.g.name}: $it") }
+                appendLine("ldc8 $size")
+                appendLine("memglobal")
+                appendLine("stglob $idx")
+            }
+            for ((idx, field) in fields.values.withIndex()) emitGlobalInit(field, idx)
+            for ((idx, field) in fields.values.withIndex()) if (field.logical && field.g.isConst) {
+                appendLine("ldglob $idx")
+                appendLine("memfreeze")
+            }
+            appendLine("call ${id("k.init.globals")}")
+            appendLine("call ${id("k.main")}")
+            appendLine("ret")
+            appendLine("end")
+            append(lowered.joinToString(""))
+        }
     }
 
     private inner class Lower(val f: LFunc, val methodId: Int) {
         val code = StringBuilder()
         val locals = ArrayList<LType>()
         val slots = HashMap<String, Int>()
-        val allocations = HashMap<String, Int>()
+        val allocations = HashMap<String, Int>() // nonescaping direct scalar slots
+        val logicalAllocas = HashSet<String>()
+        private var frameSlot: Int? = null
+        private var returnSlot: Int? = null
+        private var returnLabel: Int? = null
         val args = f.paramNames.withIndex().associate { it.value to it.index }
         val labels = f.blocks.withIndex().associate { it.value.name to it.index }
         private var nextLabel = f.blocks.size
@@ -106,7 +399,13 @@ class CilBackend(ir: String) {
                     DoubleT -> emit("ldc_r8 ${x.v.toRawBits()}")
                     else -> err(i, "floating constant has nonfloating type")
                 }
-                // Null/undef/poison collapse in the LLVM parser, so reject rather than interpret them.
+                is GlobalRef, is CExpr -> if (v.t === PtrT) {
+                    code.emitPointerConstant(x) { err(i, it) }
+                    usesMemory = true
+                } else err(i, "unsupported operand $v")
+                is CSpecial -> if (x.spelling == "null" && v.t === PtrT) emit("ldnull")
+                    else err(i, "unsupported operand $v")
+                // zeroinitializer is only supported for defined field initializers.
                 else -> err(i, "unsupported operand $v")
             }
         }
@@ -127,19 +426,75 @@ class CilBackend(ir: String) {
             if (v.t !== PtrT || !same(locals[a], valueType)) err(i, "mismatched scalar alloca access")
             return a
         }
+        private fun field(v: TV, valueType: LType, i: Inst, write: Boolean): Int? {
+            val name = (v.v as? GlobalRef)?.name ?: return null
+            val g = module.globals[name] ?: err(i, "unknown global @$name")
+            if (write && g.isConst) err(i, "write to constant global @$name")
+            if (name in logicalGlobals) return null
+            if (v.t !== PtrT || !same(g.ty, valueType) || g.init == null ||
+                g.init !is CInt && g.init !is CFloat && g.init !== CZero)
+                err(i, "unsupported global @$name")
+            return globalId(name, logical = false)
+        }
+        // Determine all alloca address uses before assigning direct locals.
+        // A nonescaping scalar in entry stays cheap; every aggregate,
+        // dynamically counted or address-taken allocation belongs to a frame.
+        private fun classifyAllocas() {
+            val defs = HashMap<String, LType>()
+            for ((b, block) in f.blocks.withIndex()) for (i in block.insts) if (i.op == "alloca") {
+                val name = i.res ?: err(i, "missing alloca result")
+                val t = i.srcElem ?: err(i, "missing alloca type")
+                defs[name] = t
+                if (b != 0 || i.ops.isNotEmpty() || !(scalarFieldType(t) || t === PtrT))
+                    logicalAllocas.add(name)
+            }
+            for (block in f.blocks) for (i in block.insts) {
+                for ((k, v) in i.ops.withIndex()) {
+                    val name = (v.v as? Local)?.name ?: continue
+                    val t = defs[name] ?: continue
+                    val direct = i.op == "load" && k == 0 && same(i.ty, t) ||
+                        i.op == "store" && k == 1 && same(i.ops[0].t, t)
+                    if (!direct) logicalAllocas.add(name)
+                }
+                for ((v, _) in i.incoming) {
+                    val name = (v as? Local)?.name ?: continue
+                    if (defs.containsKey(name)) logicalAllocas.add(name)
+                }
+                val callee = (i.callee as? Local)?.name
+                if (callee != null && defs.containsKey(callee)) logicalAllocas.add(callee)
+            }
+        }
+
+        private fun stackAlloca(i: Inst) {
+            val name = i.res ?: err(i, "missing alloca result")
+            if (name !in logicalAllocas) return
+            val frame = frameSlot ?: err(i, "missing logical frame")
+            val element = i.srcElem ?: err(i, "missing alloca type")
+            emit("ldloc $frame")
+            emit("ldc8 ${layoutSize(element, i)}")
+            if (i.ops.size > 1) err(i, "unsupported alloca arity")
+            i.ops.singleOrNull()?.let { count ->
+                val n = bits(count.t)
+                ty(count.t); load(count, i)
+                if (n != 64) emit("conv_u8")
+                emit("mul_ovf")
+            }
+            mem("memstack"); save(i)
+        }
         private fun branch(name: String, i: Inst): Int = labels[name] ?: err(i, "unknown branch target $name")
         private fun literal(v: TV, i: Inst): String {
             val e = v.v as? CExpr ?: err(i, "only static string literals supported")
             val name = (e.args.firstOrNull()?.v as? GlobalRef)?.name ?: err(i, "unsupported literal pointer")
             if (e.op != "getelementptr" || e.args.size != 3 || e.args[0].t !== PtrT ||
                 (e.args[1].v as? CInt)?.v != 0L || (e.args[2].v as? CInt)?.v != 1L) err(i, "unsupported literal projection")
+            if (name in logicalGlobals) err(i, "aliased string literal requires managed string runtime")
             val g = module.globals[name] ?: err(i, "unknown literal")
             val s = g.ty as? StructT ?: err(i, "unsupported string layout")
             val a = (g.init as? CAgg)?.elems ?: err(i, "unsupported string initializer")
             val b = (a.getOrNull(1)?.v as? CBytes)?.bytes ?: err(i, "unsupported string bytes")
             val arr = s.fields.getOrNull(1) as? ArrayT ?: err(i, "unsupported string array")
             // Native string literals carry a mutable-header representation with a static refcount.
-            // This lane cannot observe global mutations; recognize only the compiler's exact literal form.
+            // Aggregate globals cannot be mutated in this lane; recognize only the compiler's exact literal form.
             if (!name.matches(Regex("\\.s[0-9]+")) || (a.getOrNull(0)?.v as? CInt)?.v != 4611686018427387904L ||
                 s.fields.size != 2 || !same(s, e.srcElem ?: VoidT) ||
                 !same(s.fields[0], IntT(64)) || !same(arr.elem, IntT(8)) || arr.n != b.size.toLong() ||
@@ -152,6 +507,42 @@ class CilBackend(ir: String) {
             val hex = literal(v, i).encodeToByteArray().joinToString("") { (it.toInt() and 255).toString(16).padStart(2, '0') }
             emit("ldstr ${hex.ifEmpty { "-" }}")
             emit("printstr")
+        }
+        private fun mem(op: String) { usesMemory = true; emit(op) }
+        private fun memoryType(t: LType, i: Inst): String = this@CilBackend.memoryType(t) { err(i, it) }
+        private fun directAlloca(v: TV): Boolean {
+            val name = (v.v as? Local)?.name ?: return false
+            return name in allocations
+        }
+        private fun layoutSize(t: LType, i: Inst): Long = this@CilBackend.layoutSize(t) { err(i, it) }
+        private fun gep(i: Inst) {
+            var t = i.srcElem ?: err(i, "missing getelementptr layout")
+            val base = i.ops.firstOrNull() ?: err(i, "missing getelementptr base")
+            if (base.t !== PtrT) err(i, "getelementptr base is not ptr")
+            load(base, i)
+            emit("ldc8 0")
+            for ((n, index) in i.ops.drop(1).withIndex()) {
+                if (n > 0 && t.r() is StructT) {
+                    val struct = t.r() as StructT
+                    layoutSize(struct, i) // validate all fields before shared layout helpers
+                    val k = (index.v as? CInt)?.v ?: err(i, "nonconstant struct field")
+                    if (k < 0 || k >= struct.fields.size) err(i, "invalid struct field $k")
+                    emit("ldc8 ${fieldOffset(struct, k.toInt())}")
+                    t = struct.fields[k.toInt()]
+                } else {
+                    if (n > 0) {
+                        val arr = t.r() as? ArrayT ?: err(i, "unsupported getelementptr indexing into $t")
+                        t = arr.elem
+                    }
+                    val width = bits(index.t)
+                    ty(index.t)
+                    load(index, i); signed(width)
+                    if (width != 64) emit("conv_i8")
+                    emit("ldc8 ${layoutSize(t, i)}"); emit("mul_ovf")
+                }
+                emit("add_ovf")
+            }
+            mem("memoffset"); save(i)
         }
         private fun fp(t: LType, i: Inst): String = when (t) {
             FloatT -> "r4"; DoubleT -> "r8"; else -> err(i, "expected floating type")
@@ -207,6 +598,15 @@ class CilBackend(ir: String) {
                 "rt_print_str" -> { if (i.ops.size != 1 || i.ty !== VoidT || i.ops[0].t !== PtrT) err(i, "bad print signature"); printLiteral(i.ops[0], i) }
                 "rt_print_i64" -> { if (i.ops.size != 1 || !same(i.ops[0].t, IntT(64)) || i.ty !== VoidT) err(i, "bad print signature"); load(i.ops[0], i); emit("printi8") }
                 "rt_newline" -> { if (i.ops.isNotEmpty() || i.ty !== VoidT) err(i, "bad newline signature"); emit("newline") }
+                "rt_alloc" -> {
+                    if (i.ty !== PtrT || i.ops.size != 1 || !same(i.ops[0].t, IntT(64))) err(i, "bad allocation signature")
+                    load(i.ops[0], i); mem("memalloc")
+                }
+                "rt_free" -> {
+                    if (i.ty !== VoidT || i.ops.size != 2 || i.ops[0].t !== PtrT || !same(i.ops[1].t, IntT(64)))
+                        err(i, "bad free signature")
+                    i.ops.forEach { load(it, i) }; mem("memfree")
+                }
                 "rt_panic" -> {
                     if (i.ops.size != 1 || i.ty !== VoidT || i.ops[0].t !== PtrT ||
                         literal(i.ops[0], i) != "ArithmeticException: / by zero") err(i, "unsupported panic")
@@ -228,25 +628,32 @@ class CilBackend(ir: String) {
             if (i.ty !== VoidT) save(i)
         }
         private fun generateInst(i: Inst, block: Block) {
+            if (i.atomicAccess || i.volatileAccess) err(i, "atomic/volatile memory access is not supported")
             when (i.op) {
-                "alloca", "phi" -> Unit // allocated in advance; phi values are copied on predecessor edges
+                "alloca" -> stackAlloca(i) // direct scalar slots allocated in advance
+                "phi" -> Unit // copied on predecessor edges
                 "store" -> {
                     val v = i.ops[0]; val ptr = i.ops[1]
-                    val global = (ptr.v as? GlobalRef)?.name?.let { module.globals[it] }
-                    // The frontend can initialize unused scalar stdlib globals even
-                    // when all of their consumers are unreachable (e.g. kt_parseOk
-                    // when resolving numeric conversions). Ignore only pure scalar
-                    // constant stores in the initializer: every subsequent global
-                    // load, escape or mutation is still rejected by this backend.
-                    if (f.name == "k.init.globals" && global != null && ptr.t === PtrT &&
-                        !global.isConst && global.init != null && same(v.t, global.ty) &&
-                        (v.v is CInt && v.t is IntT || v.v is CFloat && (v.t === FloatT || v.t === DoubleT))) {
-                        ty(v.t)
-                    } else {
+                    val g = field(ptr, v.t, i, write = true)
+                    if (g != null) { load(v, i); emit("stglob $g") }
+                    else if (directAlloca(ptr)) {
                         val a = address(ptr, v.t, i); load(v, i); emit("stloc $a")
+                    } else {
+                        load(ptr, i); load(v, i); mem("memwrite_${memoryType(v.t, i)}")
                     }
                 }
-                "load" -> { emit("ldloc ${address(i.ops[0], i.ty, i)}"); save(i) }
+                "load" -> {
+                    val ptr = i.ops[0]
+                    val g = field(ptr, i.ty, i, write = false)
+                    if (g != null) emit("ldglob $g")
+                    else if (directAlloca(ptr)) emit("ldloc ${address(ptr, i.ty, i)}")
+                    else {
+                        load(ptr, i); mem("memread_${memoryType(i.ty, i)}")
+                        if (i.ty is IntT) normalize(bits(i.ty))
+                    }
+                    save(i)
+                }
+                "getelementptr" -> gep(i)
                 "add", "sub", "mul", "and", "or", "xor" -> {
                     val n = bits(i.ty)
                     i.ops.forEach { load(it, i) }; emit(i.op); normalize(n); save(i)
@@ -284,6 +691,14 @@ class CilBackend(ir: String) {
                     emit("conv_${fp(i.ty, i)}"); save(i)
                 }
                 "icmp" -> {
+                    if (i.ops.any { it.t === PtrT }) {
+                        if (i.ops.any { it.t !== PtrT } || i.pred !in listOf("eq", "ne"))
+                            err(i, "unsupported logical pointer comparison")
+                        i.ops.forEach { load(it, i) }; emit("ptr_eq")
+                        if (i.pred == "ne") boolNot()
+                        save(i)
+                        return
+                    }
                     i.ops.forEach { load(it, i); if (i.pred.startsWith("s")) signed(bits(it.t)) }
                     val op = when (i.pred) {
                         "eq", "ne" -> "ceq"
@@ -346,22 +761,49 @@ class CilBackend(ir: String) {
                         err(i, "unsupported unreachable")
                     // Recognized divzero emits a terminating managed throw.
                 }
-                "ret" -> { if (i.ops.isEmpty()) { if (f.ret !== VoidT) err(i, "missing return") }
-                    else { if (!same(i.ops[0].t, f.ret)) err(i, "wrong return type"); load(i.ops[0], i) }; emit("ret") }
+                "ret" -> {
+                    if (i.ops.isEmpty()) { if (f.ret !== VoidT) err(i, "missing return") }
+                    else {
+                        if (!same(i.ops[0].t, f.ret)) err(i, "wrong return type")
+                        load(i.ops[0], i)
+                        returnSlot?.let { emit("stloc $it") }
+                    }
+                    val target = returnLabel
+                    if (target == null) emit("ret") else emit("leave $target")
+                }
                 else -> err(i, "unsupported instruction '${i.op}'")
             }
         }
         fun generate(): String {
             if (f.varargs || f.params.any { ty(it) == "void" }) fail("unsupported signature @${f.name}")
             ty(f.ret)
-            for ((b, block) in f.blocks.withIndex()) for (i in block.insts) {
+            classifyAllocas()
+            for (block in f.blocks) for (i in block.insts) {
                 val r = i.res ?: continue
                 located(i) {
                     if (i.op == "alloca") {
-                        if (b != 0 || i.ops.isNotEmpty()) err(i, "dynamic/non-entry alloca unsupported")
-                        allocations[r] = local(i.srcElem ?: err(i, "missing alloca type"))
+                        if (r in logicalAllocas) {
+                            layoutSize(i.srcElem ?: err(i, "missing alloca type"), i)
+                            slots[r] = local(PtrT)
+                        } else allocations[r] = local(i.srcElem ?: err(i, "missing alloca type"))
                     } else slots[r] = local(i.ty)
                 }
+            }
+            // Private finally region covers every LLVM block with a logical
+            // frame. Return values are saved before leave; exceptional unwind
+            // runs the same cleanup. This is not general Kotlin EH lowering.
+            var tryStart: Int? = null
+            var tryEnd: Int? = null
+            var handlerStart: Int? = null
+            var handlerEnd: Int? = null
+            if (logicalAllocas.isNotEmpty()) {
+                frameSlot = local(IntT(64))
+                if (f.ret !== VoidT) returnSlot = local(f.ret)
+                tryStart = freshLabel(); tryEnd = freshLabel()
+                handlerStart = freshLabel(); handlerEnd = freshLabel()
+                returnLabel = handlerEnd
+                mem("membeginframe"); emit("stloc $frameSlot")
+                emit("label $tryStart")
             }
             // Validate phi placement and incoming predecessor sets independently of
             // emission, including blocks with no predecessor and duplicate edges.
@@ -385,6 +827,16 @@ class CilBackend(ir: String) {
                 }
                 emit("label $b")
                 for (i in block.insts) located(i) { generateInst(i, block) }
+            }
+            if (tryStart != null) {
+                emit("label $tryEnd")
+                emit("label $handlerStart")
+                emit("ldloc $frameSlot"); mem("memendframe")
+                emit("endfinally")
+                emit("label $handlerEnd")
+                returnSlot?.let { emit("ldloc $it") }
+                emit("ret")
+                emit("finally $tryStart $tryEnd $handlerStart $handlerEnd")
             }
             fun types(ts: List<LType>) = ts.joinToString(",") { ty(it) }.ifEmpty { "-" }
             // Numeric generated private method identifiers avoid collisions/escaping in the wire protocol.
