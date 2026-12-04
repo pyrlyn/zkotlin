@@ -49,8 +49,19 @@ for g in $gcs; do
   for t in native/gc/c/tests/kt/*.kt; do
     n=$(basename "$t" .kt); exp=$(cat "native/gc/c/tests/kt/$n.out")
     if grep -q '^// gc-needs: cycles' "$t" && ! has cycles; then echo "SKIP gc $g $n (no cycle collection)"; continue; fi
-    if "$NKC" --gc="$g" "$t" -o "$out/$g.$n" 2>"$out/$g.$n.err" && [ "$("$out/$g.$n" 2>&1)" = "$exp" ]; then echo "PASS gc $g $n"
-    else echo "FAIL gc $g $n"; head -5 "$out/$g.$n.err"; fail=1; fi
+    if "$NKC" --gc="$g" "$t" -o "$out/$g.$n" 2>"$out/$g.$n.err"; then
+      got=$("$out/$g.$n" 2>&1); rc=$?
+      if [ "$rc" -eq 0 ] && [ "$got" = "$exp" ]; then echo "PASS gc $g $n"
+      else
+        echo "FAIL gc $g $n (runtime rc=$rc)"
+        printf 'expected: %s\nactual: %s\n' "$exp" "$got" | head -20
+        fail=1
+      fi
+    else
+      echo "FAIL gc $g $n (compile)"
+      head -5 "$out/$g.$n.err"
+      fail=1
+    fi
     if has precise; then
       "$NKC" --gc="$g" --leak-check "$t" -o "$out/$g.$n.lc" 2>/dev/null; got=$("$out/$g.$n.lc" 2>"$out/$g.$n.lcerr"); rc=$?
       if [ $rc -eq 0 ] && [ "$got" = "$exp" ] && grep -q "leak-check: OK" "$out/$g.$n.lcerr"; then echo "PASS gc-leaks $g $n"
