@@ -42,7 +42,7 @@ diff -u "$root/compiler/tests/dotnet/globalptr.out" "$tmp/globalptr.out"
 "$nkc" --target dotnet "$root/compiler/tests/dotnet/primitive.kt" -o "$tmp/primitive.dll"
 dotnet "$tmp/primitive.dll" > "$tmp/primitive.out"
 diff -u "$root/compiler/tests/dotnet/primitive.out" "$tmp/primitive.out"
-for fixture in strings surrogate format; do
+for fixture in strings surrogate format refarrays; do
     "$nkc" --target dotnet "$root/compiler/tests/dotnet/$fixture.kt" -o "$tmp/$fixture.dll"
     dotnet "$tmp/$fixture.dll" > "$tmp/$fixture.out"
     diff -u "$root/compiler/tests/dotnet/$fixture.out" "$tmp/$fixture.out"
@@ -91,11 +91,25 @@ fi
 test ! -s "$tmp/negative.out"
 grep -q 'System.ArgumentException: Negative array size' "$tmp/negative.err"
 
+# Array<T> uses a checked List ABI rather than primitive array storage.
+for index in -1 1; do
+    cat > "$tmp/refbounds.kt" <<EOF
+fun at(a: Array<String>, i: Int): String = a[i]
+fun main() { println(at(arrayOf("value"), $index)) }
+EOF
+    "$nkc" --target dotnet "$tmp/refbounds.kt" -o "$tmp/refbounds-$index.dll"
+    if (ulimit -c 0; dotnet "$tmp/refbounds-$index.dll") > "$tmp/refbounds.out" 2> "$tmp/refbounds.err"; then
+        echo "reference array bounds unexpectedly returned" >&2; exit 1
+    fi
+    test ! -s "$tmp/refbounds.out"
+    grep -q "System.IndexOutOfRangeException: Index $index out of bounds for length 1" "$tmp/refbounds.err"
+done
+
 # Independent BCL-only memory contract test in disposable scratch.
 contract="$tmp/contract/compiler"
 mkdir -p "$contract/tests/dotnet/memory" "$contract/runtime/dotnet/memory"
 cp "$root/compiler/tests/dotnet/memory/"{Program.cs,Benchmark.cs,FormatOracle.cs,MemoryTests.csproj,NuGet.Config} "$contract/tests/dotnet/memory/"
-cp "$root/compiler/runtime/dotnet/memory/"{LogicalMemory.cs,LogicalStrings.cs,LogicalFormatting.cs} "$contract/runtime/dotnet/memory/"
+cp "$root/compiler/runtime/dotnet/memory/"{LogicalMemory.cs,LogicalStrings.cs,LogicalFormatting.cs,LogicalLists.cs} "$contract/runtime/dotnet/memory/"
 dotnet build "$contract/tests/dotnet/memory/MemoryTests.csproj" --configuration Release --disable-build-servers --nologo -o "$tmp/memory-test"
 dotnet "$tmp/memory-test/MemoryTests.dll"
 # Differential byte-for-byte check of native vs managed float formatting.

@@ -13,5 +13,6 @@
     <Compile Include="../../../runtime/dotnet/memory/LogicalMemory.cs" Link="LogicalMemory.cs" />
     <Compile Include="../../../runtime/dotnet/memory/LogicalStrings.cs" Link="LogicalStrings.cs" />
     <Compile Include="../../../runtime/dotnet/memory/LogicalFormatting.cs" Link="LogicalFormatting.cs" />
+    <Compile Include="../../../runtime/dotnet/memory/LogicalLists.cs" Link="LogicalLists.cs" />
   </ItemGroup>
 </Project>

@@ -148,9 +148,11 @@ public sealed partial class LogicalMemory
     public void RetainPlain(long pointer)
     {
         if (pointer == 0) return;
-        var a = BuilderOwner(pointer);
+        var a = Find(pointer);
+        if (Index(pointer) != 0 || a.Kind is not (AllocationKind.Builder or AllocationKind.ScalarList or AllocationKind.StringList))
+            throw new InvalidOperationException("invalid logical plain reference");
         long count = BinaryPrimitives.ReadInt64LittleEndian(a.Bytes);
-        if (count <= 0) throw new InvalidOperationException("invalid builder refcount");
+        if (count <= 0) throw new InvalidOperationException("invalid logical plain refcount");
         BinaryPrimitives.WriteInt64LittleEndian(a.Bytes, checked(count + 1));
     }
 

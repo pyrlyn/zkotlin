@@ -371,6 +371,57 @@ class CilBackend(ir: String) {
         val slots = HashMap<String, Int>()
         val allocations = HashMap<String, Int>() // nonescaping direct scalar slots
         val logicalAllocas = HashSet<String>()
+        private val listPacks = HashSet<String>()
+        private val listUnpacks = HashSet<String>()
+        private fun callName(i: Inst) = (i.callee as? GlobalRef)?.name
+        private fun localName(v: LValue) = (v as? Local)?.name
+
+        // The frontend erases List element references to i64 at a narrow ABI
+        // boundary. Never interpret arbitrary integer data as a logical pointer.
+        // Each erased SSA value must be local to an explicit List bridge.
+        private fun classifyListBridges() {
+            val insts = f.blocks.flatMap { it.insts }
+            if (insts.none { it.op == "ptrtoint" || it.op == "inttoptr" }) return
+            val definitions = insts.mapNotNull { i -> i.res?.let { it to i } }.toMap()
+            data class Use(val instruction: Inst, val operand: Int)
+            val uses = HashMap<String, MutableList<Use>>()
+            fun scan(v: LValue, user: Inst, operand: Int) {
+                when (v) {
+                    is Local -> uses.getOrPut(v.name) { arrayListOf() }.add(Use(user, operand))
+                    is CExpr -> v.args.forEach { scan(it.v, user, -1) }
+                    is CAgg -> v.elems.forEach { scan(it.v, user, -1) }
+                    else -> Unit
+                }
+            }
+            for (i in insts) {
+                i.ops.forEachIndexed { n, v -> scan(v.v, i, n) }
+                i.incoming.forEach { scan(it.first, i, -1) }
+                i.callee?.let { scan(it, i, -1) }
+            }
+            for (i in insts.filter { it.op == "ptrtoint" }) {
+                val r = i.res ?: err(i, "unsupported instruction 'ptrtoint'")
+                val destinations = uses[r].orEmpty()
+                if (!same(i.ty, IntT(64)) || i.ops.singleOrNull()?.t !== PtrT || destinations.size != 1 ||
+                    destinations.any { (u, n) -> u.op != "call" ||
+                        !(callName(u) == "rt_list_add" && n == 1 || callName(u) == "rt_list_set" && n == 2) })
+                    err(i, "unsupported instruction 'ptrtoint' outside direct List slot")
+                listPacks.add(r)
+            }
+            for (i in insts.filter { it.op == "inttoptr" }) {
+                val operand = i.ops.singleOrNull() ?: err(i, "unsupported instruction 'inttoptr'")
+                val name = localName(operand.v) ?: err(i, "unsupported instruction 'inttoptr'")
+                val source = definitions[name] ?: err(i, "unsupported instruction 'inttoptr'")
+                if (i.ty !== PtrT || !same(operand.t, IntT(64)) || source.op != "call" ||
+                    callName(source) !in listOf("rt_list_get", "rt_list_set") ||
+                    uses[name].orEmpty().size != 1 || uses[name].orEmpty().any { (u, n) -> u.op != "inttoptr" || n != 0 })
+                    err(i, "unsupported instruction 'inttoptr' outside direct List slot")
+                listUnpacks.add(name)
+            }
+            for (i in insts.filter { callName(it) == "rt_list_set" }) {
+                if ((localName(i.ops.getOrNull(2)?.v ?: continue) in listPacks) != (i.res in listUnpacks))
+                    err(i, "mismatched List slot bridge on set")
+            }
+        }
         private var frameSlot: Int? = null
         private var returnSlot: Int? = null
         private var returnLabel: Int? = null
@@ -631,6 +682,24 @@ class CilBackend(ir: String) {
                 "rt_str_cmp" -> runtime(i, "memstrcmp", IntT(32), PtrT, PtrT)
                 "rt_str_hash" -> runtime(i, "memstrhash", IntT(32), PtrT)
                 "rt_retain" -> runtime(i, "memretainplain", VoidT, PtrT)
+                "rt_list_new" -> {
+                    if (i.ty !== PtrT || i.ops.size != 1 || i.ops[0].t !== PtrT)
+                        err(i, "bad List allocation signature")
+                    val callback = i.ops[0].v
+                    when {
+                        callback is CSpecial && callback.spelling == "null" -> mem("memlistnewscalar")
+                        callback is GlobalRef && callback.name == "rt_str_release" -> mem("memlistnewstring")
+                        else -> err(i, "unsupported List element release callback")
+                    }
+                }
+                "rt_list_add" -> runtime(i, if (localName(i.ops.getOrNull(1)?.v ?: err(i, "bad List add signature")) in listPacks)
+                    "memlistaddstring" else "memlistaddscalar", VoidT, PtrT, IntT(64))
+                "rt_list_get" -> runtime(i, if (i.res in listUnpacks) "memlistgetstring" else "memlistgetscalar",
+                    IntT(64), PtrT, IntT(64))
+                "rt_list_set" -> runtime(i, if (i.res in listUnpacks) "memlistsetstring" else "memlistsetscalar",
+                    IntT(64), PtrT, IntT(64), IntT(64))
+                "rt_list_size" -> runtime(i, "memlistsize", IntT(64), PtrT)
+                "rt_list_release" -> runtime(i, "memlistrelease", VoidT, PtrT)
                 "rt_sb_new" -> runtime(i, "memsbnew", PtrT)
                 "rt_sb_str" -> runtime(i, "memsbstr", VoidT, PtrT, PtrT)
                 "rt_sb_i64" -> runtime(i, "memsbi64", VoidT, PtrT, IntT(64))
@@ -794,6 +863,14 @@ class CilBackend(ir: String) {
                     else if (src == 64) emit("conv_i4")
                     normalize(dst); save(i)
                 }
+                "ptrtoint" -> {
+                    if (i.res !in listPacks) err(i, "unsupported instruction 'ptrtoint'")
+                    load(i.ops.single(), i); mem("mempackstring"); save(i)
+                }
+                "inttoptr" -> {
+                    if (localName(i.ops.single().v) !in listUnpacks) err(i, "unsupported instruction 'inttoptr'")
+                    load(i.ops.single(), i); mem("memunpackstring"); save(i)
+                }
                 "call" -> call(i)
                 "select" -> {
                     val (cond, yes, no) = i.ops
@@ -851,6 +928,7 @@ class CilBackend(ir: String) {
             if (f.varargs || f.params.any { ty(it) == "void" }) fail("unsupported signature @${f.name}")
             ty(f.ret)
             classifyAllocas()
+            classifyListBridges()
             for (block in f.blocks) for (i in block.insts) {
                 val r = i.res ?: continue
                 located(i) {

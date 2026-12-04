@@ -8,7 +8,7 @@ namespace ZKotlin.Runtime;
 
 public sealed partial class LogicalMemory
 {
-    enum AllocationKind { Heap, Stack, Global, PrimitiveArray, String, Builder }
+    enum AllocationKind { Heap, Stack, Global, PrimitiveArray, String, Builder, ScalarList, StringList }
     sealed class Allocation(byte[] bytes, AllocationKind kind)
     {
         public byte[] Bytes { get; } = bytes;
@@ -16,6 +16,7 @@ public sealed partial class LogicalMemory
         public bool ReadOnly { get; set; }
         public bool ImmortalString { get; set; }
         public System.IO.MemoryStream? Builder { get; set; }
+        public List<long>? Slots { get; set; }
     }
     sealed record Frame(long Id, List<uint> Allocations);
     readonly Dictionary<uint, Allocation> live = new();

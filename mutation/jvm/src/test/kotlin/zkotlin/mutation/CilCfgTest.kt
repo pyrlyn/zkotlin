@@ -42,7 +42,7 @@ class CilCfgTest {
         run("dotnet", "build", "CilAssembler.csproj", "--configuration", "Release", "--disable-build-servers", "--nologo", "-o", "tool")
         if (cil.lineSequence().any { it == "memory" }) {
             val memory = Files.createDirectory(temp.resolve("memory"))
-            for (name in listOf("LogicalMemory.cs", "LogicalStrings.cs", "LogicalFormatting.cs", "MemoryRuntime.csproj"))
+            for (name in listOf("LogicalMemory.cs", "LogicalStrings.cs", "LogicalFormatting.cs", "LogicalLists.cs", "MemoryRuntime.csproj"))
                 Files.copy(root.resolve("memory").resolve(name), memory.resolve(name))
             Files.copy(root.resolve("NuGet.Config"), memory.resolve("NuGet.Config"))
             val asm = "ZKotlin.Runtime.Test"
@@ -382,6 +382,56 @@ class CilCfgTest {
             @.s0 = private global { i64, [2 x i8] } { i64 4611686018427387904, [2 x i8] c"A\00" }
         """.trimIndent())
         execute(cil, "cannot write to a read-only logical global")
+    }
+
+    @Test
+    fun listSlotsTransferStringsAndKeepBorrowedAliasesAlive() {
+        val cil = lower("""
+            entry:
+              %lit = getelementptr { i64, [4 x i8] }, ptr @.s0, i32 0, i32 1
+              %list = call ptr @rt_list_new(ptr @rt_str_release)
+              %copy = call ptr @rt_str_from_c(ptr %lit)
+              %packed = ptrtoint ptr %copy to i64
+              call void @rt_list_add(ptr %list, i64 %packed)
+              call void @rt_retain(ptr %list)
+              call void @rt_list_release(ptr %list)
+              %slot = call i64 @rt_list_get(ptr %list, i64 0)
+              %borrowed = inttoptr i64 %slot to ptr
+              call void @rt_print_str(ptr %borrowed)
+              call void @rt_newline()
+              %new = ptrtoint ptr null to i64
+              %old = call i64 @rt_list_set(ptr %list, i64 0, i64 %new)
+              %owned = inttoptr i64 %old to ptr
+              call void @rt_str_release(ptr %owned)
+              call void @rt_list_release(ptr %list)
+              %stale = call i64 @strlen(ptr %borrowed)
+              ret void
+        """.trimIndent(), """
+            @.s0 = private global { i64, [4 x i8] } { i64 4611686018427387904, [4 x i8] c"abc\00" }
+        """.trimIndent())
+        val output = execute(cil, "null, stale or unknown logical pointer")
+        assertTrue(output.startsWith("abc\n"), output)
+    }
+
+    @Test
+    fun listReferenceBridgeRejectsArbitraryIntegerOrMismatchedSlot() {
+        for (body in listOf(
+            "%a = inttoptr i64 123 to ptr",
+            "%a = ptrtoint ptr null to i64\n %b = add i64 %a, 1",
+            "%a = call ptr @rt_list_new(ptr @unknown_release)",
+            "%a = call ptr @rt_list_new(ptr @rt_str_release)\n %p = ptrtoint ptr null to i64\n %old = call i64 @rt_list_set(ptr %a, i64 0, i64 %p)"
+        )) {
+            val e = assertThrows(CompileError::class.java) { lower("entry:\n $body\n ret void") }
+            assertTrue(e.message.orEmpty().contains("@k.main IR line"), e.message)
+        }
+        val mismatch = lower("""
+            entry:
+              %list = call ptr @rt_list_new(ptr null)
+              %p = ptrtoint ptr null to i64
+              call void @rt_list_add(ptr %list, i64 %p)
+              ret void
+        """.trimIndent())
+        execute(mismatch, "logical List element type mismatch")
     }
 
     @Test

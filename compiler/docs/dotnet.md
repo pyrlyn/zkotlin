@@ -82,6 +82,15 @@ a public pathname that may have been replaced. `-S` still emits the shared LLVM 
   C-string contract, while builder length counts its bytes. Invalid source String literal
   surrogates retain frontend replacement bytes; Char append/print retains native raw UTF-8
   surrogate bytes. See [string compatibility details](dotnet-memory.md).
+- CLR04 reference/packed-vararg slice uses the frontend's List ABI for scalar element slots
+  and nullable String references. The backend permits only a one-use local SSA bridge from
+  a pointer to a List add/set slot and vice versa from List get/set; arbitrary pointer/integer
+  conversion still fails. The managed runtime separates scalar/String List kinds, validates
+  live references, transfers ownership on add/set, borrows on get, and releases owned
+  elements on the final list release. Source `Array<Int>`, `Array<String>`, `Array<String?>`,
+  empty arrays, vararg/spread, mutation and aliasing match stock JVM and native on the
+  differential fixture. Bounds are real managed failures. Other element release callbacks,
+  generic object graphs and general collections are not part of this slice.
  See the [managed memory ABI design](dotnet-memory.md).
   The translation rejects any unsupported reachable instruction or incompatible operand instead of
   silently emitting invalid code. Source-to-CIL debug mapping and wider standard-library formatting
@@ -95,7 +104,7 @@ regression tests still gate integration.
 ## Validation
 
 `compiler/tests/dotnet/run.sh` compiles Kotlin fixtures through the actual driver, launches the
-managed DLL with dotnet, checks scalar, CFG, numeric, scalar globals, explicit heap, pointer globals, all primitive array kinds, strings/Unicode/raw bytes, floating formatting and arithmetic-zero cases, validates independent sidecar publication and clean-directory execution, and requires unsupported
+managed DLL with dotnet, checks scalar, CFG, numeric, scalar globals, explicit heap, pointer globals, all primitive array kinds, strings/Unicode/raw bytes, floating formatting, reference arrays/varargs and arithmetic-zero cases, validates independent sidecar publication and clean-directory execution, and requires unsupported
 native calls to fail without a DLL/sidecar. The Linux compiler CI lane installs .NET 10 and runs the tests
 without skipping unavailable CLR execution. The JVM testing lane separately uses .NET 10 to
 execute raw LLVM cyclic-phi, sparse-switch/select and floating predicate fixtures as real managed PE.

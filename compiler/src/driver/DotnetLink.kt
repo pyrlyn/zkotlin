@@ -37,7 +37,7 @@ internal fun linkDotnet(ir: String, output: String, runtime: String) {
             if (!token.matches(Regex("[A-Za-z0-9]+"))) throw CompileError("invalid private dotnet runtime name")
             val name = "ZKotlin.Runtime.$token"
             mkdirs("$tmp/memory")
-            for (n in listOf("LogicalMemory.cs", "LogicalStrings.cs", "LogicalFormatting.cs", "MemoryRuntime.csproj")) {
+            for (n in listOf("LogicalMemory.cs", "LogicalStrings.cs", "LogicalFormatting.cs", "LogicalLists.cs", "MemoryRuntime.csproj")) {
                 if (access("$rt/memory/$n", F_OK) != 0) throw CompileError("dotnet memory runtime source missing: $n")
                 writeFileBytes("$tmp/memory/$n", readBytes("$rt/memory/$n"))
             }
