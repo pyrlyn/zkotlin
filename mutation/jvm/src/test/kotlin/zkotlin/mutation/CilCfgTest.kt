@@ -346,6 +346,138 @@ class CilCfgTest {
     }
 
     @Test
+    fun logicalStackFramesPreserveRecursiveAndDynamicAllocations() {
+        val cil = lower("""
+            entry:
+              %a = alloca [2 x i32]
+              %first = getelementptr [2 x i32], ptr %a, i64 0, i64 0
+              %second = getelementptr [2 x i32], ptr %a, i64 0, i64 1
+              store i32 17, ptr %first
+              store i32 25, ptr %second
+              %sum = call i64 @k.sum(i64 4)
+              call void @rt_print_i64(i64 %sum)
+              call void @rt_newline()
+              %after = load i32, ptr %first
+              %after64 = zext i32 %after to i64
+              call void @rt_print_i64(i64 %after64)
+              call void @rt_newline()
+              br label %dynamic
+            dynamic:
+              %buf = alloca i8, i32 8
+              %p = getelementptr i8, ptr %buf, i32 7
+              store i8 255, ptr %p
+              %v = load i8, ptr %p
+              %v64 = zext i8 %v to i64
+              call void @rt_print_i64(i64 %v64)
+              call void @rt_newline()
+              ret void
+        """.trimIndent(), """
+            define i64 @k.sum(i64 %n) {
+            entry:
+              %a = alloca i64
+              %p = getelementptr i64, ptr %a, i64 0
+              store i64 %n, ptr %p
+              %done = icmp eq i64 %n, 0
+              br i1 %done, label %zero, label %recur
+            zero:
+              ret i64 0
+            recur:
+              %next = sub i64 %n, 1
+              %rest = call i64 @k.sum(i64 %next)
+              %old = load i64, ptr %p
+              %out = add i64 %old, %rest
+              ret i64 %out
+            }
+        """.trimIndent())
+        assertTrue(cil.contains("membeginframe\n"))
+        assertTrue(cil.lineSequence().count { it.startsWith("finally ") } == 2)
+        assertEquals("10\n17\n255\n", execute(cil))
+    }
+
+    @Test
+    fun returnedStackPointerBecomesStale() {
+        val cil = lower("""
+            entry:
+              %p = call ptr @k.make()
+              %v = load i8, ptr %p
+              ret void
+        """.trimIndent(), """
+            define ptr @k.make() {
+            entry:
+              %a = alloca [8 x i8]
+              ret ptr %a
+            }
+        """.trimIndent())
+        execute(cil, "null, stale or unknown logical pointer")
+    }
+
+    @Test
+    fun generatedFinallyReleasesNestedFramesAfterException() {
+        val cil = lower("""
+            entry:
+              %outer = alloca [8 x i8]
+              call void @k.inner(ptr %outer)
+              ret void
+        """.trimIndent(), """
+            define void @k.inner(ptr %parent) {
+            entry:
+              %inner = alloca [4 x i8]
+              store i8 11, ptr %parent
+              store i8 22, ptr %inner
+              %bad = getelementptr i8, ptr %inner, i64 5
+              ret void
+            }
+        """.trimIndent())
+        execute(cil, "logical pointer arithmetic leaves allocation")
+
+        // Independently inspect actual EH metadata, then invoke through
+        // reflection so the host catches the exception and observes roots
+        // after generated nested frames were unwound.
+        val inspector = Files.createDirectory(temp.resolve("frame-inspector"))
+        for (name in listOf("CilAssembler.csproj", "NuGet.Config"))
+            Files.copy(temp.resolve(name), inspector.resolve(name))
+        Files.writeString(inspector.resolve("Program.cs"), """
+            using System;
+            using System.IO;
+            using System.Linq;
+            using System.Reflection;
+            using System.Reflection.Metadata;
+            using System.Reflection.PortableExecutable;
+            using System.Runtime.Loader;
+            using (var stream = File.OpenRead("program.dll"))
+            using (var pe = new PEReader(stream)) {
+                var md = pe.GetMetadataReader();
+                int count = 0;
+                foreach (var handle in md.MethodDefinitions) {
+                    var method = md.GetMethodDefinition(handle);
+                    foreach (var region in pe.GetMethodBody(method.RelativeVirtualAddress).ExceptionRegions) {
+                        if (region.Kind != ExceptionRegionKind.Finally || region.TryLength <= 0 ||
+                            region.HandlerLength <= 0) throw new Exception("invalid stack cleanup region");
+                        count++;
+                    }
+                }
+                if (count != 2) throw new Exception("expected two generated finally regions, got " + count);
+            }
+            var helper = AssemblyLoadContext.Default.LoadFromAssemblyPath(Path.GetFullPath("ZKotlin.Runtime.Test.dll"));
+            var program = AssemblyLoadContext.Default.LoadFromAssemblyPath(Path.GetFullPath("program.dll"));
+            var memory = helper.GetType("ZKotlin.Runtime.Memory")!;
+            var main = program.GetType("Program")!.GetMethod("Main")!;
+            try {
+                main.Invoke(null, null);
+                throw new Exception("expected logical pointer exception");
+            } catch (TargetInvocationException e) when (e.InnerException is IndexOutOfRangeException) {}
+            if ((int)memory.GetProperty("LiveAllocations")!.GetValue(null)! != 0 ||
+                (int)memory.GetProperty("LiveFrames")!.GetValue(null)! != 0)
+                throw new Exception("generated finally leaked logical roots");
+            Console.WriteLine("PASS actual exception regions and nested unwind");
+        """.trimIndent())
+        run("dotnet", "build", "frame-inspector/CilAssembler.csproj", "--configuration", "Release",
+            "--disable-build-servers", "--nologo", "-o", "frame-inspector/tool")
+        assertEquals("PASS actual exception regions and nested unwind\n",
+            run("dotnet", "frame-inspector/tool/CilAssembler.dll").replace("\r\n", "\n"))
+    }
+
+    @Test
     fun addressTakenAndAggregateGlobalsShareStorageAndRelocate() {
         val cil = lower("""
             entry:
@@ -586,16 +718,16 @@ class CilCfgTest {
     }
 
     @Test
-    fun refusesUnsupportedAggregateWithIrLocation() {
+    fun refusesUnsupportedLayoutWithIrLocation() {
         val exception = assertThrows(CompileError::class.java) {
             lower("""
                 entry:
-                  %p = alloca [2 x i32]
+                  %p = alloca i128
                   ret void
             """.trimIndent())
         }
         assertTrue(exception.message.orEmpty().contains("@k.main IR line"), exception.message)
-        assertTrue(exception.message.orEmpty().contains("unsupported scalar type [2 x i32]"), exception.message)
+        assertTrue(exception.message.orEmpty().contains("unsupported layout type i128"), exception.message)
     }
 
     @Test

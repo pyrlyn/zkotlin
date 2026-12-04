@@ -339,7 +339,11 @@ class CilBackend(ir: String) {
         val code = StringBuilder()
         val locals = ArrayList<LType>()
         val slots = HashMap<String, Int>()
-        val allocations = HashMap<String, Int>()
+        val allocations = HashMap<String, Int>() // nonescaping direct scalar slots
+        val logicalAllocas = HashSet<String>()
+        private var frameSlot: Int? = null
+        private var returnSlot: Int? = null
+        private var returnLabel: Int? = null
         val args = f.paramNames.withIndex().associate { it.value to it.index }
         val labels = f.blocks.withIndex().associate { it.value.name to it.index }
         private var nextLabel = f.blocks.size
@@ -431,6 +435,51 @@ class CilBackend(ir: String) {
                 g.init !is CInt && g.init !is CFloat && g.init !== CZero)
                 err(i, "unsupported global @$name")
             return globalId(name, logical = false)
+        }
+        // Determine all alloca address uses before assigning direct locals.
+        // A nonescaping scalar in entry stays cheap; every aggregate,
+        // dynamically counted or address-taken allocation belongs to a frame.
+        private fun classifyAllocas() {
+            val defs = HashMap<String, LType>()
+            for ((b, block) in f.blocks.withIndex()) for (i in block.insts) if (i.op == "alloca") {
+                val name = i.res ?: err(i, "missing alloca result")
+                val t = i.srcElem ?: err(i, "missing alloca type")
+                defs[name] = t
+                if (b != 0 || i.ops.isNotEmpty() || !(scalarFieldType(t) || t === PtrT))
+                    logicalAllocas.add(name)
+            }
+            for (block in f.blocks) for (i in block.insts) {
+                for ((k, v) in i.ops.withIndex()) {
+                    val name = (v.v as? Local)?.name ?: continue
+                    val t = defs[name] ?: continue
+                    val direct = i.op == "load" && k == 0 && same(i.ty, t) ||
+                        i.op == "store" && k == 1 && same(i.ops[0].t, t)
+                    if (!direct) logicalAllocas.add(name)
+                }
+                for ((v, _) in i.incoming) {
+                    val name = (v as? Local)?.name ?: continue
+                    if (defs.containsKey(name)) logicalAllocas.add(name)
+                }
+                val callee = (i.callee as? Local)?.name
+                if (callee != null && defs.containsKey(callee)) logicalAllocas.add(callee)
+            }
+        }
+
+        private fun stackAlloca(i: Inst) {
+            val name = i.res ?: err(i, "missing alloca result")
+            if (name !in logicalAllocas) return
+            val frame = frameSlot ?: err(i, "missing logical frame")
+            val element = i.srcElem ?: err(i, "missing alloca type")
+            emit("ldloc $frame")
+            emit("ldc8 ${layoutSize(element, i)}")
+            if (i.ops.size > 1) err(i, "unsupported alloca arity")
+            i.ops.singleOrNull()?.let { count ->
+                val n = bits(count.t)
+                ty(count.t); load(count, i)
+                if (n != 64) emit("conv_u8")
+                emit("mul_ovf")
+            }
+            mem("memstack"); save(i)
         }
         private fun branch(name: String, i: Inst): Int = labels[name] ?: err(i, "unknown branch target $name")
         private fun literal(v: TV, i: Inst): String {
@@ -581,7 +630,8 @@ class CilBackend(ir: String) {
         private fun generateInst(i: Inst, block: Block) {
             if (i.atomicAccess || i.volatileAccess) err(i, "atomic/volatile memory access is not supported")
             when (i.op) {
-                "alloca", "phi" -> Unit // allocated in advance; phi values are copied on predecessor edges
+                "alloca" -> stackAlloca(i) // direct scalar slots allocated in advance
+                "phi" -> Unit // copied on predecessor edges
                 "store" -> {
                     val v = i.ops[0]; val ptr = i.ops[1]
                     val g = field(ptr, v.t, i, write = true)
@@ -711,22 +761,49 @@ class CilBackend(ir: String) {
                         err(i, "unsupported unreachable")
                     // Recognized divzero emits a terminating managed throw.
                 }
-                "ret" -> { if (i.ops.isEmpty()) { if (f.ret !== VoidT) err(i, "missing return") }
-                    else { if (!same(i.ops[0].t, f.ret)) err(i, "wrong return type"); load(i.ops[0], i) }; emit("ret") }
+                "ret" -> {
+                    if (i.ops.isEmpty()) { if (f.ret !== VoidT) err(i, "missing return") }
+                    else {
+                        if (!same(i.ops[0].t, f.ret)) err(i, "wrong return type")
+                        load(i.ops[0], i)
+                        returnSlot?.let { emit("stloc $it") }
+                    }
+                    val target = returnLabel
+                    if (target == null) emit("ret") else emit("leave $target")
+                }
                 else -> err(i, "unsupported instruction '${i.op}'")
             }
         }
         fun generate(): String {
             if (f.varargs || f.params.any { ty(it) == "void" }) fail("unsupported signature @${f.name}")
             ty(f.ret)
-            for ((b, block) in f.blocks.withIndex()) for (i in block.insts) {
+            classifyAllocas()
+            for (block in f.blocks) for (i in block.insts) {
                 val r = i.res ?: continue
                 located(i) {
                     if (i.op == "alloca") {
-                        if (b != 0 || i.ops.isNotEmpty()) err(i, "dynamic/non-entry alloca unsupported")
-                        allocations[r] = local(i.srcElem ?: err(i, "missing alloca type"))
+                        if (r in logicalAllocas) {
+                            layoutSize(i.srcElem ?: err(i, "missing alloca type"), i)
+                            slots[r] = local(PtrT)
+                        } else allocations[r] = local(i.srcElem ?: err(i, "missing alloca type"))
                     } else slots[r] = local(i.ty)
                 }
+            }
+            // Private finally region covers every LLVM block with a logical
+            // frame. Return values are saved before leave; exceptional unwind
+            // runs the same cleanup. This is not general Kotlin EH lowering.
+            var tryStart: Int? = null
+            var tryEnd: Int? = null
+            var handlerStart: Int? = null
+            var handlerEnd: Int? = null
+            if (logicalAllocas.isNotEmpty()) {
+                frameSlot = local(IntT(64))
+                if (f.ret !== VoidT) returnSlot = local(f.ret)
+                tryStart = freshLabel(); tryEnd = freshLabel()
+                handlerStart = freshLabel(); handlerEnd = freshLabel()
+                returnLabel = handlerEnd
+                mem("membeginframe"); emit("stloc $frameSlot")
+                emit("label $tryStart")
             }
             // Validate phi placement and incoming predecessor sets independently of
             // emission, including blocks with no predecessor and duplicate edges.
@@ -750,6 +827,16 @@ class CilBackend(ir: String) {
                 }
                 emit("label $b")
                 for (i in block.insts) located(i) { generateInst(i, block) }
+            }
+            if (tryStart != null) {
+                emit("label $tryEnd")
+                emit("label $handlerStart")
+                emit("ldloc $frameSlot"); mem("memendframe")
+                emit("endfinally")
+                emit("label $handlerEnd")
+                returnSlot?.let { emit("ldloc $it") }
+                emit("ret")
+                emit("finally $tryStart $tryEnd $handlerStart $handlerEnd")
             }
             fun types(ts: List<LType>) = ts.joinToString(",") { ty(it) }.ifEmpty { "-" }
             // Numeric generated private method identifiers avoid collisions/escaping in the wire protocol.

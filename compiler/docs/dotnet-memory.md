@@ -103,7 +103,7 @@ and stores use explicit little-endian bytes; pointer memory stores contain only
 logical handles. Null is distinct from undef/poison in the CLR IR reader;
 pointer equality, select/phi and direct calls retain typed handles. Atomic and
 volatile accesses, int-to-pointer/ptr-to-int and unrecognized externals fail
-closed. Address-taken stack storage remains pending.
+closed.
 
 ## Logical globals and relocation
 
@@ -121,3 +121,62 @@ whose addresses are otherwise observed, avoiding stale compile-time text.
 Function addresses/vtables, arbitrary pointer conversions and unsupported
 initializer expressions remain fail-closed.
 
+## Logical stack frames
+
+A per-function prepass keeps entry-block scalar allocas in direct CLI locals
+only if every use is a matching direct load/store. Aggregates, counted/nonentry
+allocas or observed addresses instead allocate checked logical stack objects.
+The generated method enters a managed frame before its LLVM blocks; all
+normal returns save their result and leave a private CLI try/finally region.
+The finally handler drops all frame roots in LIFO order, including on managed
+exceptions. A returned or otherwise escaped stack handle becomes stale;
+dereference fails rather than aliasing a later frame. Nested calls preserve
+their caller's allocations. This private lifetime region is not general
+Kotlin catch/throw/EH translation; that is CLR05.
+
+Verified raw CLR tests include recursive/dynamic stack allocation, stale
+returned pointer rejection, real PEReader metadata confirming two finally
+regions, and reflection invocation that catches the actual nested exception
+then independently observes zero live frame/allocation roots.
+
+## Measured heap selection
+
+The production implementation remains per-object managed byte arrays. A
+package-free test-only bounded arena candidate uses the same logical identity,
+allocation-specific bounds, zero initialization and checked churn operations,
+but a coalescing free list in a fixed managed byte array. The benchmark
+compares that *candidate*, not a generalized optimized allocator or ZGC.
+
+Run from the repository root:
+
+```sh
+dotnet run --project compiler/tests/dotnet/memory/MemoryTests.csproj -c Release -- --bench
+```
+
+Apple M3 Max arm64, .NET SDK 10.0.403, Release, host load averages about 3,
+no concurrent compiler workloads. Two independent process runs; each scenario
+warms both candidates with three full workloads, then five paired alternating
+100,000-operation runs. Every replacement checks zero bytes and first/last
+words; all checksums match within each scenario and across both processes.
+Timing includes allocation-table/array construction, checked allocation/free,
+read/write and deterministic slot selection, excludes post-loop forced GC and
+final cleanup. Allocated bytes use the current-thread managed counter; retained
+bytes are `GC.GetTotalMemory(true)` deltas (not RSS). Ranges and medians are
+milliseconds; collection counts by generation avoid double-counting a full
+collection as a single event.
+
+| Scenario / candidate | Session A median (range), ms | Session B median (range), ms | Allocated bytes | Live retained bytes | Empty retained bytes | Gen0/1/2 |
+|---|---:|---:|---:|---:|---:|---:|
+| Tiny / objects | 6.375 (6.290–6.795) | 6.475 (6.439–6.660) | 10,129,904 | 17,840 | 2,680 | 1/0/0 |
+| Tiny / 64 KiB arena | 10.903 (10.624–11.155) | 10.999 (10.928–11.212) | 72,400 | 142,576 | 141,016 | 0/0/0 |
+| Mixed / objects | 14.829 (14.335–14.929) | 15.229 (14.640–17.819) | 319,565,672 | 1,446,944 | 12,184 | 38/19/0 |
+| Mixed / 8 MiB arena | 15.555 (15.302–15.991) | 16.621 (15.601–17.616) | 8,419,352 | 8,438,920 | 8,432,800 | 0/0/0 |
+
+Tiny: 64 live slots, 8–128-byte sizes, checksum `1431c50eef45a8cc`. Mixed:
+256 slots, 8–16,384-byte sizes, checksum `519e6f8bedb8614c`. The arena greatly
+reduces cumulative managed allocation/GC in this workload, but holds much
+more memory after free; the simple object lane is faster in the tiny
+scenario and comparable in the mixed one. Prefer per-object default for
+bounded live/idle retention and simple lifetime checks. Investigate optional
+pooling or arena improvements later only with workload-specific evidence.
+No production throughput, native allocator or cross-platform claim.

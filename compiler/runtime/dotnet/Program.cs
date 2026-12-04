@@ -15,6 +15,9 @@ static class CilAssembler
     static readonly Dictionary<string, RuntimeCall> MemoryCalls = new() {
         ["memalloc"] = new("Allocate", "ptr", "i8"),
         ["memglobal"] = new("AllocateGlobal", "ptr", "i8"),
+        ["membeginframe"] = new("BeginFrame", "i8"),
+        ["memstack"] = new("AllocateStack", "ptr", "i8", "i8"),
+        ["memendframe"] = new("EndFrame", "void", "i8"),
         ["memfreeze"] = new("FreezeGlobal", "void", "ptr"),
         ["meminitbytes"] = new("InitBytes", "void", "ptr", "str"),
         ["memfree"] = new("Free", "void", "ptr", "i8"),
@@ -165,7 +168,7 @@ static class CilAssembler
                     Push(w[0] == "conv_r4" ? "r4" : "r8"); break;
                 case "brtrue": case "brfalse": Expect("i4"); Empty(); break;
                 case "divzero": Empty(); maximum = Math.Max(maximum, 1); break;
-                case "label": case "br": Empty(); break;
+                case "label": case "br": case "leave": case "endfinally": case "finally": Empty(); break;
                 case "ret": if (m.Ret != "void") Expect(m.Ret); Empty(); break;
                 default:
                     if (!MemoryCalls.TryGetValue(w[0], out var mem)) throw new InvalidDataException("unrecognized CIL operation " + w[0]);
@@ -245,7 +248,8 @@ static class CilAssembler
             ["conv_u4"]=ILOpCode.Conv_u4, ["neg"]=ILOpCode.Neg, ["ret"]=ILOpCode.Ret
         };
         foreach (var m in methods) {
-            var il = new InstructionEncoder(new BlobBuilder(), new ControlFlowBuilder());
+            var flow = new ControlFlowBuilder();
+            var il = new InstructionEncoder(new BlobBuilder(), flow);
             var labels = new Dictionary<int, LabelHandle>();
             foreach (var w in m.Code) if (w[0] == "label") labels.Add(N(w[1]), il.DefineLabel());
             foreach (var w in m.Code) {
@@ -280,6 +284,12 @@ static class CilAssembler
                     case "br": il.Branch(ILOpCode.Br, labels[N(w[1])]); break;
                     case "brtrue": il.Branch(ILOpCode.Brtrue, labels[N(w[1])]); break;
                     case "brfalse": il.Branch(ILOpCode.Brfalse, labels[N(w[1])]); break;
+                    case "leave": il.Branch(ILOpCode.Leave, labels[N(w[1])]); break;
+                    case "endfinally": il.OpCode(ILOpCode.Endfinally); break;
+                    case "finally":
+                        if (w.Length != 5) throw new InvalidDataException("bad finally region");
+                        flow.AddFinallyRegion(labels[N(w[1])], labels[N(w[2])], labels[N(w[3])], labels[N(w[4])]);
+                        break;
                     default:
                         if (memoryMembers.TryGetValue(w[0], out var call)) il.Call(call);
                         else il.OpCode(opcodes[w[0]]);

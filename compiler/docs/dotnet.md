@@ -61,9 +61,11 @@ a public pathname that may have been replaced. `-S` still emits the shared LLVM 
   sidecar. The logical handle does not represent a host address. Reachable aggregate and
   address-taken scalar globals share one rooted logical allocation with typed direct aliases;
   initializers and constant pointer relocations are installed before source initialization and
-  constants are frozen against writes. Undefined externals, writes to
+  constants are frozen against writes. Address-taken, aggregate and dynamic stack
+  allocas use checked rooted frame allocations and a private CLI finally region
+  for normal return/exception cleanup (not general Kotlin EH). Undefined externals, writes to
   constants, arbitrary integer/pointer casts, atomic and volatile
-  accesses, nonliteral strings, address-taken stack allocations, standard
+  accesses, nonliteral strings, standard
   arrays, general exceptions, closures, managed object graph, native FFI and other runtime
   functions are **not** yet supported. See the [managed memory ABI design](dotnet-memory.md).
   The translation rejects any unsupported reachable instruction or incompatible operand instead of

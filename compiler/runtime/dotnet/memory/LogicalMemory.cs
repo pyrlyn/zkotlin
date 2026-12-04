@@ -22,6 +22,7 @@ public sealed class LogicalMemory
     long nextFrame = 1;
 
     public int LiveAllocations => live.Count;
+    public int LiveFrames => frames.Count;
 
     static uint Id(long pointer) => (uint)((ulong)pointer >> 32);
     static uint Index(long pointer) => (uint)pointer;
@@ -161,6 +162,12 @@ public static class Memory
     static readonly LogicalMemory State = new();
     public static long Allocate(long size) => State.Allocate(size);
     public static long AllocateGlobal(long size) => State.AllocateGlobal(size);
+    public static long BeginFrame() => State.BeginFrame();
+    public static long AllocateStack(long frame, long size) => State.AllocateStack(frame, size);
+    public static void EndFrame(long frame) => State.EndFrame(frame);
+    // Diagnostic counters useful for checking generated cleanup, not language ABI values.
+    public static int LiveAllocations => State.LiveAllocations;
+    public static int LiveFrames => State.LiveFrames;
     public static void FreezeGlobal(long pointer) => State.FreezeGlobal(pointer);
     public static void InitBytes(long pointer, string hex) => State.InitBytes(pointer, hex);
     public static void Free(long pointer, long size) => State.FreeSized(pointer, size);

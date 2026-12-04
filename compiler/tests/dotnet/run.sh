@@ -42,7 +42,7 @@ diff -u "$root/compiler/tests/dotnet/globalptr.out" "$tmp/globalptr.out"
 # Independent BCL-only memory contract test in disposable scratch.
 contract="$tmp/contract/compiler"
 mkdir -p "$contract/tests/dotnet/memory" "$contract/runtime/dotnet/memory"
-cp "$root/compiler/tests/dotnet/memory/"{Program.cs,MemoryTests.csproj,NuGet.Config} "$contract/tests/dotnet/memory/"
+cp "$root/compiler/tests/dotnet/memory/"{Program.cs,Benchmark.cs,MemoryTests.csproj,NuGet.Config} "$contract/tests/dotnet/memory/"
 cp "$root/compiler/runtime/dotnet/memory/LogicalMemory.cs" "$contract/runtime/dotnet/memory/"
 dotnet build "$contract/tests/dotnet/memory/MemoryTests.csproj" --configuration Release --disable-build-servers --nologo -o "$tmp/memory-test"
 dotnet "$tmp/memory-test/MemoryTests.dll"
