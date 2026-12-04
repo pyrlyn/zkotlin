@@ -65,11 +65,35 @@ a public pathname that may have been replaced. `-S` still emits the shared LLVM 
   allocas use checked rooted frame allocations and a private CLI finally region
   for normal return/exception cleanup (not general Kotlin EH). Undefined externals, writes to
   constants, arbitrary integer/pointer casts, atomic and volatile
-  accesses, nonliteral strings, standard
-  arrays, general exceptions, closures, managed object graph, native FFI and other runtime
-  functions are **not** yet supported. See the [managed memory ABI design](dotnet-memory.md).
+  accesses, reference arrays, general exceptions, closures, managed object
+  graph, native FFI and other runtime functions are **not** yet supported.
+- CLR04 first slice supports all frontend primitive array kinds on the same checked logical
+  memory ABI: the native-compatible refcount/length/elements header, alias retain/release,
+  zero-length/zero-fill, indexing/iteration/assignment and bounds guards. Invalid source array
+  indices throw a managed IndexOutOfRangeException with index and length, and negative sizes
+  throw ArgumentException; general Kotlin catch semantics are CLR05.
+- CLR04 string slice follows the native frontend's UTF-8 C-string representation, not
+  stock Kotlin's UTF-16 length/indexing. Supports static/owned strings, null, retain/release,
+  byte length/index, native hash/comparison, substring, interpolation/concat and StringBuilder
+  with integer/unsigned/boolean/char/Float/Double append and raw byte output. The
+  Float/Double formatting follows the native formatter's exact half-even midpoint contract,
+  including signed zero, infinities, NaN, subnormals and notation boundaries; 20,026
+  deterministic bit-pattern outputs match the independent native C formatter byte-for-byte. Embedded NUL terminates the
+  C-string contract, while builder length counts its bytes. Invalid source String literal
+  surrogates retain frontend replacement bytes; Char append/print retains native raw UTF-8
+  surrogate bytes. See [string compatibility details](dotnet-memory.md).
+- CLR04 reference/packed-vararg slice uses the frontend's List ABI for scalar element slots
+  and nullable String references. The backend permits only a one-use local SSA bridge from
+  a pointer to a List add/set slot and vice versa from List get/set; arbitrary pointer/integer
+  conversion still fails. The managed runtime separates scalar/String List kinds, validates
+  live references, transfers ownership on add/set, borrows on get, and releases owned
+  elements on the final list release. Source `Array<Int>`, `Array<String>`, `Array<String?>`,
+  empty arrays, vararg/spread, mutation and aliasing match stock JVM and native on the
+  differential fixture. Bounds are real managed failures. Other element release callbacks,
+  generic object graphs and general collections are not part of this slice.
+ See the [managed memory ABI design](dotnet-memory.md).
   The translation rejects any unsupported reachable instruction or incompatible operand instead of
-  silently emitting invalid code. Source-to-CIL debug mapping and locale-independent formatting
+  silently emitting invalid code. Source-to-CIL debug mapping and wider standard-library formatting
   are not established; no cross-runtime, cross-platform or performance claims are made yet.
 
 The shared LLVM parser historically only consumed linked/optimized IR on JVM; raw program IR
@@ -80,8 +104,8 @@ regression tests still gate integration.
 ## Validation
 
 `compiler/tests/dotnet/run.sh` compiles Kotlin fixtures through the actual driver, launches the
-managed DLL with dotnet, checks scalar, CFG, numeric, scalar globals, explicit heap, pointer globals and arithmetic-zero cases, validates independent sidecar publication and clean-directory execution, and requires unsupported
-arrays to fail without a DLL/sidecar. The Linux compiler CI lane installs .NET 10 and runs the tests
+managed DLL with dotnet, checks scalar, CFG, numeric, scalar globals, explicit heap, pointer globals, all primitive array kinds, strings/Unicode/raw bytes, floating formatting, reference arrays/varargs and arithmetic-zero cases, validates independent sidecar publication and clean-directory execution, and requires unsupported
+native calls to fail without a DLL/sidecar. The Linux compiler CI lane installs .NET 10 and runs the tests
 without skipping unavailable CLR execution. The JVM testing lane separately uses .NET 10 to
 execute raw LLVM cyclic-phi, sparse-switch/select and floating predicate fixtures as real managed PE.
 Full native/JS/JVM/Wasm/upstream regressions remain required before merge.
@@ -101,7 +125,8 @@ failed with `dotnet: unsupported scalar type ptr` before producing a CIL stream 
 The integrated K/N CLI and all four compiler CI jobs were later verified on the final CLR01 PR
 [#268](https://github.com/pyrlyn/zkotlin/pull/268) ([CI](https://github.com/pyrlyn/zkotlin/actions/runs/47163223546));
 CLR01 was merged and #254 closed. CLR02 was also merged in [#269](https://github.com/pyrlyn/zkotlin/pull/269)
-([CI](https://github.com/pyrlyn/zkotlin/actions/runs/47228340189)); #255 is closed. CLR03 is tracked in #256.
+([CI](https://github.com/pyrlyn/zkotlin/actions/runs/47228340189)); #255 is closed. CLR03 was merged
+in [#270](https://github.com/pyrlyn/zkotlin/pull/270) ([CI](https://github.com/pyrlyn/zkotlin/actions/runs/47267788670)); #256 closed. CLR04 is tracked in #257.
 
 ## Stages
 

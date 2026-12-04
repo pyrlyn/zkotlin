@@ -6,14 +6,17 @@ using System.Collections.Generic;
 
 namespace ZKotlin.Runtime;
 
-public sealed class LogicalMemory
+public sealed partial class LogicalMemory
 {
-    enum AllocationKind { Heap, Stack, Global }
+    enum AllocationKind { Heap, Stack, Global, PrimitiveArray, String, Builder, ScalarList, StringList }
     sealed class Allocation(byte[] bytes, AllocationKind kind)
     {
         public byte[] Bytes { get; } = bytes;
         public AllocationKind Kind { get; } = kind;
         public bool ReadOnly { get; set; }
+        public bool ImmortalString { get; set; }
+        public System.IO.MemoryStream? Builder { get; set; }
+        public List<long>? Slots { get; set; }
     }
     sealed record Frame(long Id, List<uint> Allocations);
     readonly Dictionary<uint, Allocation> live = new();
@@ -41,6 +44,55 @@ public sealed class LogicalMemory
     public long Allocate(long size) => Pointer(New(size, AllocationKind.Heap));
 
     public long AllocateGlobal(long size) => Pointer(New(size, AllocationKind.Global));
+
+    // Native frontend ABI: allocation { i64 rc; i64 length; elements... },
+    // returned pointer is the length, with the refcount eight bytes before it.
+    public long AllocateArray(long length, long elementSize)
+    {
+        if (length < 0) throw new ArgumentException("Negative array size");
+        if (elementSize is not (1 or 2 or 4 or 8)) throw new ArgumentOutOfRangeException(nameof(elementSize));
+        if (length > (Array.MaxLength - 16L) / elementSize)
+            throw new OutOfMemoryException("primitive array exceeds managed byte-array limit");
+        long size = 16 + length * elementSize;
+        long root = Pointer(New(size, AllocationKind.PrimitiveArray));
+        WriteI64(root, 1);
+        long payload = Offset(root, 8);
+        WriteI64(payload, length);
+        return payload;
+    }
+
+    Allocation HeaderOwner(long pointer, AllocationKind kind)
+    {
+        var a = Find(pointer);
+        if (Index(pointer) != 8 || a.Kind != kind)
+            throw new InvalidOperationException("logical reference has wrong allocation kind or interior offset");
+        return a;
+    }
+
+    public void RetainHeader(long pointer)
+    {
+        if (pointer == 0) return;
+        var a = Find(pointer);
+        if (Index(pointer) != 8 || !(a.Kind is AllocationKind.PrimitiveArray or AllocationKind.String || a.ImmortalString))
+            throw new InvalidOperationException("logical reference has wrong allocation kind or interior offset");
+        if (a.ImmortalString) return;
+        long count = BinaryPrimitives.ReadInt64LittleEndian(a.Bytes);
+        if (count <= 0) throw new InvalidOperationException("invalid logical reference count");
+        // Runtime-owned prefix may be updated even for immutable string bytes.
+        BinaryPrimitives.WriteInt64LittleEndian(a.Bytes, checked(count + 1));
+    }
+
+    public void ReleaseArray(long pointer)
+    {
+        if (pointer == 0) return;
+        HeaderOwner(pointer, AllocationKind.PrimitiveArray);
+        long header = Offset(pointer, -8);
+        long count = ReadI64(header);
+        if (count <= 0) throw new InvalidOperationException("invalid logical array refcount");
+        if (count == 1) live.Remove(Id(pointer));
+        else WriteI64(header, count - 1);
+    }
+
 
     public void FreezeGlobal(long pointer)
     {
@@ -94,7 +146,7 @@ public sealed class LogicalMemory
         var allocation = Find(pointer);
         if (Index(pointer) != 0) throw new InvalidOperationException("cannot free an interior pointer");
         if (allocation.Kind != AllocationKind.Heap)
-            throw new InvalidOperationException("cannot free a stack or global allocation");
+            throw new InvalidOperationException("cannot free a stack, global or reference-counted allocation");
         live.Remove(Id(pointer));
     }
 
@@ -157,11 +209,17 @@ public sealed class LogicalMemory
 
 // Static boundary used by generated CIL. The instance roots managed byte arrays,
 // never raw host pointers; no helper object appears in the generated LLVM ABI.
-public static class Memory
+public static partial class Memory
 {
     static readonly LogicalMemory State = new();
     public static long Allocate(long size) => State.Allocate(size);
     public static long AllocateGlobal(long size) => State.AllocateGlobal(size);
+    public static long AllocateArray(long length, long elementSize) => State.AllocateArray(length, elementSize);
+    public static void RetainHeader(long pointer) => State.RetainHeader(pointer);
+    public static void ReleaseArray(long pointer) => State.ReleaseArray(pointer);
+    public static void ArrayBounds(long index, long length) =>
+        throw new IndexOutOfRangeException(FormattableString.Invariant($"Index {index} out of bounds for length {length}"));
+
     public static long BeginFrame() => State.BeginFrame();
     public static long AllocateStack(long frame, long size) => State.AllocateStack(frame, size);
     public static void EndFrame(long frame) => State.EndFrame(frame);

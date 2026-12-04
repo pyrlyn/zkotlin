@@ -39,13 +39,86 @@ runtimes=("$tmp"/ZKotlin.Runtime.*.dll)
 test "${#runtimes[@]}" -eq 3
 dotnet "$tmp/globalptr.dll" > "$tmp/globalptr.out"
 diff -u "$root/compiler/tests/dotnet/globalptr.out" "$tmp/globalptr.out"
+"$nkc" --target dotnet "$root/compiler/tests/dotnet/primitive.kt" -o "$tmp/primitive.dll"
+dotnet "$tmp/primitive.dll" > "$tmp/primitive.out"
+diff -u "$root/compiler/tests/dotnet/primitive.out" "$tmp/primitive.out"
+for fixture in strings surrogate format refarrays; do
+    "$nkc" --target dotnet "$root/compiler/tests/dotnet/$fixture.kt" -o "$tmp/$fixture.dll"
+    dotnet "$tmp/$fixture.dll" > "$tmp/$fixture.out"
+    diff -u "$root/compiler/tests/dotnet/$fixture.out" "$tmp/$fixture.out"
+done
+# Native Char output preserves the raw three UTF-8 bytes of a surrogate
+# code unit; source String literal encoding separately replaces invalid units.
+cat > "$tmp/rawchar.kt" <<'EOF'
+fun main() { println('\uD800') }
+EOF
+"$nkc" --target dotnet "$tmp/rawchar.kt" -o "$tmp/rawchar.dll"
+dotnet "$tmp/rawchar.dll" > "$tmp/rawchar.out"
+printf '\355\240\200\n' > "$tmp/rawchar.expected"
+cmp "$tmp/rawchar.expected" "$tmp/rawchar.out"
+cat > "$tmp/substring-bounds.kt" <<'EOF'
+fun start(): Int = -1
+fun main() { println("abc".substring(start(), 1)) }
+EOF
+"$nkc" --target dotnet "$tmp/substring-bounds.kt" -o "$tmp/substring-bounds.dll"
+if (ulimit -c 0; dotnet "$tmp/substring-bounds.dll") > "$tmp/substring.out" 2> "$tmp/substring.err"; then
+    echo "substring bounds unexpectedly returned" >&2; exit 1
+fi
+test ! -s "$tmp/substring.out"
+grep -q 'System.IndexOutOfRangeException: begin -1, end 1, length 3' "$tmp/substring.err"
+
+# Source-level array guards must terminate with the expected managed failure.
+for index in -1 1; do
+    cat > "$tmp/bounds.kt" <<EOF
+fun at(a: IntArray, i: Int): Int = a[i]
+fun main() { println(at(intArrayOf(7), $index)) }
+EOF
+    "$nkc" --target dotnet "$tmp/bounds.kt" -o "$tmp/bounds-$index.dll"
+    if (ulimit -c 0; dotnet "$tmp/bounds-$index.dll") > "$tmp/bounds.out" 2> "$tmp/bounds.err"; then
+        echo "array bounds unexpectedly returned" >&2; exit 1
+    fi
+    test ! -s "$tmp/bounds.out"
+    grep -q "System.IndexOutOfRangeException: Index $index out of bounds for length 1" "$tmp/bounds.err"
+done
+cat > "$tmp/negative-array.kt" <<'EOF'
+fun size(): Int = -1
+fun main() { println(IntArray(size()).size) }
+EOF
+"$nkc" --target dotnet "$tmp/negative-array.kt" -o "$tmp/negative-array.dll"
+if (ulimit -c 0; dotnet "$tmp/negative-array.dll") > "$tmp/negative.out" 2> "$tmp/negative.err"; then
+    echo "negative array size unexpectedly returned" >&2; exit 1
+fi
+test ! -s "$tmp/negative.out"
+grep -q 'System.ArgumentException: Negative array size' "$tmp/negative.err"
+
+# Array<T> uses a checked List ABI rather than primitive array storage.
+for index in -1 1; do
+    cat > "$tmp/refbounds.kt" <<EOF
+fun at(a: Array<String>, i: Int): String = a[i]
+fun main() { println(at(arrayOf("value"), $index)) }
+EOF
+    "$nkc" --target dotnet "$tmp/refbounds.kt" -o "$tmp/refbounds-$index.dll"
+    if (ulimit -c 0; dotnet "$tmp/refbounds-$index.dll") > "$tmp/refbounds.out" 2> "$tmp/refbounds.err"; then
+        echo "reference array bounds unexpectedly returned" >&2; exit 1
+    fi
+    test ! -s "$tmp/refbounds.out"
+    grep -q "System.IndexOutOfRangeException: Index $index out of bounds for length 1" "$tmp/refbounds.err"
+done
+
 # Independent BCL-only memory contract test in disposable scratch.
 contract="$tmp/contract/compiler"
 mkdir -p "$contract/tests/dotnet/memory" "$contract/runtime/dotnet/memory"
-cp "$root/compiler/tests/dotnet/memory/"{Program.cs,Benchmark.cs,MemoryTests.csproj,NuGet.Config} "$contract/tests/dotnet/memory/"
-cp "$root/compiler/runtime/dotnet/memory/LogicalMemory.cs" "$contract/runtime/dotnet/memory/"
+cp "$root/compiler/tests/dotnet/memory/"{Program.cs,Benchmark.cs,FormatOracle.cs,MemoryTests.csproj,NuGet.Config} "$contract/tests/dotnet/memory/"
+cp "$root/compiler/runtime/dotnet/memory/"{LogicalMemory.cs,LogicalStrings.cs,LogicalFormatting.cs,LogicalLists.cs} "$contract/runtime/dotnet/memory/"
 dotnet build "$contract/tests/dotnet/memory/MemoryTests.csproj" --configuration Release --disable-build-servers --nologo -o "$tmp/memory-test"
 dotnet "$tmp/memory-test/MemoryTests.dll"
+# Differential byte-for-byte check of native vs managed float formatting.
+"${NK_CC:-clang}" -O2 "$root/compiler/tests/dotnet/memory/format_oracle.c" -o "$tmp/format-oracle"
+"$tmp/format-oracle" > "$tmp/format-native.out"
+dotnet "$tmp/memory-test/MemoryTests.dll" --format > "$tmp/format-clr.out"
+cmp "$tmp/format-native.out" "$tmp/format-clr.out"
+test "$(wc -l < "$tmp/format-clr.out" | tr -d ' ')" -eq 20026
+
 cat > "$tmp/divzero.kt" <<'EOF'
 fun denominator(x: Int): Int = x - 7
 fun main() { println(42 / denominator(7)) }
@@ -57,9 +130,9 @@ if (ulimit -c 0; dotnet "$tmp/divzero.dll") >"$tmp/divzero.out" 2>"$tmp/divzero.
 fi
 test ! -s "$tmp/divzero.out"
 grep -q 'System.ArithmeticException: / by zero' "$tmp/divzero.err"
-printf 'fun main() { val a = intArrayOf(1, 2); println(a[0]) }\n' > "$tmp/unsupported.kt"
+printf 'external fun unsupportedNative(): Int\nfun main() { println(unsupportedNative()) }\n' > "$tmp/unsupported.kt"
 if "$nkc" --target dotnet "$tmp/unsupported.kt" -o "$tmp/bad.dll" >"$tmp/bad.out" 2>"$tmp/bad.err"; then
-    echo "unsupported array accepted" >&2; exit 1
+    echo "unsupported native call accepted" >&2; exit 1
 fi
 test ! -e "$tmp/bad.dll" && test ! -e "$tmp/bad.runtimeconfig.json"
 grep -q 'dotnet:' "$tmp/bad.err"
@@ -69,4 +142,4 @@ if "$nkc" --target dotnet "$root/compiler/tests/dotnet/scalar.kt" -o "$tmp/exist
 fi
 test "$(cat "$tmp/existing.dll")" = existing
 test ! -e "$tmp/existing.runtimeconfig.json"
-echo "PASS .NET scalar CLR PE and unsupported array"
+echo "PASS .NET CLR PE, primitive arrays and unsupported native call"

@@ -180,3 +180,69 @@ scenario and comparable in the mixed one. Prefer per-object default for
 bounded live/idle retention and simple lifetime checks. Investigate optional
 pooling or arena improvements later only with workload-specific evidence.
 No production throughput, native allocator or cross-platform claim.
+
+## CLR04 primitive array representation
+
+The frontend returns a pointer to `{ i64 length; elements... }` with a
+reference-count header at offset -8. The managed allocator creates one
+checked logical allocation for that whole layout and returns its interior
+length handle. Element byte sizes 1/2/4/8 are validated before checked
+allocation, and all bytes start at zero. The existing LLVM GEP/loads/stores
+access the length and element storage, without a native pointer. Reference
+count operations require the exact array payload and allocation kind; the
+last release removes its identity and any stale alias fails. Null retain/
+release are harmless. Generic raw heap free cannot free a typed array.
+
+All twelve primitive array kinds are exercised by the same Kotlin source
+golden (including native frontend representations of Short and unsigned
+narrow arrays). The local CLR output matched independent stock Kotlin/JVM
+for all 15 lines, including alias mutation, wrapping, size, iteration and
+Unicode Char code. Generated dynamic bounds guards retain the frontend's
+index/length message; general Kotlin EH remains a later milestone.
+
+## CLR04 strings and builder byte contract
+
+The existing frontend and C runtime use `char*` with an eight-byte reference
+count before the UTF-8/NUL-terminated bytes. The CLR lane keeps that exact
+layout in logical memory instead of changing existing source behavior to
+CLR String indexing. Compiler-emitted literal roots are recognized by the
+exact layout and immortal refcount, then frozen; retain/release are no-ops for
+them. Owned string payloads are immutable, but their runtime-owned RC prefix
+is updated internally and the last release invalidates the handle. C-string
+reads are bounded by their own allocation and require a terminator.
+
+The direct valid literal printing fast path still avoids a runtime sidecar.
+Other strings and Char output write raw UTF-8 bytes to stdout, preserving
+native behavior rather than replacing invalid code units through a CLR text
+encoder. A builder owns a managed byte buffer, keeps native byte length,
+supports append, copy/toString, consuming done and truncate/NUL-pad, and
+releases its logical roots. Integer, unsigned, boolean and Char formatting
+match the native contract; float formatting is a separate validation step.
+
+Important compatibility distinctions:
+
+- `"AЖ😀".length` is 7 bytes and indices 0/1 give Char codes 65/208 in the
+  current ZKotlin frontend. Stock Kotlin/JVM length is 4 UTF-16 code units.
+- Hash uses the existing runtime's UTF-16-code-unit accumulation and gives
+  4,714,520 for that valid Unicode string. Compare is native unsigned-byte
+  lexicographic difference: `"é".compareTo("z")` is 73, not UTF-16 difference
+  111.
+- The existing prelude substring appends byte-indexed Char values, so
+  `"hé".substring(1, 3)` re-encodes the two bytes as `Ã©`. This is deliberate
+  compatibility with existing ZKotlin, not a claim of idiomatic stock Kotlin.
+- Embedded NUL terminates C-string length/equality/print; e.g.
+  `"a\u0000b".length` is 1 and print is `a`. Builder length may include NUL
+  padding before conversion back into a C string.
+- The source frontend already encodes a malformed String literal surrogate
+  as replacement bytes EF BF BD. Native Char U+D800 append/print emits the
+  raw three bytes ED A0 80; its hash follows the existing UTF-16 code-unit
+  algorithm. Both cases are tested byte-for-byte, not silently transcoded.
+
+Local validation compiled the same three Kotlin source fixtures with the
+existing native compiler/runtime (C Perceus, system malloc, -O0) and the
+new CLR lowering; all stdout bytes matched, including raw malformed Char
+bytes and embedded NUL. The independent stock JVM comparison applies to
+the primitive arrays and valid Unicode hash, not the intentionally different
+UTF-8 indexing/substring/NUL behavior. The known unhandled substring
+bounds path maps to a managed IndexOutOfRangeException with the existing
+message; arbitrary Kotlin throw/catch remains CLR05.

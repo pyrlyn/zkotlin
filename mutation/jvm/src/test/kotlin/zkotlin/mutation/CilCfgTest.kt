@@ -42,7 +42,7 @@ class CilCfgTest {
         run("dotnet", "build", "CilAssembler.csproj", "--configuration", "Release", "--disable-build-servers", "--nologo", "-o", "tool")
         if (cil.lineSequence().any { it == "memory" }) {
             val memory = Files.createDirectory(temp.resolve("memory"))
-            for (name in listOf("LogicalMemory.cs", "MemoryRuntime.csproj"))
+            for (name in listOf("LogicalMemory.cs", "LogicalStrings.cs", "LogicalFormatting.cs", "LogicalLists.cs", "MemoryRuntime.csproj"))
                 Files.copy(root.resolve("memory").resolve(name), memory.resolve(name))
             Files.copy(root.resolve("NuGet.Config"), memory.resolve("NuGet.Config"))
             val asm = "ZKotlin.Runtime.Test"
@@ -343,6 +343,133 @@ class CilCfgTest {
             appendLine("  ret void")
         }
         assertEquals(expected.toString(), execute(lower(body)))
+    }
+
+    @Test
+    fun stringOwnedReferenceAndImmortalLiteralLifetime() {
+        val cil = lower("""
+            entry:
+              %lit = getelementptr { i64, [4 x i8] }, ptr @.s0, i32 0, i32 1
+              call void @rt_hdr_retain(ptr %lit)
+              call void @rt_str_release(ptr %lit)
+              %copy = call ptr @rt_str_from_c(ptr %lit)
+              call void @rt_hdr_retain(ptr %copy)
+              call void @rt_str_release(ptr %copy)
+              call void @rt_print_str(ptr %copy)
+              call void @rt_newline()
+              %equal = call i32 @rt_str_eq(ptr %lit, ptr %copy)
+              %equal64 = zext i32 %equal to i64
+              call void @rt_print_i64(i64 %equal64)
+              call void @rt_newline()
+              call void @rt_str_release(ptr %copy)
+              %stale = call i64 @strlen(ptr %copy)
+              ret void
+        """.trimIndent(), """
+            @.s0 = private global { i64, [4 x i8] } { i64 4611686018427387904, [4 x i8] c"abc\00" }
+        """.trimIndent())
+        val output = execute(cil, "null, stale or unknown logical pointer")
+        assertTrue(output.startsWith("abc\n1\n"), output)
+    }
+
+    @Test
+    fun logicalStringLiteralIsFrozenEvenThroughAlias() {
+        val cil = lower("""
+            entry:
+              %p = getelementptr { i64, [2 x i8] }, ptr @.s0, i64 0, i32 1
+              store i8 66, ptr %p
+              ret void
+        """.trimIndent(), """
+            @.s0 = private global { i64, [2 x i8] } { i64 4611686018427387904, [2 x i8] c"A\00" }
+        """.trimIndent())
+        execute(cil, "cannot write to a read-only logical global")
+    }
+
+    @Test
+    fun listSlotsTransferStringsAndKeepBorrowedAliasesAlive() {
+        val cil = lower("""
+            entry:
+              %lit = getelementptr { i64, [4 x i8] }, ptr @.s0, i32 0, i32 1
+              %list = call ptr @rt_list_new(ptr @rt_str_release)
+              %copy = call ptr @rt_str_from_c(ptr %lit)
+              %packed = ptrtoint ptr %copy to i64
+              call void @rt_list_add(ptr %list, i64 %packed)
+              call void @rt_retain(ptr %list)
+              call void @rt_list_release(ptr %list)
+              %slot = call i64 @rt_list_get(ptr %list, i64 0)
+              %borrowed = inttoptr i64 %slot to ptr
+              call void @rt_print_str(ptr %borrowed)
+              call void @rt_newline()
+              %new = ptrtoint ptr null to i64
+              %old = call i64 @rt_list_set(ptr %list, i64 0, i64 %new)
+              %owned = inttoptr i64 %old to ptr
+              call void @rt_str_release(ptr %owned)
+              call void @rt_list_release(ptr %list)
+              %stale = call i64 @strlen(ptr %borrowed)
+              ret void
+        """.trimIndent(), """
+            @.s0 = private global { i64, [4 x i8] } { i64 4611686018427387904, [4 x i8] c"abc\00" }
+        """.trimIndent())
+        val output = execute(cil, "null, stale or unknown logical pointer")
+        assertTrue(output.startsWith("abc\n"), output)
+    }
+
+    @Test
+    fun listReferenceBridgeRejectsArbitraryIntegerOrMismatchedSlot() {
+        for (body in listOf(
+            "%a = inttoptr i64 123 to ptr",
+            "%a = ptrtoint ptr null to i64\n %b = add i64 %a, 1",
+            "%a = call ptr @rt_list_new(ptr @unknown_release)",
+            "%a = call ptr @rt_list_new(ptr @rt_str_release)\n %p = ptrtoint ptr null to i64\n %old = call i64 @rt_list_set(ptr %a, i64 0, i64 %p)"
+        )) {
+            val e = assertThrows(CompileError::class.java) { lower("entry:\n $body\n ret void") }
+            assertTrue(e.message.orEmpty().contains("@k.main IR line"), e.message)
+        }
+        val mismatch = lower("""
+            entry:
+              %list = call ptr @rt_list_new(ptr null)
+              %p = ptrtoint ptr null to i64
+              call void @rt_list_add(ptr %list, i64 %p)
+              ret void
+        """.trimIndent())
+        execute(mismatch, "logical List element type mismatch")
+    }
+
+    @Test
+    fun primitiveArrayRetainReleasePreservesAliasThenInvalidates() {
+        val cil = lower("""
+            entry:
+              %array = call ptr @rt_arr_new(i64 2, i64 4)
+              %len = load i64, ptr %array
+              call void @rt_print_i64(i64 %len)
+              call void @rt_newline()
+              %element = getelementptr i8, ptr %array, i64 8
+              store i32 42, ptr %element
+              call void @rt_hdr_retain(ptr %array)
+              call void @rt_arr_release(ptr %array)
+              %value = load i32, ptr %element
+              %v = zext i32 %value to i64
+              call void @rt_print_i64(i64 %v)
+              call void @rt_newline()
+              call void @rt_arr_release(ptr %array)
+              %stale = load i32, ptr %element
+              ret void
+        """.trimIndent())
+        val output = execute(cil, "null, stale or unknown logical pointer")
+        assertTrue(output.startsWith("2\n42\n"), output)
+    }
+
+    @Test
+    fun arrayBoundsGuardDoesNotFallThrough() {
+        val cil = lower("""
+            entry:
+              call void @rt_oob(i64 -1, i64 7)
+              unreachable
+            never:
+              call void @rt_print_i64(i64 42)
+              ret void
+        """.trimIndent())
+        val output = execute(cil, "System.IndexOutOfRangeException: Index -1 out of bounds for length 7")
+        assertTrue(!output.startsWith("42"), output)
     }
 
     @Test

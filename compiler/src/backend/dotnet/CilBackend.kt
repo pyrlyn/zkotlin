@@ -50,6 +50,32 @@ class CilBackend(ir: String) {
         return fieldIds.getOrPut(name) { fields.size.also { fields[name] = Field(g, logical) } }
     }
 
+    private fun literalBytes(g: LGlobal): ByteArray? {
+        val s = g.ty as? StructT ?: return null
+        val a = (g.init as? CAgg)?.elems ?: return null
+        val b = (a.getOrNull(1)?.v as? CBytes)?.bytes ?: return null
+        val arr = s.fields.getOrNull(1) as? ArrayT ?: return null
+        if (!g.name.matches(Regex("\\.s[0-9]+")) || (a.getOrNull(0)?.v as? CInt)?.v != 4611686018427387904L ||
+            s.fields.size != 2 || a.size != 2 || !same(s.fields[0], IntT(64)) ||
+            !same(arr.elem, IntT(8)) || arr.n != b.size.toLong() || b.isEmpty() || b.last() != 0.toByte()) return null
+        return b
+    }
+
+    // Exact direct literal projection can avoid a runtime sidecar. C-string
+    // semantics stop at the first NUL. Invalid source bytes take the raw
+    // managed runtime print path rather than CLR text replacement.
+    private fun literalText(v: TV): String? {
+        val e = v.v as? CExpr ?: return null
+        val name = (e.args.firstOrNull()?.v as? GlobalRef)?.name ?: return null
+        if (e.op != "getelementptr" || e.args.size != 3 || e.args[0].t !== PtrT ||
+            (e.args[1].v as? CInt)?.v != 0L || (e.args[2].v as? CInt)?.v != 1L) return null
+        val g = module.globals[name] ?: return null
+        if (!same(g.ty, e.srcElem ?: VoidT)) return null
+        val bytes = literalBytes(g) ?: return null
+        val end = bytes.indexOf(0.toByte())
+        return try { bytes.copyOf(end).decodeToString(throwOnInvalidSequence = true) } catch (_: Exception) { null }
+    }
+
     // Classify based on reachable program instructions and transitive static
     // initializers before assigning any field. A global cannot have both a
     // direct scalar field and an independently mutable logical address.
@@ -73,10 +99,9 @@ class CilBackend(ir: String) {
                 val callee = (i.callee as? GlobalRef)?.name
                 if (callee != null && callee.startsWith("k.")) todo.add(callee)
                 for ((k, v) in i.ops.withIndex()) {
-                    // Compiler-emitted static print/panic literal projections do
-                    // not escape into the runtime. If also used elsewhere, the
-                    // literal shortcut will reject that alias instead.
-                    if (callee == "rt_print_str" || callee == "rt_panic") continue
+                    // Static text printing and the known panic literal do not
+                    // require a logical address; other uses visit their globals.
+                    if (callee == "rt_panic" || callee == "rt_print_str" && literalText(v) != null) continue
                     val address = i.op == "load" && k == 0 || i.op == "store" && k == 1
                     val global = (v.v as? GlobalRef)?.name?.let { module.globals[it] }
                     val accessType = if (i.op == "load") i.ty else i.ops.firstOrNull()?.t
@@ -323,9 +348,14 @@ class CilBackend(ir: String) {
                 appendLine("stglob $idx")
             }
             for ((idx, field) in fields.values.withIndex()) emitGlobalInit(field, idx)
-            for ((idx, field) in fields.values.withIndex()) if (field.logical && field.g.isConst) {
-                appendLine("ldglob $idx")
-                appendLine("memfreeze")
+            for ((idx, field) in fields.values.withIndex()) if (field.logical) {
+                if (literalBytes(field.g) != null) {
+                    appendLine("ldglob $idx")
+                    appendLine("memmarkstr")
+                } else if (field.g.isConst) {
+                    appendLine("ldglob $idx")
+                    appendLine("memfreeze")
+                }
             }
             appendLine("call ${id("k.init.globals")}")
             appendLine("call ${id("k.main")}")
@@ -341,6 +371,57 @@ class CilBackend(ir: String) {
         val slots = HashMap<String, Int>()
         val allocations = HashMap<String, Int>() // nonescaping direct scalar slots
         val logicalAllocas = HashSet<String>()
+        private val listPacks = HashSet<String>()
+        private val listUnpacks = HashSet<String>()
+        private fun callName(i: Inst) = (i.callee as? GlobalRef)?.name
+        private fun localName(v: LValue) = (v as? Local)?.name
+
+        // The frontend erases List element references to i64 at a narrow ABI
+        // boundary. Never interpret arbitrary integer data as a logical pointer.
+        // Each erased SSA value must be local to an explicit List bridge.
+        private fun classifyListBridges() {
+            val insts = f.blocks.flatMap { it.insts }
+            if (insts.none { it.op == "ptrtoint" || it.op == "inttoptr" }) return
+            val definitions = insts.mapNotNull { i -> i.res?.let { it to i } }.toMap()
+            data class Use(val instruction: Inst, val operand: Int)
+            val uses = HashMap<String, MutableList<Use>>()
+            fun scan(v: LValue, user: Inst, operand: Int) {
+                when (v) {
+                    is Local -> uses.getOrPut(v.name) { arrayListOf() }.add(Use(user, operand))
+                    is CExpr -> v.args.forEach { scan(it.v, user, -1) }
+                    is CAgg -> v.elems.forEach { scan(it.v, user, -1) }
+                    else -> Unit
+                }
+            }
+            for (i in insts) {
+                i.ops.forEachIndexed { n, v -> scan(v.v, i, n) }
+                i.incoming.forEach { scan(it.first, i, -1) }
+                i.callee?.let { scan(it, i, -1) }
+            }
+            for (i in insts.filter { it.op == "ptrtoint" }) {
+                val r = i.res ?: err(i, "unsupported instruction 'ptrtoint'")
+                val destinations = uses[r].orEmpty()
+                if (!same(i.ty, IntT(64)) || i.ops.singleOrNull()?.t !== PtrT || destinations.size != 1 ||
+                    destinations.any { (u, n) -> u.op != "call" ||
+                        !(callName(u) == "rt_list_add" && n == 1 || callName(u) == "rt_list_set" && n == 2) })
+                    err(i, "unsupported instruction 'ptrtoint' outside direct List slot")
+                listPacks.add(r)
+            }
+            for (i in insts.filter { it.op == "inttoptr" }) {
+                val operand = i.ops.singleOrNull() ?: err(i, "unsupported instruction 'inttoptr'")
+                val name = localName(operand.v) ?: err(i, "unsupported instruction 'inttoptr'")
+                val source = definitions[name] ?: err(i, "unsupported instruction 'inttoptr'")
+                if (i.ty !== PtrT || !same(operand.t, IntT(64)) || source.op != "call" ||
+                    callName(source) !in listOf("rt_list_get", "rt_list_set") ||
+                    uses[name].orEmpty().size != 1 || uses[name].orEmpty().any { (u, n) -> u.op != "inttoptr" || n != 0 })
+                    err(i, "unsupported instruction 'inttoptr' outside direct List slot")
+                listUnpacks.add(name)
+            }
+            for (i in insts.filter { callName(it) == "rt_list_set" }) {
+                if ((localName(i.ops.getOrNull(2)?.v ?: continue) in listPacks) != (i.res in listUnpacks))
+                    err(i, "mismatched List slot bridge on set")
+            }
+        }
         private var frameSlot: Int? = null
         private var returnSlot: Int? = null
         private var returnLabel: Int? = null
@@ -482,29 +563,10 @@ class CilBackend(ir: String) {
             mem("memstack"); save(i)
         }
         private fun branch(name: String, i: Inst): Int = labels[name] ?: err(i, "unknown branch target $name")
-        private fun literal(v: TV, i: Inst): String {
-            val e = v.v as? CExpr ?: err(i, "only static string literals supported")
-            val name = (e.args.firstOrNull()?.v as? GlobalRef)?.name ?: err(i, "unsupported literal pointer")
-            if (e.op != "getelementptr" || e.args.size != 3 || e.args[0].t !== PtrT ||
-                (e.args[1].v as? CInt)?.v != 0L || (e.args[2].v as? CInt)?.v != 1L) err(i, "unsupported literal projection")
-            if (name in logicalGlobals) err(i, "aliased string literal requires managed string runtime")
-            val g = module.globals[name] ?: err(i, "unknown literal")
-            val s = g.ty as? StructT ?: err(i, "unsupported string layout")
-            val a = (g.init as? CAgg)?.elems ?: err(i, "unsupported string initializer")
-            val b = (a.getOrNull(1)?.v as? CBytes)?.bytes ?: err(i, "unsupported string bytes")
-            val arr = s.fields.getOrNull(1) as? ArrayT ?: err(i, "unsupported string array")
-            // Native string literals carry a mutable-header representation with a static refcount.
-            // Aggregate globals cannot be mutated in this lane; recognize only the compiler's exact literal form.
-            if (!name.matches(Regex("\\.s[0-9]+")) || (a.getOrNull(0)?.v as? CInt)?.v != 4611686018427387904L ||
-                s.fields.size != 2 || !same(s, e.srcElem ?: VoidT) ||
-                !same(s.fields[0], IntT(64)) || !same(arr.elem, IntT(8)) || arr.n != b.size.toLong() ||
-                b.isEmpty() || b.last() != 0.toByte() || b.dropLast(1).contains(0.toByte())) err(i, "unsupported literal representation")
-            val str = try { b.copyOf(b.size - 1).decodeToString(throwOnInvalidSequence = true) }
-                catch (_: Exception) { err(i, "invalid UTF-8 literal") }
-            return str
-        }
-        private fun printLiteral(v: TV, i: Inst) {
-            val hex = literal(v, i).encodeToByteArray().joinToString("") { (it.toInt() and 255).toString(16).padStart(2, '0') }
+        private fun literal(v: TV, i: Inst): String =
+            literalText(v) ?: err(i, "unsupported static literal representation")
+        private fun printLiteral(text: String) {
+            val hex = text.encodeToByteArray().joinToString("") { (it.toInt() and 255).toString(16).padStart(2, '0') }
             emit("ldstr ${hex.ifEmpty { "-" }}")
             emit("printstr")
         }
@@ -592,12 +654,83 @@ class CilBackend(ir: String) {
             constant(max, if (u) -1 else if (n == 32) Int.MAX_VALUE.toLong() else Long.MAX_VALUE)
             emit("label $done")
         }
+        private fun runtime(i: Inst, op: String, result: LType, vararg parameters: LType) {
+            if (!same(i.ty, result) || i.ops.size != parameters.size ||
+                !parameters.zip(i.ops).all { same(it.first, it.second.t) })
+                err(i, "bad runtime signature ${(i.callee as? GlobalRef)?.name}")
+            i.ops.forEach { load(it, i) }
+            mem(op)
+        }
         private fun call(i: Inst) {
             val name = (i.callee as? GlobalRef)?.name ?: err(i, "indirect call unsupported")
             when (name) {
-                "rt_print_str" -> { if (i.ops.size != 1 || i.ty !== VoidT || i.ops[0].t !== PtrT) err(i, "bad print signature"); printLiteral(i.ops[0], i) }
+                "rt_print_str" -> {
+                    if (i.ops.size != 1 || i.ty !== VoidT || i.ops[0].t !== PtrT) err(i, "bad print signature")
+                    val text = literalText(i.ops[0])
+                    if (text != null) printLiteral(text) else runtime(i, "memprintstr", VoidT, PtrT)
+                }
+                "rt_print_char" -> runtime(i, "memprintchar", VoidT, IntT(32))
+                "rt_print_bool" -> runtime(i, "memprintbool", VoidT, IntT(1))
+                "rt_print_u64" -> runtime(i, "memprintu64", VoidT, IntT(64))
+                "rt_print_f32" -> runtime(i, "memprintr4", VoidT, FloatT)
+                "rt_print_f64" -> runtime(i, "memprintr8", VoidT, DoubleT)
+                "strlen" -> runtime(i, "memstrlen", IntT(64), PtrT)
+                "strcmp" -> runtime(i, "memcstrcmp", IntT(32), PtrT, PtrT)
+                "rt_str_from_c" -> runtime(i, "memstrfromc", PtrT, PtrT)
+                "rt_str_release" -> runtime(i, "memstrrelease", VoidT, PtrT)
+                "rt_str_eq" -> runtime(i, "memstreq", IntT(32), PtrT, PtrT)
+                "rt_str_cmp" -> runtime(i, "memstrcmp", IntT(32), PtrT, PtrT)
+                "rt_str_hash" -> runtime(i, "memstrhash", IntT(32), PtrT)
+                "rt_retain" -> runtime(i, "memretainplain", VoidT, PtrT)
+                "rt_list_new" -> {
+                    if (i.ty !== PtrT || i.ops.size != 1 || i.ops[0].t !== PtrT)
+                        err(i, "bad List allocation signature")
+                    val callback = i.ops[0].v
+                    when {
+                        callback is CSpecial && callback.spelling == "null" -> mem("memlistnewscalar")
+                        callback is GlobalRef && callback.name == "rt_str_release" -> mem("memlistnewstring")
+                        else -> err(i, "unsupported List element release callback")
+                    }
+                }
+                "rt_list_add" -> runtime(i, if (localName(i.ops.getOrNull(1)?.v ?: err(i, "bad List add signature")) in listPacks)
+                    "memlistaddstring" else "memlistaddscalar", VoidT, PtrT, IntT(64))
+                "rt_list_get" -> runtime(i, if (i.res in listUnpacks) "memlistgetstring" else "memlistgetscalar",
+                    IntT(64), PtrT, IntT(64))
+                "rt_list_set" -> runtime(i, if (i.res in listUnpacks) "memlistsetstring" else "memlistsetscalar",
+                    IntT(64), PtrT, IntT(64), IntT(64))
+                "rt_list_size" -> runtime(i, "memlistsize", IntT(64), PtrT)
+                "rt_list_release" -> runtime(i, "memlistrelease", VoidT, PtrT)
+                "rt_sb_new" -> runtime(i, "memsbnew", PtrT)
+                "rt_sb_str" -> runtime(i, "memsbstr", VoidT, PtrT, PtrT)
+                "rt_sb_i64" -> runtime(i, "memsbi64", VoidT, PtrT, IntT(64))
+                "rt_sb_f32" -> runtime(i, "memsbr4", VoidT, PtrT, FloatT)
+                "rt_sb_f64" -> runtime(i, "memsbr8", VoidT, PtrT, DoubleT)
+                "rt_sb_u64" -> runtime(i, "memsbu64", VoidT, PtrT, IntT(64))
+                "rt_sb_bool" -> runtime(i, "memsbbool", VoidT, PtrT, IntT(1))
+                "rt_sb_char" -> runtime(i, "memsbchar", VoidT, PtrT, IntT(32))
+                "rt_sb_len" -> runtime(i, "memsblen", IntT(64), PtrT)
+                "rt_sb_set_length" -> runtime(i, "memsbsetlen", VoidT, PtrT, IntT(64))
+                "rt_sb_tostring" -> runtime(i, "memsbtostr", PtrT, PtrT)
+                "rt_sb_done" -> runtime(i, "memsbdone", PtrT, PtrT)
+                "rt_sb_release" -> runtime(i, "memsbrelease", VoidT, PtrT)
                 "rt_print_i64" -> { if (i.ops.size != 1 || !same(i.ops[0].t, IntT(64)) || i.ty !== VoidT) err(i, "bad print signature"); load(i.ops[0], i); emit("printi8") }
                 "rt_newline" -> { if (i.ops.isNotEmpty() || i.ty !== VoidT) err(i, "bad newline signature"); emit("newline") }
+                "rt_arr_new" -> {
+                    if (i.ty !== PtrT || i.ops.size != 2 || i.ops.any { !same(it.t, IntT(64)) })
+                        err(i, "bad primitive array allocation signature")
+                    i.ops.forEach { load(it, i) }; mem("memarraynew")
+                }
+                "rt_hdr_retain", "rt_arr_release" -> {
+                    if (i.ty !== VoidT || i.ops.size != 1 || i.ops[0].t !== PtrT)
+                        err(i, "bad array ownership signature")
+                    load(i.ops[0], i)
+                    mem(if (name == "rt_hdr_retain") "memretainheader" else "memarrayrelease")
+                }
+                "rt_oob" -> {
+                    if (i.ty !== VoidT || i.ops.size != 2 || i.ops.any { !same(it.t, IntT(64)) })
+                        err(i, "bad bounds guard signature")
+                    i.ops.forEach { load(it, i) }; mem("memarrayoob")
+                }
                 "rt_alloc" -> {
                     if (i.ty !== PtrT || i.ops.size != 1 || !same(i.ops[0].t, IntT(64))) err(i, "bad allocation signature")
                     load(i.ops[0], i); mem("memalloc")
@@ -606,6 +739,15 @@ class CilBackend(ir: String) {
                     if (i.ty !== VoidT || i.ops.size != 2 || i.ops[0].t !== PtrT || !same(i.ops[1].t, IntT(64)))
                         err(i, "bad free signature")
                     i.ops.forEach { load(it, i) }; mem("memfree")
+                }
+                "rt_throw" -> {
+                    // String prelude substring has a known unhandled bounds
+                    // error path even when the valid path is executed. Do not
+                    // enable arbitrary Kotlin throw/catch here (CLR05).
+                    if (i.ty !== VoidT || i.ops.size != 2 || i.ops.any { it.t !== PtrT } ||
+                        literalText(i.ops[0]) != "java.lang.IndexOutOfBoundsException")
+                        err(i, "unsupported throw signature/class")
+                    load(i.ops[1], i); mem("memthrowbounds")
                 }
                 "rt_panic" -> {
                     if (i.ops.size != 1 || i.ty !== VoidT || i.ops[0].t !== PtrT ||
@@ -721,6 +863,14 @@ class CilBackend(ir: String) {
                     else if (src == 64) emit("conv_i4")
                     normalize(dst); save(i)
                 }
+                "ptrtoint" -> {
+                    if (i.res !in listPacks) err(i, "unsupported instruction 'ptrtoint'")
+                    load(i.ops.single(), i); mem("mempackstring"); save(i)
+                }
+                "inttoptr" -> {
+                    if (localName(i.ops.single().v) !in listUnpacks) err(i, "unsupported instruction 'inttoptr'")
+                    load(i.ops.single(), i); mem("memunpackstring"); save(i)
+                }
                 "call" -> call(i)
                 "select" -> {
                     val (cond, yes, no) = i.ops
@@ -757,9 +907,9 @@ class CilBackend(ir: String) {
                 }
                 "unreachable" -> {
                     val previous = block.insts.getOrNull(block.insts.indexOf(i) - 1)
-                    if (previous?.op != "call" || (previous.callee as? GlobalRef)?.name != "rt_panic")
+                    if (previous?.op != "call" || (previous.callee as? GlobalRef)?.name !in listOf("rt_panic", "rt_oob", "rt_throw"))
                         err(i, "unsupported unreachable")
-                    // Recognized divzero emits a terminating managed throw.
+                    // Recognized arithmetic/bounds guards emit a terminating managed throw.
                 }
                 "ret" -> {
                     if (i.ops.isEmpty()) { if (f.ret !== VoidT) err(i, "missing return") }
@@ -778,6 +928,7 @@ class CilBackend(ir: String) {
             if (f.varargs || f.params.any { ty(it) == "void" }) fail("unsupported signature @${f.name}")
             ty(f.ret)
             classifyAllocas()
+            classifyListBridges()
             for (block in f.blocks) for (i in block.insts) {
                 val r = i.res ?: continue
                 located(i) {

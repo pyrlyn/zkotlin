@@ -15,6 +15,51 @@ static class CilAssembler
     static readonly Dictionary<string, RuntimeCall> MemoryCalls = new() {
         ["memalloc"] = new("Allocate", "ptr", "i8"),
         ["memglobal"] = new("AllocateGlobal", "ptr", "i8"),
+        ["memarraynew"] = new("AllocateArray", "ptr", "i8", "i8"),
+        ["memretainheader"] = new("RetainHeader", "void", "ptr"),
+        ["memarrayrelease"] = new("ReleaseArray", "void", "ptr"),
+        ["memarrayoob"] = new("ArrayBounds", "void", "i8", "i8"),
+        ["memmarkstr"] = new("MarkStringLiteral", "void", "ptr"),
+        ["memstrlen"] = new("StringLength", "i8", "ptr"),
+        ["memstrfromc"] = new("StringFromC", "ptr", "ptr"),
+        ["memstrrelease"] = new("ReleaseString", "void", "ptr"),
+        ["memstreq"] = new("StringEquals", "i4", "ptr", "ptr"),
+        ["memstrcmp"] = new("StringCompare", "i4", "ptr", "ptr"),
+        ["memcstrcmp"] = new("CStringCompare", "i4", "ptr", "ptr"),
+        ["memstrhash"] = new("StringHash", "i4", "ptr"),
+        ["memretainplain"] = new("RetainPlain", "void", "ptr"),
+        ["mempackstring"] = new("PackString", "i8", "ptr"),
+        ["memunpackstring"] = new("UnpackString", "ptr", "i8"),
+        ["memlistnewscalar"] = new("ListNewScalar", "ptr"),
+        ["memlistnewstring"] = new("ListNewString", "ptr"),
+        ["memlistaddscalar"] = new("ListAddScalar", "void", "ptr", "i8"),
+        ["memlistaddstring"] = new("ListAddString", "void", "ptr", "i8"),
+        ["memlistgetscalar"] = new("ListGetScalar", "i8", "ptr", "i8"),
+        ["memlistgetstring"] = new("ListGetString", "i8", "ptr", "i8"),
+        ["memlistsetscalar"] = new("ListSetScalar", "i8", "ptr", "i8", "i8"),
+        ["memlistsetstring"] = new("ListSetString", "i8", "ptr", "i8", "i8"),
+        ["memlistsize"] = new("ListSize", "i8", "ptr"),
+        ["memlistrelease"] = new("ListRelease", "void", "ptr"),
+        ["memsbnew"] = new("BuilderNew", "ptr"),
+        ["memsbstr"] = new("BuilderString", "void", "ptr", "ptr"),
+        ["memsbi64"] = new("BuilderInt", "void", "ptr", "i8"),
+        ["memsbr4"] = new("BuilderR4", "void", "ptr", "r4"),
+        ["memsbr8"] = new("BuilderR8", "void", "ptr", "r8"),
+        ["memsbu64"] = new("BuilderUInt", "void", "ptr", "i8"),
+        ["memsbbool"] = new("BuilderBool", "void", "ptr", "i4"),
+        ["memsbchar"] = new("BuilderChar", "void", "ptr", "i4"),
+        ["memsblen"] = new("BuilderLength", "i8", "ptr"),
+        ["memsbsetlen"] = new("BuilderSetLength", "void", "ptr", "i8"),
+        ["memsbtostr"] = new("BuilderToString", "ptr", "ptr"),
+        ["memsbdone"] = new("BuilderDone", "ptr", "ptr"),
+        ["memsbrelease"] = new("BuilderRelease", "void", "ptr"),
+        ["memprintstr"] = new("PrintString", "void", "ptr"),
+        ["memthrowbounds"] = new("ThrowStringBounds", "void", "ptr"),
+        ["memprintchar"] = new("PrintChar", "void", "i4"),
+        ["memprintbool"] = new("PrintBool", "void", "i4"),
+        ["memprintu64"] = new("PrintUInt", "void", "i8"),
+        ["memprintr4"] = new("PrintR4", "void", "r4"),
+        ["memprintr8"] = new("PrintR8", "void", "r8"),
         ["membeginframe"] = new("BeginFrame", "i8"),
         ["memstack"] = new("AllocateStack", "ptr", "i8", "i8"),
         ["memendframe"] = new("EndFrame", "void", "i8"),
@@ -291,8 +336,12 @@ static class CilAssembler
                         flow.AddFinallyRegion(labels[N(w[1])], labels[N(w[2])], labels[N(w[3])], labels[N(w[4])]);
                         break;
                     default:
-                        if (memoryMembers.TryGetValue(w[0], out var call)) il.Call(call);
-                        else il.OpCode(opcodes[w[0]]);
+                        if (memoryMembers.TryGetValue(w[0], out var call)) {
+                            il.Call(call);
+                            // ArrayBounds always throws. Make the terminating
+                            // edge explicit to the CLI verifier, too.
+                            if (w[0] is "memarrayoob" or "memthrowbounds") { il.OpCode(ILOpCode.Ldnull); il.OpCode(ILOpCode.Throw); }
+                        } else il.OpCode(opcodes[w[0]]);
                         break;
                 }
             }
