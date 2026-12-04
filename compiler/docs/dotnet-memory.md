@@ -180,3 +180,22 @@ scenario and comparable in the mixed one. Prefer per-object default for
 bounded live/idle retention and simple lifetime checks. Investigate optional
 pooling or arena improvements later only with workload-specific evidence.
 No production throughput, native allocator or cross-platform claim.
+
+## CLR04 primitive array representation
+
+The frontend returns a pointer to `{ i64 length; elements... }` with a
+reference-count header at offset -8. The managed allocator creates one
+checked logical allocation for that whole layout and returns its interior
+length handle. Element byte sizes 1/2/4/8 are validated before checked
+allocation, and all bytes start at zero. The existing LLVM GEP/loads/stores
+access the length and element storage, without a native pointer. Reference
+count operations require the exact array payload and allocation kind; the
+last release removes its identity and any stale alias fails. Null retain/
+release are harmless. Generic raw heap free cannot free a typed array.
+
+All twelve primitive array kinds are exercised by the same Kotlin source
+golden (including native frontend representations of Short and unsigned
+narrow arrays). The local CLR output matched independent stock Kotlin/JVM
+for all 15 lines, including alias mutation, wrapping, size, iteration and
+Unicode Char code. Generated dynamic bounds guards retain the frontend's
+index/length message; general Kotlin EH remains a later milestone.

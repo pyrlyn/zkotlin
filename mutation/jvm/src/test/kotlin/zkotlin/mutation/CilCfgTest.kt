@@ -346,6 +346,44 @@ class CilCfgTest {
     }
 
     @Test
+    fun primitiveArrayRetainReleasePreservesAliasThenInvalidates() {
+        val cil = lower("""
+            entry:
+              %array = call ptr @rt_arr_new(i64 2, i64 4)
+              %len = load i64, ptr %array
+              call void @rt_print_i64(i64 %len)
+              call void @rt_newline()
+              %element = getelementptr i8, ptr %array, i64 8
+              store i32 42, ptr %element
+              call void @rt_hdr_retain(ptr %array)
+              call void @rt_arr_release(ptr %array)
+              %value = load i32, ptr %element
+              %v = zext i32 %value to i64
+              call void @rt_print_i64(i64 %v)
+              call void @rt_newline()
+              call void @rt_arr_release(ptr %array)
+              %stale = load i32, ptr %element
+              ret void
+        """.trimIndent())
+        val output = execute(cil, "null, stale or unknown logical pointer")
+        assertTrue(output.startsWith("2\n42\n"), output)
+    }
+
+    @Test
+    fun arrayBoundsGuardDoesNotFallThrough() {
+        val cil = lower("""
+            entry:
+              call void @rt_oob(i64 -1, i64 7)
+              unreachable
+            never:
+              call void @rt_print_i64(i64 42)
+              ret void
+        """.trimIndent())
+        val output = execute(cil, "System.IndexOutOfRangeException: Index -1 out of bounds for length 7")
+        assertTrue(!output.startsWith("42"), output)
+    }
+
+    @Test
     fun logicalStackFramesPreserveRecursiveAndDynamicAllocations() {
         val cil = lower("""
             entry:

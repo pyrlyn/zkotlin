@@ -84,4 +84,27 @@ Throws<InvalidOperationException>(() => m.WriteI8(m.Offset(global, 1), 7), "froz
 Throws<InvalidOperationException>(() => m.Free(global), "global free");
 Throws<InvalidOperationException>(() => m.Fill(global, 0, 8), "frozen fill");
 Check(m.LiveAllocations == 1, "global root retained for program lifetime");
+for (int width = 1; width <= 8; width *= 2) {
+    long array = m.AllocateArray(3, width);
+    Check(m.ReadI64(array) == 3, "array length");
+    Check(m.ReadI64(m.Offset(array, -8)) == 1, "array initial refcount");
+    long first = m.Offset(array, 8);
+    Check(m.ReadI8(first) == 0, "array zero element");
+    m.WriteI8(m.Offset(array, 8 + 2 * width), 91);
+    m.RetainHeader(array);
+    m.ReleaseArray(array);
+    Check(m.ReadI8(m.Offset(array, 8 + 2 * width)) == 91, "retained alias survives release");
+    m.ReleaseArray(array);
+    Throws<InvalidOperationException>(() => m.ReadI64(array), "released array stale");
+}
+long emptyArray = m.AllocateArray(0, 8);
+Check(m.ReadI64(emptyArray) == 0, "empty array length");
+Throws<IndexOutOfRangeException>(() => m.ReadI8(m.Offset(emptyArray, 8)), "empty array element");
+m.ReleaseArray(emptyArray);
+Throws<ArgumentException>(() => m.AllocateArray(-1, 4), "negative array size");
+Throws<OutOfMemoryException>(() => m.AllocateArray(long.MaxValue, 8), "oversized array");
+m.ReleaseArray(0);
+m.RetainHeader(0);
+Check(m.LiveAllocations == 1, "array roots released");
+
 Console.WriteLine("PASS managed logical-memory ABI");

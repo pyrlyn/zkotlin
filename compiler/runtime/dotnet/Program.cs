@@ -15,6 +15,10 @@ static class CilAssembler
     static readonly Dictionary<string, RuntimeCall> MemoryCalls = new() {
         ["memalloc"] = new("Allocate", "ptr", "i8"),
         ["memglobal"] = new("AllocateGlobal", "ptr", "i8"),
+        ["memarraynew"] = new("AllocateArray", "ptr", "i8", "i8"),
+        ["memretainheader"] = new("RetainHeader", "void", "ptr"),
+        ["memarrayrelease"] = new("ReleaseArray", "void", "ptr"),
+        ["memarrayoob"] = new("ArrayBounds", "void", "i8", "i8"),
         ["membeginframe"] = new("BeginFrame", "i8"),
         ["memstack"] = new("AllocateStack", "ptr", "i8", "i8"),
         ["memendframe"] = new("EndFrame", "void", "i8"),
@@ -291,8 +295,12 @@ static class CilAssembler
                         flow.AddFinallyRegion(labels[N(w[1])], labels[N(w[2])], labels[N(w[3])], labels[N(w[4])]);
                         break;
                     default:
-                        if (memoryMembers.TryGetValue(w[0], out var call)) il.Call(call);
-                        else il.OpCode(opcodes[w[0]]);
+                        if (memoryMembers.TryGetValue(w[0], out var call)) {
+                            il.Call(call);
+                            // ArrayBounds always throws. Make the terminating
+                            // edge explicit to the CLI verifier, too.
+                            if (w[0] == "memarrayoob") { il.OpCode(ILOpCode.Ldnull); il.OpCode(ILOpCode.Throw); }
+                        } else il.OpCode(opcodes[w[0]]);
                         break;
                 }
             }

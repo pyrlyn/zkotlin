@@ -598,6 +598,22 @@ class CilBackend(ir: String) {
                 "rt_print_str" -> { if (i.ops.size != 1 || i.ty !== VoidT || i.ops[0].t !== PtrT) err(i, "bad print signature"); printLiteral(i.ops[0], i) }
                 "rt_print_i64" -> { if (i.ops.size != 1 || !same(i.ops[0].t, IntT(64)) || i.ty !== VoidT) err(i, "bad print signature"); load(i.ops[0], i); emit("printi8") }
                 "rt_newline" -> { if (i.ops.isNotEmpty() || i.ty !== VoidT) err(i, "bad newline signature"); emit("newline") }
+                "rt_arr_new" -> {
+                    if (i.ty !== PtrT || i.ops.size != 2 || i.ops.any { !same(it.t, IntT(64)) })
+                        err(i, "bad primitive array allocation signature")
+                    i.ops.forEach { load(it, i) }; mem("memarraynew")
+                }
+                "rt_hdr_retain", "rt_arr_release" -> {
+                    if (i.ty !== VoidT || i.ops.size != 1 || i.ops[0].t !== PtrT)
+                        err(i, "bad array ownership signature")
+                    load(i.ops[0], i)
+                    mem(if (name == "rt_hdr_retain") "memretainheader" else "memarrayrelease")
+                }
+                "rt_oob" -> {
+                    if (i.ty !== VoidT || i.ops.size != 2 || i.ops.any { !same(it.t, IntT(64)) })
+                        err(i, "bad bounds guard signature")
+                    i.ops.forEach { load(it, i) }; mem("memarrayoob")
+                }
                 "rt_alloc" -> {
                     if (i.ty !== PtrT || i.ops.size != 1 || !same(i.ops[0].t, IntT(64))) err(i, "bad allocation signature")
                     load(i.ops[0], i); mem("memalloc")
@@ -757,9 +773,9 @@ class CilBackend(ir: String) {
                 }
                 "unreachable" -> {
                     val previous = block.insts.getOrNull(block.insts.indexOf(i) - 1)
-                    if (previous?.op != "call" || (previous.callee as? GlobalRef)?.name != "rt_panic")
+                    if (previous?.op != "call" || (previous.callee as? GlobalRef)?.name !in listOf("rt_panic", "rt_oob"))
                         err(i, "unsupported unreachable")
-                    // Recognized divzero emits a terminating managed throw.
+                    // Recognized arithmetic/bounds guards emit a terminating managed throw.
                 }
                 "ret" -> {
                     if (i.ops.isEmpty()) { if (f.ret !== VoidT) err(i, "missing return") }

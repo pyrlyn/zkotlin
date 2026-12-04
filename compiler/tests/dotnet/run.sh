@@ -39,6 +39,33 @@ runtimes=("$tmp"/ZKotlin.Runtime.*.dll)
 test "${#runtimes[@]}" -eq 3
 dotnet "$tmp/globalptr.dll" > "$tmp/globalptr.out"
 diff -u "$root/compiler/tests/dotnet/globalptr.out" "$tmp/globalptr.out"
+"$nkc" --target dotnet "$root/compiler/tests/dotnet/primitive.kt" -o "$tmp/primitive.dll"
+dotnet "$tmp/primitive.dll" > "$tmp/primitive.out"
+diff -u "$root/compiler/tests/dotnet/primitive.out" "$tmp/primitive.out"
+# Source-level array guards must terminate with the expected managed failure.
+for index in -1 1; do
+    cat > "$tmp/bounds.kt" <<EOF
+fun at(a: IntArray, i: Int): Int = a[i]
+fun main() { println(at(intArrayOf(7), $index)) }
+EOF
+    "$nkc" --target dotnet "$tmp/bounds.kt" -o "$tmp/bounds-$index.dll"
+    if (ulimit -c 0; dotnet "$tmp/bounds-$index.dll") > "$tmp/bounds.out" 2> "$tmp/bounds.err"; then
+        echo "array bounds unexpectedly returned" >&2; exit 1
+    fi
+    test ! -s "$tmp/bounds.out"
+    grep -q "System.IndexOutOfRangeException: Index $index out of bounds for length 1" "$tmp/bounds.err"
+done
+cat > "$tmp/negative-array.kt" <<'EOF'
+fun size(): Int = -1
+fun main() { println(IntArray(size()).size) }
+EOF
+"$nkc" --target dotnet "$tmp/negative-array.kt" -o "$tmp/negative-array.dll"
+if (ulimit -c 0; dotnet "$tmp/negative-array.dll") > "$tmp/negative.out" 2> "$tmp/negative.err"; then
+    echo "negative array size unexpectedly returned" >&2; exit 1
+fi
+test ! -s "$tmp/negative.out"
+grep -q 'System.ArgumentException: Negative array size' "$tmp/negative.err"
+
 # Independent BCL-only memory contract test in disposable scratch.
 contract="$tmp/contract/compiler"
 mkdir -p "$contract/tests/dotnet/memory" "$contract/runtime/dotnet/memory"
@@ -57,9 +84,9 @@ if (ulimit -c 0; dotnet "$tmp/divzero.dll") >"$tmp/divzero.out" 2>"$tmp/divzero.
 fi
 test ! -s "$tmp/divzero.out"
 grep -q 'System.ArithmeticException: / by zero' "$tmp/divzero.err"
-printf 'fun main() { val a = intArrayOf(1, 2); println(a[0]) }\n' > "$tmp/unsupported.kt"
+printf 'external fun unsupportedNative(): Int\nfun main() { println(unsupportedNative()) }\n' > "$tmp/unsupported.kt"
 if "$nkc" --target dotnet "$tmp/unsupported.kt" -o "$tmp/bad.dll" >"$tmp/bad.out" 2>"$tmp/bad.err"; then
-    echo "unsupported array accepted" >&2; exit 1
+    echo "unsupported native call accepted" >&2; exit 1
 fi
 test ! -e "$tmp/bad.dll" && test ! -e "$tmp/bad.runtimeconfig.json"
 grep -q 'dotnet:' "$tmp/bad.err"
@@ -69,4 +96,4 @@ if "$nkc" --target dotnet "$root/compiler/tests/dotnet/scalar.kt" -o "$tmp/exist
 fi
 test "$(cat "$tmp/existing.dll")" = existing
 test ! -e "$tmp/existing.runtimeconfig.json"
-echo "PASS .NET scalar CLR PE and unsupported array"
+echo "PASS .NET CLR PE, primitive arrays and unsupported native call"
