@@ -116,6 +116,11 @@ ensure_zig_gc_libs() {
     : "${GC_NAME_CLI:=perceus}"
     case " $* " in *" --alloc pool"*|*" --alloc=pool "*|*" --alloc malloc"*|*" --alloc=malloc "*) ;; *) zargs+=(-Dpool=true) ;; esac
   fi
+  # Keep the compact legacy synchronous Perceus behavior for wasm32 targets.
+  # Native builds retain ZGC's default generational mode. Other collectors are unchanged.
+  if [ -n "$WASM_CLI" ] || [ "$TARGET_CLI" = "js" ]; then
+    zargs+=(-Dperceus-generations=false)
+  fi
   case "$GC_NAME_CLI" in
     epoch|perceus|incremental|compact|rc) zargs+=(-Dgc="$GC_NAME_CLI") ;;
   esac

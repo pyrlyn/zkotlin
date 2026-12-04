@@ -12,10 +12,10 @@
         "ensure_pkg.sh",
     },
     .dependencies = .{
-        // pyrlyn/zgc#34 squash-merge on main (44ecaab).
+        // pyrlyn/zgc#38 squash-merge on main (955f9f8).
         .zgc = .{
-            .url = "git+https://github.com/pyrlyn/zgc#44ecaabc0cd7ebc1790cfe81fff5bbc8cf2abc3c",
-            .hash = "zgc-0.1.0-qQGyHpLIBwBt5zKZkkJPJyNA2NHITUSCqFT9HxCXXv9n",
+            .url = "git+https://github.com/pyrlyn/zgc#955f9f8efad0ccc40bab110c0a64f15b21d55fd2",
+            .hash = "zgc-0.1.0-qQGyHi7eBwDjFANVO_8xC33egk4ov3QqUBJ63OeT9l3v",
         },
     },
 }

@@ -286,7 +286,7 @@ private fun compile(args: Array<String>) {
             fprintf(stderr, "error: Zig GC archive missing: %s\n" +
                 "Direct zkotlinc.kexe does not rebuild libs. Use bin/zkotlinc (runs zig build gc-libs), or\n" +
                 "cd native/gc/zig && zig build gc-libs%s  (Zig 0.17.1), or set %s, or --gc-runtime=c\n", lib,
-                if (wasm) " -Dtarget=wasm32-wasi -p $WASM_ZIG_PREFIX" else "",
+                if (wasm) " -Dtarget=wasm32-wasi -Dperceus-generations=false -p $WASM_ZIG_PREFIX" else "",
                 if (wasm) "ZKOTLIN_GC_ZIG_WASM_LIB_DIR" else "ZKOTLIN_GC_ZIG_LIB_DIR")
             exit(1); return
         }

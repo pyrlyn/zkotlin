@@ -12,7 +12,10 @@ bin/zkotlinc --gc-runtime=c Main.kt -o main
 ```
 
 `bin/zkotlinc` calls `ensure_pkg.sh` and `zig build gc-libs` (or `gc-bc` for
-`--target=js`) itself. Direct `compiler/build/zkotlinc.kexe` does not.
+`--target=js`) itself. The wrapper explicitly selects non-generational Zig
+Perceus for wasm32 archives/bitcode to retain the existing compact synchronous
+collector behavior; native builds keep the default generations. Direct
+`compiler/build/zkotlinc.kexe` does not rebuild libraries.
 
 Toolchain: official **Zig 0.17.1**. The legacy C-via-Zig suite under `c/tests/zig`
 still expects Zig **0.16.x**.

@@ -45,7 +45,7 @@ internal fun buildJs(ir: String, output: String, runtime: String, gc: String, gc
     if (gc == "epoch") fail("--target=js: the epoch collector needs a background thread; use --gc compact (default for js), perceus, incremental or rc")
     val gcBc = "$zigLibDir/libgc-$gc.bc"
     if (access(gcBc, F_OK) != 0)
-        fail("Zig GC bitcode missing: $gcBc\nbin/zkotlinc builds it; or run `zig build gc-bc -Dgc=$gc -Dtarget=wasm32-wasi -p $WASM_ZIG_PREFIX` " +
+        fail("Zig GC bitcode missing: $gcBc\nbin/zkotlinc builds it; or run `zig build gc-bc -Dgc=$gc -Dtarget=wasm32-wasi -Dperceus-generations=false -p $WASM_ZIG_PREFIX` " +
             "in native/gc/zig (Zig 0.17.1), or set ZKOTLIN_GC_ZIG_WASM_LIB_DIR")
     val jsDir = runtime.substringBeforeLast('/', ".") + "/js"
     val libc = "$jsDir/libc.c"; val runtimeJs = "$jsDir/runtime.js"
