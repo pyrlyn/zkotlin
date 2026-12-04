@@ -38,15 +38,24 @@ a public pathname that may have been replaced. `-S` still emits the shared LLVM 
 - Executable entry calls source global initializer and `k.main()` in order. Only `Unit` no-argument
   main is supported. Nontrivial global initialization is rejected; the native leak-check/argv
   wrapper is not translated.
-- Reachable `Int`, `Long`, comparison-bit SSA, nonescaping entry-block scalar allocas, direct
-  calls, add/sub/mul/bitwise, integer comparisons/casts, conditional/unconditional branches, return,
-  and static UTF-8 print literals / signed integer print / newline.
-- Each instruction leaves the CLI evaluation stack empty except temporarily for its own operands;
-  typed SSA values and allocas map to CLI locals. The assembler calculates sufficient maxstack
-  for the supported direct call arity. No native references enter managed locals.
-- Memory, nonliteral strings, global loads/stores, escaped local pointers, heap allocations,
-  arrays, floating point, division/remainder, shifts, phi/select, exceptions, closures, references,
-  native FFI and runtime functions other than the explicit print surface are **not** yet supported.
+- CLR01: reachable scalar integer SSA, nonescaping entry-block scalar allocas, direct calls,
+  arithmetic and comparisons, conditional/unconditional branches, return, and static UTF-8
+  print literals / signed integer print / newline.
+- CLR02: scalar integer bit patterns (i1/i8/i16/i32/i64), signed/unsigned comparisons, casts,
+  shifts and guarded division/remainder; scalar Float/Double arithmetic and all LLVM floating
+  comparisons, integer-to-float and Float/Double casts, and frontend saturating conversions to
+  32/64-bit signed or unsigned integers. Float formatting itself is not implemented yet.
+- Phi values are copied on predecessor edges through distinct scratch locals (including parallel
+  cycles); select and sparse switches preserve the edge semantics. Every label/transfer has an
+  empty CLI evaluation stack. The assembler validates instruction stack types and computes the
+  actual per-method maxstack. No native references enter managed locals.
+- The frontend's exact arithmetic-zero error guard throws a managed System.ArithmeticException
+  with message "/ by zero". This is not yet general Kotlin exception handling, catch matching or
+  native error-output equivalence. The frontend's signed MIN/-1 overflow guard remains intact.
+- Pure scalar constant stores in the global initializer can be eliminated, since all subsequent
+  global loads, escapes and mutations remain rejected. General memory, nonliteral strings, global
+  access, escaped pointers, heap allocations, arrays, exceptions other than the narrow arithmetic
+  guard, closures, references, native FFI and other runtime functions are **not** yet supported.
   The translation rejects any unsupported reachable instruction or incompatible operand instead of
   silently emitting invalid code. Source-to-CIL debug mapping and locale-independent formatting
   are not established; no cross-runtime, cross-platform or performance claims are made yet.
@@ -58,13 +67,14 @@ regression tests still gate integration.
 
 ## Validation
 
-`compiler/tests/dotnet/run.sh` compiles the Kotlin fixture through the actual driver, launches the
-managed DLL with dotnet, checks arithmetic/loop/function/branch output including two overflow
-cases, and requires unsupported arrays to fail without producing a DLL/sidecar. The Linux compiler
-CI lane installs .NET 10 and runs that test without skipping unavailable CLR execution. Full
-native/JS/JVM/Wasm/upstream regressions remain required before merge.
+`compiler/tests/dotnet/run.sh` compiles Kotlin fixtures through the actual driver, launches the
+managed DLL with dotnet, checks scalar, CFG, numeric and arithmetic-zero cases, and requires unsupported
+arrays to fail without a DLL/sidecar. The Linux compiler CI lane installs .NET 10 and runs the tests
+without skipping unavailable CLR execution. The JVM testing lane separately uses .NET 10 to
+execute raw LLVM cyclic-phi, sparse-switch/select and floating predicate fixtures as real managed PE.
+Full native/JS/JVM/Wasm/upstream regressions remain required before merge.
 
-### Local proof and pending integration
+### Historical CLR01 proof
 
 On macOS arm64, .NET SDK 10.0.403 compiled the BCL assembly utility offline (0 warnings,
 0 errors). A preexisting ZKotlin compiler binary (SHA-256
@@ -76,14 +86,13 @@ PE/CLI DLL. Stock .NET executed it: `OK`, `20`, `2147483647`, `-9223372036854775
 Complete stdout matched a separate stock Kotlin/JVM 2.4.21 compilation. The array fixture
 failed with `dotnet: unsupported scalar type ptr` before producing a CIL stream or DLL.
 
-This proves the actual lowering/metadata/CLR slice on real frontend IR, not a full fresh
-compiler/driver build: host load was too high for a complete K/N bootstrap, so the integrated
-`--target dotnet` CLI, output-path rejection test and native regressions still await CI or
-a coordinated local build. Do not close the issue until merge and full validation.
+The integrated K/N CLI and all four compiler CI jobs were later verified on the final CLR01 PR
+[#268](https://github.com/pyrlyn/zkotlin/pull/268) ([CI](https://github.com/pyrlyn/zkotlin/actions/runs/47163223546));
+CLR01 was merged and #254 closed. CLR02 broad regression validation is tracked separately in #255.
 
 ## Stages
 
-The roadmap tracks 14 open cards with dependencies, acceptance tests and evidence:
+The roadmap tracks 14 cards with dependencies, acceptance tests and evidence:
 
 - CLR01 executable PE/CIL scalar slice (#254); CLR02 typed eval-stack/CFG/SSA lowering (#255).
 - CLR03 pointer/runtime ABI and managed memory (#256); CLR04 arrays and strings (#257);

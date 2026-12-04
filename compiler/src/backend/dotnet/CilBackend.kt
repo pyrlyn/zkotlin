@@ -4,7 +4,7 @@ import zkotlin.CompileError
 import zkotlin.jvm.*
 
 /**
- * First CLR lane: the shared LLVM program IR, without the native C runtime or collector.
+ * Scalar CLR lane: the shared LLVM program IR, without the native C runtime or collector.
  * Only reachable scalar methods are lowered. Every LLVM SSA value and nonescaping scalar
  * alloca has a CLI local; the evaluation stack is empty at instruction/block boundaries.
  * The textual protocol is an internal CIL instruction stream, not C# source.
@@ -17,7 +17,9 @@ class CilBackend(ir: String) {
     private val lowered = ArrayList<String>()
     private fun fail(message: String): Nothing = throw CompileError("dotnet: $message")
     private fun ty(t: LType): String = when (t) {
-        is IntT -> when (t.bits) { 1, 32 -> "i4"; 64 -> "i8"; else -> fail("unsupported integer width ${t.bits}") }
+        is IntT -> when (t.bits) { 1, 8, 16, 32 -> "i4"; 64 -> "i8"; else -> fail("unsupported integer width ${t.bits}") }
+        FloatT -> "r4"
+        DoubleT -> "r8"
         VoidT -> "void"
         else -> fail("unsupported scalar type $t")
     }
@@ -51,7 +53,34 @@ class CilBackend(ir: String) {
         val allocations = HashMap<String, Int>()
         val args = f.paramNames.withIndex().associate { it.value to it.index }
         val labels = f.blocks.withIndex().associate { it.value.name to it.index }
+        private var nextLabel = f.blocks.size
+        private fun freshLabel() = nextLabel++
+        private fun edge(from: Block, target: String, i: Inst) {
+            val dest = branch(target, i)
+            // Evaluate all incoming operands before storing any destination. In particular,
+            // a loop backedge may swap two phi values or form a longer cycle.
+            val copies = f.blocks[dest].insts.takeWhile { it.op == "phi" }.map { phi ->
+                val incoming = phi.incoming.filter { it.second == from.name }
+                if (incoming.size != 1) err(phi, "expected exactly one phi input from %${from.name}")
+                val scratch = local(phi.ty)
+                load(TV(phi.ty, incoming.single().first), phi)
+                emit("stloc $scratch")
+                phi to scratch
+            }
+            for ((phi, scratch) in copies) {
+                emit("ldloc $scratch")
+                save(phi)
+            }
+            emit("br $dest")
+        }
         private fun err(i: Inst, why: String): Nothing = fail("@${f.name} IR line ${i.line}: $why")
+        private inline fun <T> located(i: Inst, action: () -> T): T {
+            try { return action() } catch (e: CompileError) {
+                val message = e.message ?: "unsupported instruction"
+                if (message.startsWith("dotnet: @")) throw e
+                err(i, message.removePrefix("dotnet: "))
+            }
+        }
         private fun emit(op: String) { code.append(op).append('\n') }
         private fun local(t: LType): Int {
             if (ty(t) == "void") fail("void local")
@@ -66,10 +95,28 @@ class CilBackend(ir: String) {
                     else err(i, "unsupported or mismatched operand %${x.name}")
                 }
                 is CInt -> if (bits(v.t) == 64) emit("ldc8 ${x.v}")
-                    else { if (bits(v.t) == 1 && x.v !in 0..1) err(i, "invalid i1"); emit("ldc4 ${x.v.toInt()}") }
+                    else {
+                        val n = bits(v.t)
+                        if (n == 1 && x.v !in 0..1) err(i, "invalid i1")
+                        emit("ldc4 ${x.v.toInt()}")
+                        normalize(n)
+                    }
+                is CFloat -> when (v.t) {
+                    FloatT -> emit("ldc_r4 ${x.v.toFloat().toRawBits()}")
+                    DoubleT -> emit("ldc_r8 ${x.v.toRawBits()}")
+                    else -> err(i, "floating constant has nonfloating type")
+                }
                 // Null/undef/poison collapse in the LLVM parser, so reject rather than interpret them.
                 else -> err(i, "unsupported operand $v")
             }
+        }
+        // Narrow LLVM integers use zero-extended bit patterns in CLI I4 slots.
+        // Convert only at signed operation boundaries; preserve the low bits at stores.
+        private fun normalize(n: Int) {
+            if (n < 32) { emit("ldc4 ${(1 shl n) - 1}"); emit("and") }
+        }
+        private fun signed(n: Int) {
+            when (n) { 1 -> emit("neg"); 8 -> emit("conv_i1"); 16 -> emit("conv_i2") }
         }
         private fun save(i: Inst) {
             val slot = slots[i.res] ?: err(i, "missing result")
@@ -81,7 +128,7 @@ class CilBackend(ir: String) {
             return a
         }
         private fun branch(name: String, i: Inst): Int = labels[name] ?: err(i, "unknown branch target $name")
-        private fun printLiteral(v: TV, i: Inst) {
+        private fun literal(v: TV, i: Inst): String {
             val e = v.v as? CExpr ?: err(i, "only static string literals supported")
             val name = (e.args.firstOrNull()?.v as? GlobalRef)?.name ?: err(i, "unsupported literal pointer")
             if (e.op != "getelementptr" || e.args.size != 3 || e.args[0].t !== PtrT ||
@@ -92,16 +139,67 @@ class CilBackend(ir: String) {
             val b = (a.getOrNull(1)?.v as? CBytes)?.bytes ?: err(i, "unsupported string bytes")
             val arr = s.fields.getOrNull(1) as? ArrayT ?: err(i, "unsupported string array")
             // Native string literals carry a mutable-header representation with a static refcount.
-            // This lane has no global stores; recognize only the compiler's exact literal form.
+            // This lane cannot observe global mutations; recognize only the compiler's exact literal form.
             if (!name.matches(Regex("\\.s[0-9]+")) || (a.getOrNull(0)?.v as? CInt)?.v != 4611686018427387904L ||
                 s.fields.size != 2 || !same(s, e.srcElem ?: VoidT) ||
                 !same(s.fields[0], IntT(64)) || !same(arr.elem, IntT(8)) || arr.n != b.size.toLong() ||
                 b.isEmpty() || b.last() != 0.toByte() || b.dropLast(1).contains(0.toByte())) err(i, "unsupported literal representation")
             val str = try { b.copyOf(b.size - 1).decodeToString(throwOnInvalidSequence = true) }
                 catch (_: Exception) { err(i, "invalid UTF-8 literal") }
-            val hex = str.encodeToByteArray().joinToString("") { (it.toInt() and 255).toString(16).padStart(2, '0') }
+            return str
+        }
+        private fun printLiteral(v: TV, i: Inst) {
+            val hex = literal(v, i).encodeToByteArray().joinToString("") { (it.toInt() and 255).toString(16).padStart(2, '0') }
             emit("ldstr ${hex.ifEmpty { "-" }}")
             emit("printstr")
+        }
+        private fun fp(t: LType, i: Inst): String = when (t) {
+            FloatT -> "r4"; DoubleT -> "r8"; else -> err(i, "expected floating type")
+        }
+        private fun boolNot() { emit("ldc4 0"); emit("ceq") }
+        private fun compareFloat(i: Inst) {
+            fp(i.ops[0].t, i)
+            fun cmp(op: String) { i.ops.forEach { load(it, i) }; emit(op) }
+            when (i.pred) {
+                "false" -> emit("ldc4 0")
+                "true" -> emit("ldc4 1")
+                "oeq", "une" -> { cmp("ceq"); if (i.pred == "une") boolNot() }
+                "olt", "uge" -> { cmp("clt"); if (i.pred == "uge") boolNot() }
+                "ogt", "ule" -> { cmp("cgt"); if (i.pred == "ule") boolNot() }
+                "ult", "oge" -> { cmp("clt_un"); if (i.pred == "oge") boolNot() }
+                "ugt", "ole" -> { cmp("cgt_un"); if (i.pred == "ole") boolNot() }
+                "one", "ueq" -> { cmp("clt"); cmp("cgt"); emit("or"); if (i.pred == "ueq") boolNot() }
+                "ord", "uno" -> {
+                    for (v in i.ops) { load(v, i); load(v, i); emit("ceq") }
+                    emit("and")
+                    if (i.pred == "uno") boolNot()
+                }
+                else -> err(i, "unsupported fcmp ${i.pred}")
+            }
+            save(i)
+        }
+        private fun saturate(i: Inst, name: String) {
+            val v = i.ops.singleOrNull() ?: err(i, "bad saturating conversion arity")
+            val src = fp(v.t, i)
+            val n = bits(i.ty)
+            val u = name.startsWith("llvm.fptoui.")
+            if (n !in listOf(32, 64) || name != "llvm.fp${if (u) "toui" else "tosi"}.sat.i$n.f${if (src == "r4") 32 else 64}")
+                err(i, "unsupported saturating conversion")
+            val upper = when (n) { 32 -> if (u) 4294967296.0 else 2147483648.0
+                else -> if (u) 18446744073709551616.0 else 9223372036854775808.0 }
+            val lower = if (u) 0.0 else -upper
+            val zero = freshLabel(); val min = freshLabel(); val max = freshLabel(); val done = freshLabel()
+            load(v, i); load(v, i); emit("ceq"); emit("brfalse $zero")
+            load(v, i); load(TV(v.t, CFloat(upper)), i); emit("clt"); emit("brfalse $max")
+            load(v, i); load(TV(v.t, CFloat(lower)), i); emit("cgt"); emit("brfalse $min")
+            load(v, i); emit("conv_${if (u) "u" else "i"}${n / 8}"); save(i); emit("br $done")
+            fun constant(label: Int, value: Long) {
+                emit("label $label"); load(TV(i.ty, CInt(value)), i); save(i); emit("br $done")
+            }
+            constant(zero, 0)
+            constant(min, if (u) 0 else if (n == 32) Int.MIN_VALUE.toLong() else Long.MIN_VALUE)
+            constant(max, if (u) -1 else if (n == 32) Int.MAX_VALUE.toLong() else Long.MAX_VALUE)
+            emit("label $done")
         }
         private fun call(i: Inst) {
             val name = (i.callee as? GlobalRef)?.name ?: err(i, "indirect call unsupported")
@@ -109,7 +207,16 @@ class CilBackend(ir: String) {
                 "rt_print_str" -> { if (i.ops.size != 1 || i.ty !== VoidT || i.ops[0].t !== PtrT) err(i, "bad print signature"); printLiteral(i.ops[0], i) }
                 "rt_print_i64" -> { if (i.ops.size != 1 || !same(i.ops[0].t, IntT(64)) || i.ty !== VoidT) err(i, "bad print signature"); load(i.ops[0], i); emit("printi8") }
                 "rt_newline" -> { if (i.ops.isNotEmpty() || i.ty !== VoidT) err(i, "bad newline signature"); emit("newline") }
+                "rt_panic" -> {
+                    if (i.ops.size != 1 || i.ty !== VoidT || i.ops[0].t !== PtrT ||
+                        literal(i.ops[0], i) != "ArithmeticException: / by zero") err(i, "unsupported panic")
+                    emit("divzero")
+                }
                 else -> {
+                    if (name.startsWith("llvm.fptosi.sat.") || name.startsWith("llvm.fptoui.sat.")) {
+                        saturate(i, name)
+                        return
+                    }
                     val callee = fn(name)
                     if (!name.startsWith("k.") || callee.varargs || callee.params.size != i.ops.size ||
                         !same(callee.ret, i.ty) || !callee.params.zip(i.ops).all { same(it.first, it.second.t) })
@@ -120,19 +227,64 @@ class CilBackend(ir: String) {
             }
             if (i.ty !== VoidT) save(i)
         }
-        private fun generateInst(i: Inst) {
+        private fun generateInst(i: Inst, block: Block) {
             when (i.op) {
-                "alloca" -> Unit // direct scalar local already allocated
+                "alloca", "phi" -> Unit // allocated in advance; phi values are copied on predecessor edges
                 "store" -> {
-                    val v = i.ops[0]; val a = address(i.ops[1], v.t, i); load(v, i); emit("stloc $a")
+                    val v = i.ops[0]; val ptr = i.ops[1]
+                    val global = (ptr.v as? GlobalRef)?.name?.let { module.globals[it] }
+                    // The frontend can initialize unused scalar stdlib globals even
+                    // when all of their consumers are unreachable (e.g. kt_parseOk
+                    // when resolving numeric conversions). Ignore only pure scalar
+                    // constant stores in the initializer: every subsequent global
+                    // load, escape or mutation is still rejected by this backend.
+                    if (f.name == "k.init.globals" && global != null && ptr.t === PtrT &&
+                        !global.isConst && global.init != null && same(v.t, global.ty) &&
+                        (v.v is CInt && v.t is IntT || v.v is CFloat && (v.t === FloatT || v.t === DoubleT))) {
+                        ty(v.t)
+                    } else {
+                        val a = address(ptr, v.t, i); load(v, i); emit("stloc $a")
+                    }
                 }
                 "load" -> { emit("ldloc ${address(i.ops[0], i.ty, i)}"); save(i) }
                 "add", "sub", "mul", "and", "or", "xor" -> {
-                    if (bits(i.ty) == 1 && i.op !in listOf("and", "or", "xor")) err(i, "unsupported i1 arithmetic")
-                    i.ops.forEach { load(it, i) }; emit(i.op); save(i)
+                    val n = bits(i.ty)
+                    i.ops.forEach { load(it, i) }; emit(i.op); normalize(n); save(i)
+                }
+                "shl", "lshr", "ashr" -> {
+                    val n = bits(i.ty)
+                    load(i.ops[0], i); if (i.op == "ashr") signed(n)
+                    load(i.ops[1], i); if (n == 64) emit("conv_i4")
+                    emit(when (i.op) { "shl" -> "shl"; "ashr" -> "shr"; else -> "shr_un" })
+                    normalize(n); save(i)
+                }
+                "sdiv", "udiv", "srem", "urem" -> {
+                    val n = bits(i.ty)
+                    if (n == 1) err(i, "i1 division unsupported")
+                    i.ops.forEach { load(it, i); if (i.op.startsWith("s")) signed(n) }
+                    emit(when (i.op) { "sdiv" -> "div"; "udiv" -> "div_un"; "srem" -> "rem"; else -> "rem_un" })
+                    normalize(n); save(i)
+                }
+                "fadd", "fsub", "fmul", "fdiv", "frem", "fneg" -> {
+                    val t = fp(i.ty, i)
+                    i.ops.forEach { load(it, i) }
+                    emit(i.op)
+                    emit("conv_$t"); save(i)
+                }
+                "fcmp" -> compareFloat(i)
+                "sitofp", "uitofp" -> {
+                    val v = i.ops.single()
+                    val n = bits(v.t)
+                    load(v, i)
+                    if (i.op == "sitofp") signed(n) else emit("conv_r_un")
+                    emit("conv_${fp(i.ty, i)}"); save(i)
+                }
+                "fpext", "fptrunc" -> {
+                    fp(i.ops.single().t, i); load(i.ops.single(), i)
+                    emit("conv_${fp(i.ty, i)}"); save(i)
                 }
                 "icmp" -> {
-                    i.ops.forEach { load(it, i) }
+                    i.ops.forEach { load(it, i); if (i.pred.startsWith("s")) signed(bits(it.t)) }
                     val op = when (i.pred) {
                         "eq", "ne" -> "ceq"
                         "slt", "sge" -> "clt"
@@ -141,7 +293,6 @@ class CilBackend(ir: String) {
                         "ugt", "ule" -> "cgt_un"
                         else -> err(i, "unsupported icmp ${i.pred}")
                     }
-                    if (bits(i.ops[0].t) == 1 && i.pred.startsWith("s")) err(i, "signed i1 comparison unsupported")
                     emit(op)
                     if (i.pred in listOf("ne", "sge", "sle", "uge", "ule")) { emit("ldc4 0"); emit("ceq") }
                     save(i)
@@ -150,15 +301,51 @@ class CilBackend(ir: String) {
                     val src = bits(i.ops[0].t); val dst = bits(i.ty); ty(i.ops[0].t); ty(i.ty)
                     if (i.op == "trunc" && src <= dst || i.op != "trunc" && src >= dst) err(i, "invalid integer cast")
                     load(i.ops[0], i)
+                    if (i.op == "sext") signed(src)
                     if (dst == 64) emit(if (i.op == "zext") "conv_u8" else "conv_i8")
                     else if (src == 64) emit("conv_i4")
-                    if (src == 1 && i.op == "sext") emit("neg")
-                    if (dst == 1) { emit("ldc4 1"); emit("and") }
-                    save(i)
+                    normalize(dst); save(i)
                 }
                 "call" -> call(i)
-                "br" -> if (i.ops.isEmpty()) emit("br ${branch(i.labels.single(), i)}")
-                    else { if (bits(i.ops[0].t) != 1) err(i, "branch condition is not i1"); load(i.ops[0], i); emit("brtrue ${branch(i.labels[0], i)}"); emit("br ${branch(i.labels[1], i)}") }
+                "select" -> {
+                    val (cond, yes, no) = i.ops
+                    if (bits(cond.t) != 1 || !same(yes.t, i.ty) || !same(no.t, i.ty)) err(i, "invalid select")
+                    val chooseYes = freshLabel(); val done = freshLabel()
+                    load(cond, i); emit("brtrue $chooseYes")
+                    load(no, i); save(i); emit("br $done")
+                    emit("label $chooseYes"); load(yes, i); save(i)
+                    emit("label $done")
+                }
+                "br" -> if (i.ops.isEmpty()) edge(block, i.labels.single(), i)
+                    else {
+                        if (bits(i.ops[0].t) != 1) err(i, "branch condition is not i1")
+                        val yes = freshLabel()
+                        load(i.ops[0], i); emit("brtrue $yes")
+                        edge(block, i.labels[1], i)
+                        emit("label $yes"); edge(block, i.labels[0], i)
+                    }
+                "switch" -> {
+                    val key = i.ops.single()
+                    bits(key.t)
+                    // Comparison chain preserves sparse and 64-bit case values without
+                    // truncating switch indices. Each transfer has its own phi edge.
+                    val edges = i.cases.map { (value, target) ->
+                        val next = freshLabel()
+                        load(key, i); load(TV(key.t, CInt(value)), i); emit("ceq")
+                        emit("brtrue $next")
+                        target to next
+                    }
+                    edge(block, i.labels.single(), i)
+                    for ((target, next) in edges) {
+                        emit("label $next"); edge(block, target, i)
+                    }
+                }
+                "unreachable" -> {
+                    val previous = block.insts.getOrNull(block.insts.indexOf(i) - 1)
+                    if (previous?.op != "call" || (previous.callee as? GlobalRef)?.name != "rt_panic")
+                        err(i, "unsupported unreachable")
+                    // Recognized divzero emits a terminating managed throw.
+                }
                 "ret" -> { if (i.ops.isEmpty()) { if (f.ret !== VoidT) err(i, "missing return") }
                     else { if (!same(i.ops[0].t, f.ret)) err(i, "wrong return type"); load(i.ops[0], i) }; emit("ret") }
                 else -> err(i, "unsupported instruction '${i.op}'")
@@ -169,15 +356,35 @@ class CilBackend(ir: String) {
             ty(f.ret)
             for ((b, block) in f.blocks.withIndex()) for (i in block.insts) {
                 val r = i.res ?: continue
-                if (i.op == "alloca") {
-                    if (b != 0 || i.ops.isNotEmpty()) err(i, "dynamic/non-entry alloca unsupported")
-                    allocations[r] = local(i.srcElem ?: err(i, "missing alloca type"))
-                } else slots[r] = local(i.ty)
+                located(i) {
+                    if (i.op == "alloca") {
+                        if (b != 0 || i.ops.isNotEmpty()) err(i, "dynamic/non-entry alloca unsupported")
+                        allocations[r] = local(i.srcElem ?: err(i, "missing alloca type"))
+                    } else slots[r] = local(i.ty)
+                }
+            }
+            // Validate phi placement and incoming predecessor sets independently of
+            // emission, including blocks with no predecessor and duplicate edges.
+            val preds = f.blocks.associate { it.name to mutableSetOf<String>() }
+            for (block in f.blocks) {
+                val term = block.insts.lastOrNull() ?: fail("empty block @${f.name}:${block.name}")
+                if (term.op !in listOf("br", "switch", "ret", "unreachable")) err(term, "unsupported terminator")
+                if (block.insts.dropLast(1).any { it.op in listOf("br", "switch", "ret", "unreachable") }) err(term, "instruction after terminator")
+                for (target in term.labels + term.cases.map { it.second }) {
+                    branch(target, term)
+                    preds.getValue(target).add(block.name)
+                }
             }
             for ((b, block) in f.blocks.withIndex()) {
+                val phis = block.insts.takeWhile { it.op == "phi" }
+                if (block.insts.drop(phis.size).any { it.op == "phi" }) fail("misplaced phi @${f.name}:${block.name}")
+                for (phi in phis) {
+                    val actual = phi.incoming.map { it.second }
+                    if (b == 0 || actual.isEmpty() || actual.size != actual.toSet().size || actual.toSet() != preds.getValue(block.name))
+                        err(phi, "phi inputs do not match predecessors")
+                }
                 emit("label $b")
-                for (i in block.insts) generateInst(i)
-                if (block.insts.lastOrNull()?.op !in listOf("br", "ret")) fail("unterminated block @${f.name}:${block.name}")
+                for (i in block.insts) located(i) { generateInst(i, block) }
             }
             fun types(ts: List<LType>) = ts.joinToString(",") { ty(it) }.ifEmpty { "-" }
             // Numeric generated private method identifiers avoid collisions/escaping in the wire protocol.

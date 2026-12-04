@@ -19,6 +19,8 @@ static class CilAssembler
         switch(type) {
             case "i4": t.Int32(); break;
             case "i8": t.Int64(); break;
+            case "r4": t.Single(); break;
+            case "r8": t.Double(); break;
             case "str": t.String(); break;
             default: throw new InvalidDataException("unsupported signature type " + type);
         }
@@ -52,6 +54,85 @@ static class CilAssembler
             throw new InvalidDataException("bad entry point");
         return methods;
     }
+    // The lowering deliberately has an empty evaluation stack at every label and
+    // transfer. Validate this invariant and track the true maximum per method.
+    static int StackDepth(Method m, List<Method> methods)
+    {
+        var stack = new List<string>();
+        int maximum = 0;
+        void Push(string t) { stack.Add(t); maximum = Math.Max(maximum, stack.Count); }
+        string Pop()
+        {
+            if (stack.Count == 0) throw new InvalidDataException("CIL stack underflow in " + m.Name);
+            string t = stack[^1]; stack.RemoveAt(stack.Count - 1); return t;
+        }
+        void Expect(string t) { if (Pop() != t) throw new InvalidDataException("CIL stack type mismatch in " + m.Name); }
+        void Empty() { if (stack.Count != 0) throw new InvalidDataException("nonempty stack at control edge in " + m.Name); }
+        bool IsInt(string t) => t is "i4" or "i8";
+        bool IsFloat(string t) => t is "r4" or "r8";
+        void Binary(bool compare, bool floating = false)
+        {
+            string t = Pop();
+            if (!(compare ? IsInt(t) || IsFloat(t) : floating ? IsFloat(t) : IsInt(t)))
+                throw new InvalidDataException("invalid arithmetic type in " + m.Name);
+            Expect(t); Push(compare ? "i4" : t);
+        }
+        foreach (var w in m.Code) {
+            switch (w[0]) {
+                case "ldloc": Push(m.Locals[N(w[1])]); break;
+                case "stloc": Expect(m.Locals[N(w[1])]); break;
+                case "ldarg": Push(m.Args[N(w[1])]); break;
+                case "ldc4": Push("i4"); break;
+                case "ldc8": Push("i8"); break;
+                case "ldc_r4": Push("r4"); break;
+                case "ldc_r8": Push("r8"); break;
+                case "ldstr": Push("str"); break;
+                case "call":
+                    var callee = methods[N(w[1])];
+                    for (int j = callee.Args.Length - 1; j >= 0; --j) Expect(callee.Args[j]);
+                    if (callee.Ret != "void") Push(callee.Ret);
+                    break;
+                case "printi8": Expect("i8"); break;
+                case "printstr": Expect("str"); break;
+                case "newline": break;
+                case "add": case "sub": case "mul": case "and": case "or": case "xor":
+                case "div": case "div_un": case "rem": case "rem_un":
+                    Binary(false); break;
+                case "fadd": case "fsub": case "fmul": case "fdiv": case "frem":
+                    Binary(false, true); break;
+                case "fneg":
+                    var floating = Pop();
+                    if (!IsFloat(floating)) throw new InvalidDataException("invalid float negation");
+                    Push(floating); break;
+                case "ceq": case "clt": case "cgt": case "clt_un": case "cgt_un":
+                    Binary(true); break;
+                case "shl": case "shr": case "shr_un":
+                    Expect("i4"); string shifted = Pop();
+                    if (shifted != "i4" && shifted != "i8") throw new InvalidDataException("invalid shift");
+                    Push(shifted); break;
+                case "conv_i8": case "conv_u8": case "conv_i4": case "conv_u4": case "conv_i1": case "conv_i2": case "neg":
+                    string t = Pop();
+                    if (!(IsInt(t) || IsFloat(t) && w[0] is "conv_i8" or "conv_u8" or "conv_i4" or "conv_u4"))
+                        throw new InvalidDataException("invalid integer conversion in " + m.Name);
+                    Push(w[0] == "neg" ? t : w[0] is "conv_i4" or "conv_u4" or "conv_i1" or "conv_i2" ? "i4" : "i8");
+                    break;
+                case "conv_r_un":
+                    if (!IsInt(Pop())) throw new InvalidDataException("invalid unsigned float conversion");
+                    Push("r8"); break;
+                case "conv_r4": case "conv_r8":
+                    string from = Pop();
+                    if (!IsInt(from) && !IsFloat(from)) throw new InvalidDataException("invalid float conversion");
+                    Push(w[0] == "conv_r4" ? "r4" : "r8"); break;
+                case "brtrue": case "brfalse": Expect("i4"); Empty(); break;
+                case "divzero": Empty(); maximum = Math.Max(maximum, 1); break;
+                case "label": case "br": Empty(); break;
+                case "ret": if (m.Ret != "void") Expect(m.Ret); Empty(); break;
+                default: throw new InvalidDataException("unrecognized CIL operation " + w[0]);
+            }
+        }
+        Empty();
+        return maximum;
+    }
     static int Main(string[] args)
     {
         if (args.Length != 2) return 2;
@@ -74,13 +155,23 @@ static class CilAssembler
         var console = md.AddTypeReference(con, md.GetOrAddString("System"), md.GetOrAddString("Console"));
         var printi8 = md.AddMemberReference(console, md.GetOrAddString("Write"), Sig(md, "void", ["i8"]));
         var printstr = md.AddMemberReference(console, md.GetOrAddString("Write"), Sig(md, "void", ["str"]));
+        var arithmetic = md.AddTypeReference(sys, md.GetOrAddString("System"), md.GetOrAddString("ArithmeticException"));
+        var constructorSig = new BlobBuilder();
+        new BlobEncoder(constructorSig).MethodSignature(isInstanceMethod: true).Parameters(1,
+            r => r.Void(), p => p.AddParameter().Type().String());
+        var arithmeticCtor = md.AddMemberReference(arithmetic, md.GetOrAddString(".ctor"), md.GetOrAddBlob(constructorSig));
         var newline = md.AddMemberReference(console, md.GetOrAddString("WriteLine"), Sig(md, "void", []));
         var body = new BlobBuilder(); var writer = new MethodBodyStreamEncoder(body);
         var opcodes = new Dictionary<string, ILOpCode> {
             ["add"]=ILOpCode.Add, ["sub"]=ILOpCode.Sub, ["mul"]=ILOpCode.Mul, ["and"]=ILOpCode.And, ["or"]=ILOpCode.Or,
             ["xor"]=ILOpCode.Xor, ["ceq"]=ILOpCode.Ceq, ["clt"]=ILOpCode.Clt, ["cgt"]=ILOpCode.Cgt,
             ["clt_un"]=ILOpCode.Clt_un, ["cgt_un"]=ILOpCode.Cgt_un, ["conv_i8"]=ILOpCode.Conv_i8,
-            ["conv_u8"]=ILOpCode.Conv_u8, ["conv_i4"]=ILOpCode.Conv_i4, ["neg"]=ILOpCode.Neg, ["ret"]=ILOpCode.Ret
+            ["conv_u8"]=ILOpCode.Conv_u8, ["conv_i4"]=ILOpCode.Conv_i4, ["conv_i1"]=ILOpCode.Conv_i1,
+            ["conv_i2"]=ILOpCode.Conv_i2, ["shl"]=ILOpCode.Shl, ["shr"]=ILOpCode.Shr, ["shr_un"]=ILOpCode.Shr_un,
+            ["div"]=ILOpCode.Div, ["div_un"]=ILOpCode.Div_un, ["rem"]=ILOpCode.Rem, ["rem_un"]=ILOpCode.Rem_un,
+            ["fadd"]=ILOpCode.Add, ["fsub"]=ILOpCode.Sub, ["fmul"]=ILOpCode.Mul, ["fdiv"]=ILOpCode.Div, ["frem"]=ILOpCode.Rem,
+            ["fneg"]=ILOpCode.Neg, ["conv_r4"]=ILOpCode.Conv_r4, ["conv_r8"]=ILOpCode.Conv_r8, ["conv_r_un"]=ILOpCode.Conv_r_un,
+            ["conv_u4"]=ILOpCode.Conv_u4, ["neg"]=ILOpCode.Neg, ["ret"]=ILOpCode.Ret
         };
         foreach (var m in methods) {
             var il = new InstructionEncoder(new BlobBuilder(), new ControlFlowBuilder());
@@ -94,6 +185,8 @@ static class CilAssembler
                     case "ldarg": il.LoadArgument(N(w[1])); break;
                     case "ldc4": il.LoadConstantI4(N(w[1])); break;
                     case "ldc8": il.LoadConstantI8(L(w[1])); break;
+                    case "ldc_r4": il.LoadConstantR4(BitConverter.Int32BitsToSingle(N(w[1]))); break;
+                    case "ldc_r8": il.LoadConstantR8(BitConverter.Int64BitsToDouble(L(w[1]))); break;
                     case "ldstr": il.LoadString(md.GetOrAddUserString(w[1] == "-" ? "" : Encoding.UTF8.GetString(Convert.FromHexString(w[1])))); break;
                     case "call":
                         var id = N(w[1]); if (id < 0 || id >= methods.Count) throw new InvalidDataException("bad method reference");
@@ -101,8 +194,14 @@ static class CilAssembler
                     case "printi8": il.Call(printi8); break;
                     case "printstr": il.Call(printstr); break;
                     case "newline": il.Call(newline); break;
+                    case "divzero":
+                        il.LoadString(md.GetOrAddUserString("/ by zero"));
+                        il.OpCode(ILOpCode.Newobj); il.Token(arithmeticCtor);
+                        il.OpCode(ILOpCode.Throw);
+                        break;
                     case "br": il.Branch(ILOpCode.Br, labels[N(w[1])]); break;
                     case "brtrue": il.Branch(ILOpCode.Brtrue, labels[N(w[1])]); break;
+                    case "brfalse": il.Branch(ILOpCode.Brfalse, labels[N(w[1])]); break;
                     default: il.OpCode(opcodes[w[0]]); break;
                 }
             }
@@ -112,9 +211,7 @@ static class CilAssembler
                 foreach (var l in m.Locals) Type(locals.AddVariable().Type(), l);
                 localSig = md.AddStandaloneSignature(md.GetOrAddBlob(b));
             }
-            // Each lowered statement restores an empty stack. Max stack covers the
-            // largest direct call arity plus the binary/comparison operations.
-            int maxStack = Math.Max(2, methods.Max(x => x.Args.Length));
+            int maxStack = StackDepth(m, methods);
             int offset = writer.AddMethodBody(il, maxStack, localSig, MethodBodyAttributes.InitLocals);
             md.AddMethodDefinition(MethodAttributes.Public | MethodAttributes.Static | MethodAttributes.HideBySig,
                 MethodImplAttributes.IL | MethodImplAttributes.Managed, md.GetOrAddString(m.Name), Sig(md, m.Ret, m.Args),
