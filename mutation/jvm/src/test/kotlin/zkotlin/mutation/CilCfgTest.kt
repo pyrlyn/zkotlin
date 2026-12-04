@@ -42,7 +42,7 @@ class CilCfgTest {
         run("dotnet", "build", "CilAssembler.csproj", "--configuration", "Release", "--disable-build-servers", "--nologo", "-o", "tool")
         if (cil.lineSequence().any { it == "memory" }) {
             val memory = Files.createDirectory(temp.resolve("memory"))
-            for (name in listOf("LogicalMemory.cs", "LogicalStrings.cs", "LogicalFormatting.cs", "LogicalLists.cs", "MemoryRuntime.csproj"))
+            for (name in listOf("LogicalMemory.cs", "LogicalStrings.cs", "LogicalFormatting.cs", "LogicalLists.cs", "LogicalExceptions.cs", "MemoryRuntime.csproj"))
                 Files.copy(root.resolve("memory").resolve(name), memory.resolve(name))
             Files.copy(root.resolve("NuGet.Config"), memory.resolve("NuGet.Config"))
             val asm = "ZKotlin.Runtime.Test"
@@ -343,6 +343,34 @@ class CilCfgTest {
             appendLine("  ret void")
         }
         assertEquals(expected.toString(), execute(lower(body)))
+    }
+
+    @Test
+    fun terminalKnownExceptionUsesManagedTypeAndMessage() {
+        val cil = lower("""
+            entry:
+              %message = getelementptr { i64, [4 x i8] }, ptr @.s1, i32 0, i32 1
+              call void @rt_throw(ptr getelementptr ({ i64, [35 x i8] }, ptr @.s0, i32 0, i32 1), ptr %message)
+              unreachable
+        """.trimIndent(), """
+            @.s0 = private global { i64, [35 x i8] } { i64 4611686018427387904, [35 x i8] c"java.lang.IllegalArgumentException\00" }
+            @.s1 = private global { i64, [4 x i8] } { i64 4611686018427387904, [4 x i8] c"bad\00" }
+        """.trimIndent())
+        execute(cil, "System.ArgumentException: bad")
+    }
+
+    @Test
+    fun terminalUnknownExceptionClassFailsClosed() {
+        val error = assertThrows(CompileError::class.java) {
+            lower("""
+                entry:
+                  call void @rt_throw(ptr getelementptr ({ i64, [7 x i8] }, ptr @.s0, i32 0, i32 1), ptr null)
+                  unreachable
+            """.trimIndent(), """
+                @.s0 = private global { i64, [7 x i8] } { i64 4611686018427387904, [7 x i8] c"Custom\00" }
+            """.trimIndent())
+        }
+        assertTrue(error.message.orEmpty().contains("unsupported throw signature/class"), error.message)
     }
 
     @Test
