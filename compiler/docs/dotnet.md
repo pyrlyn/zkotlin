@@ -65,13 +65,21 @@ a public pathname that may have been replaced. `-S` still emits the shared LLVM 
   allocas use checked rooted frame allocations and a private CLI finally region
   for normal return/exception cleanup (not general Kotlin EH). Undefined externals, writes to
   constants, arbitrary integer/pointer casts, atomic and volatile
-  accesses, nonliteral strings, reference arrays, general exceptions, closures, managed object
+  accesses, reference arrays, general exceptions, closures, managed object
   graph, native FFI and other runtime functions are **not** yet supported.
 - CLR04 first slice supports all frontend primitive array kinds on the same checked logical
   memory ABI: the native-compatible refcount/length/elements header, alias retain/release,
   zero-length/zero-fill, indexing/iteration/assignment and bounds guards. Invalid source array
   indices throw a managed IndexOutOfRangeException with index and length, and negative sizes
-  throw ArgumentException; general Kotlin catch semantics are CLR05. See the [managed memory ABI design](dotnet-memory.md).
+  throw ArgumentException; general Kotlin catch semantics are CLR05.
+- CLR04 string slice follows the native frontend's UTF-8 C-string representation, not
+  stock Kotlin's UTF-16 length/indexing. Supports static/owned strings, null, retain/release,
+  byte length/index, native hash/comparison, substring, interpolation/concat and StringBuilder
+  with integer/unsigned/boolean/char append and raw byte output. Embedded NUL terminates the
+  C-string contract, while builder length counts its bytes. Invalid source String literal
+  surrogates retain frontend replacement bytes; Char append/print retains native raw UTF-8
+  surrogate bytes. See [string compatibility details](dotnet-memory.md).
+ See the [managed memory ABI design](dotnet-memory.md).
   The translation rejects any unsupported reachable instruction or incompatible operand instead of
   silently emitting invalid code. Source-to-CIL debug mapping and locale-independent formatting
   are not established; no cross-runtime, cross-platform or performance claims are made yet.
@@ -84,7 +92,7 @@ regression tests still gate integration.
 ## Validation
 
 `compiler/tests/dotnet/run.sh` compiles Kotlin fixtures through the actual driver, launches the
-managed DLL with dotnet, checks scalar, CFG, numeric, scalar globals, explicit heap, pointer globals, all primitive array kinds and arithmetic-zero cases, validates independent sidecar publication and clean-directory execution, and requires unsupported
+managed DLL with dotnet, checks scalar, CFG, numeric, scalar globals, explicit heap, pointer globals, all primitive array kinds, strings/Unicode/raw bytes and arithmetic-zero cases, validates independent sidecar publication and clean-directory execution, and requires unsupported
 native calls to fail without a DLL/sidecar. The Linux compiler CI lane installs .NET 10 and runs the tests
 without skipping unavailable CLR execution. The JVM testing lane separately uses .NET 10 to
 execute raw LLVM cyclic-phi, sparse-switch/select and floating predicate fixtures as real managed PE.

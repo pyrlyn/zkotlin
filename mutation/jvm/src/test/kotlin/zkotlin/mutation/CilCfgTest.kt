@@ -42,7 +42,7 @@ class CilCfgTest {
         run("dotnet", "build", "CilAssembler.csproj", "--configuration", "Release", "--disable-build-servers", "--nologo", "-o", "tool")
         if (cil.lineSequence().any { it == "memory" }) {
             val memory = Files.createDirectory(temp.resolve("memory"))
-            for (name in listOf("LogicalMemory.cs", "MemoryRuntime.csproj"))
+            for (name in listOf("LogicalMemory.cs", "LogicalStrings.cs", "MemoryRuntime.csproj"))
                 Files.copy(root.resolve("memory").resolve(name), memory.resolve(name))
             Files.copy(root.resolve("NuGet.Config"), memory.resolve("NuGet.Config"))
             val asm = "ZKotlin.Runtime.Test"
@@ -343,6 +343,45 @@ class CilCfgTest {
             appendLine("  ret void")
         }
         assertEquals(expected.toString(), execute(lower(body)))
+    }
+
+    @Test
+    fun stringOwnedReferenceAndImmortalLiteralLifetime() {
+        val cil = lower("""
+            entry:
+              %lit = getelementptr { i64, [4 x i8] }, ptr @.s0, i32 0, i32 1
+              call void @rt_hdr_retain(ptr %lit)
+              call void @rt_str_release(ptr %lit)
+              %copy = call ptr @rt_str_from_c(ptr %lit)
+              call void @rt_hdr_retain(ptr %copy)
+              call void @rt_str_release(ptr %copy)
+              call void @rt_print_str(ptr %copy)
+              call void @rt_newline()
+              %equal = call i32 @rt_str_eq(ptr %lit, ptr %copy)
+              %equal64 = zext i32 %equal to i64
+              call void @rt_print_i64(i64 %equal64)
+              call void @rt_newline()
+              call void @rt_str_release(ptr %copy)
+              %stale = call i64 @strlen(ptr %copy)
+              ret void
+        """.trimIndent(), """
+            @.s0 = private global { i64, [4 x i8] } { i64 4611686018427387904, [4 x i8] c"abc\00" }
+        """.trimIndent())
+        val output = execute(cil, "null, stale or unknown logical pointer")
+        assertTrue(output.startsWith("abc\n1\n"), output)
+    }
+
+    @Test
+    fun logicalStringLiteralIsFrozenEvenThroughAlias() {
+        val cil = lower("""
+            entry:
+              %p = getelementptr { i64, [2 x i8] }, ptr @.s0, i64 0, i32 1
+              store i8 66, ptr %p
+              ret void
+        """.trimIndent(), """
+            @.s0 = private global { i64, [2 x i8] } { i64 4611686018427387904, [2 x i8] c"A\00" }
+        """.trimIndent())
+        execute(cil, "cannot write to a read-only logical global")
     }
 
     @Test

@@ -6,14 +6,16 @@ using System.Collections.Generic;
 
 namespace ZKotlin.Runtime;
 
-public sealed class LogicalMemory
+public sealed partial class LogicalMemory
 {
-    enum AllocationKind { Heap, Stack, Global, PrimitiveArray }
+    enum AllocationKind { Heap, Stack, Global, PrimitiveArray, String, Builder }
     sealed class Allocation(byte[] bytes, AllocationKind kind)
     {
         public byte[] Bytes { get; } = bytes;
         public AllocationKind Kind { get; } = kind;
         public bool ReadOnly { get; set; }
+        public bool ImmortalString { get; set; }
+        public System.IO.MemoryStream? Builder { get; set; }
     }
     sealed record Frame(long Id, List<uint> Allocations);
     readonly Dictionary<uint, Allocation> live = new();
@@ -69,11 +71,14 @@ public sealed class LogicalMemory
     public void RetainHeader(long pointer)
     {
         if (pointer == 0) return;
-        HeaderOwner(pointer, AllocationKind.PrimitiveArray);
-        long header = Offset(pointer, -8);
-        long count = ReadI64(header);
+        var a = Find(pointer);
+        if (Index(pointer) != 8 || !(a.Kind is AllocationKind.PrimitiveArray or AllocationKind.String || a.ImmortalString))
+            throw new InvalidOperationException("logical reference has wrong allocation kind or interior offset");
+        if (a.ImmortalString) return;
+        long count = BinaryPrimitives.ReadInt64LittleEndian(a.Bytes);
         if (count <= 0) throw new InvalidOperationException("invalid logical reference count");
-        WriteI64(header, checked(count + 1));
+        // Runtime-owned prefix may be updated even for immutable string bytes.
+        BinaryPrimitives.WriteInt64LittleEndian(a.Bytes, checked(count + 1));
     }
 
     public void ReleaseArray(long pointer)
@@ -203,7 +208,7 @@ public sealed class LogicalMemory
 
 // Static boundary used by generated CIL. The instance roots managed byte arrays,
 // never raw host pointers; no helper object appears in the generated LLVM ABI.
-public static class Memory
+public static partial class Memory
 {
     static readonly LogicalMemory State = new();
     public static long Allocate(long size) => State.Allocate(size);

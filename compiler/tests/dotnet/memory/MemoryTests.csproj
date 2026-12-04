@@ -11,5 +11,6 @@
   </PropertyGroup>
   <ItemGroup>
     <Compile Include="../../../runtime/dotnet/memory/LogicalMemory.cs" Link="LogicalMemory.cs" />
+    <Compile Include="../../../runtime/dotnet/memory/LogicalStrings.cs" Link="LogicalStrings.cs" />
   </ItemGroup>
 </Project>

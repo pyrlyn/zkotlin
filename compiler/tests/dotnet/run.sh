@@ -42,6 +42,31 @@ diff -u "$root/compiler/tests/dotnet/globalptr.out" "$tmp/globalptr.out"
 "$nkc" --target dotnet "$root/compiler/tests/dotnet/primitive.kt" -o "$tmp/primitive.dll"
 dotnet "$tmp/primitive.dll" > "$tmp/primitive.out"
 diff -u "$root/compiler/tests/dotnet/primitive.out" "$tmp/primitive.out"
+for fixture in strings surrogate; do
+    "$nkc" --target dotnet "$root/compiler/tests/dotnet/$fixture.kt" -o "$tmp/$fixture.dll"
+    dotnet "$tmp/$fixture.dll" > "$tmp/$fixture.out"
+    diff -u "$root/compiler/tests/dotnet/$fixture.out" "$tmp/$fixture.out"
+done
+# Native Char output preserves the raw three UTF-8 bytes of a surrogate
+# code unit; source String literal encoding separately replaces invalid units.
+cat > "$tmp/rawchar.kt" <<'EOF'
+fun main() { println('\uD800') }
+EOF
+"$nkc" --target dotnet "$tmp/rawchar.kt" -o "$tmp/rawchar.dll"
+dotnet "$tmp/rawchar.dll" > "$tmp/rawchar.out"
+printf '\355\240\200\n' > "$tmp/rawchar.expected"
+cmp "$tmp/rawchar.expected" "$tmp/rawchar.out"
+cat > "$tmp/substring-bounds.kt" <<'EOF'
+fun start(): Int = -1
+fun main() { println("abc".substring(start(), 1)) }
+EOF
+"$nkc" --target dotnet "$tmp/substring-bounds.kt" -o "$tmp/substring-bounds.dll"
+if (ulimit -c 0; dotnet "$tmp/substring-bounds.dll") > "$tmp/substring.out" 2> "$tmp/substring.err"; then
+    echo "substring bounds unexpectedly returned" >&2; exit 1
+fi
+test ! -s "$tmp/substring.out"
+grep -q 'System.IndexOutOfRangeException: begin -1, end 1, length 3' "$tmp/substring.err"
+
 # Source-level array guards must terminate with the expected managed failure.
 for index in -1 1; do
     cat > "$tmp/bounds.kt" <<EOF
@@ -70,7 +95,7 @@ grep -q 'System.ArgumentException: Negative array size' "$tmp/negative.err"
 contract="$tmp/contract/compiler"
 mkdir -p "$contract/tests/dotnet/memory" "$contract/runtime/dotnet/memory"
 cp "$root/compiler/tests/dotnet/memory/"{Program.cs,Benchmark.cs,MemoryTests.csproj,NuGet.Config} "$contract/tests/dotnet/memory/"
-cp "$root/compiler/runtime/dotnet/memory/LogicalMemory.cs" "$contract/runtime/dotnet/memory/"
+cp "$root/compiler/runtime/dotnet/memory/"{LogicalMemory.cs,LogicalStrings.cs} "$contract/runtime/dotnet/memory/"
 dotnet build "$contract/tests/dotnet/memory/MemoryTests.csproj" --configuration Release --disable-build-servers --nologo -o "$tmp/memory-test"
 dotnet "$tmp/memory-test/MemoryTests.dll"
 cat > "$tmp/divzero.kt" <<'EOF'

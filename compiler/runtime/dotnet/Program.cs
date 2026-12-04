@@ -19,6 +19,31 @@ static class CilAssembler
         ["memretainheader"] = new("RetainHeader", "void", "ptr"),
         ["memarrayrelease"] = new("ReleaseArray", "void", "ptr"),
         ["memarrayoob"] = new("ArrayBounds", "void", "i8", "i8"),
+        ["memmarkstr"] = new("MarkStringLiteral", "void", "ptr"),
+        ["memstrlen"] = new("StringLength", "i8", "ptr"),
+        ["memstrfromc"] = new("StringFromC", "ptr", "ptr"),
+        ["memstrrelease"] = new("ReleaseString", "void", "ptr"),
+        ["memstreq"] = new("StringEquals", "i4", "ptr", "ptr"),
+        ["memstrcmp"] = new("StringCompare", "i4", "ptr", "ptr"),
+        ["memcstrcmp"] = new("CStringCompare", "i4", "ptr", "ptr"),
+        ["memstrhash"] = new("StringHash", "i4", "ptr"),
+        ["memretainplain"] = new("RetainPlain", "void", "ptr"),
+        ["memsbnew"] = new("BuilderNew", "ptr"),
+        ["memsbstr"] = new("BuilderString", "void", "ptr", "ptr"),
+        ["memsbi64"] = new("BuilderInt", "void", "ptr", "i8"),
+        ["memsbu64"] = new("BuilderUInt", "void", "ptr", "i8"),
+        ["memsbbool"] = new("BuilderBool", "void", "ptr", "i4"),
+        ["memsbchar"] = new("BuilderChar", "void", "ptr", "i4"),
+        ["memsblen"] = new("BuilderLength", "i8", "ptr"),
+        ["memsbsetlen"] = new("BuilderSetLength", "void", "ptr", "i8"),
+        ["memsbtostr"] = new("BuilderToString", "ptr", "ptr"),
+        ["memsbdone"] = new("BuilderDone", "ptr", "ptr"),
+        ["memsbrelease"] = new("BuilderRelease", "void", "ptr"),
+        ["memprintstr"] = new("PrintString", "void", "ptr"),
+        ["memthrowbounds"] = new("ThrowStringBounds", "void", "ptr"),
+        ["memprintchar"] = new("PrintChar", "void", "i4"),
+        ["memprintbool"] = new("PrintBool", "void", "i4"),
+        ["memprintu64"] = new("PrintUInt", "void", "i8"),
         ["membeginframe"] = new("BeginFrame", "i8"),
         ["memstack"] = new("AllocateStack", "ptr", "i8", "i8"),
         ["memendframe"] = new("EndFrame", "void", "i8"),
@@ -299,7 +324,7 @@ static class CilAssembler
                             il.Call(call);
                             // ArrayBounds always throws. Make the terminating
                             // edge explicit to the CLI verifier, too.
-                            if (w[0] == "memarrayoob") { il.OpCode(ILOpCode.Ldnull); il.OpCode(ILOpCode.Throw); }
+                            if (w[0] is "memarrayoob" or "memthrowbounds") { il.OpCode(ILOpCode.Ldnull); il.OpCode(ILOpCode.Throw); }
                         } else il.OpCode(opcodes[w[0]]);
                         break;
                 }
