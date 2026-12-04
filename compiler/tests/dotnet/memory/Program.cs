@@ -155,6 +155,13 @@ Throws<InvalidOperationException>(() => listMemory.UnpackString(old), "stale rel
 listMemory.ListRelease(refs);
 Throws<InvalidOperationException>(() => listMemory.UnpackString(replacement), "final release owns replacement");
 Check(listMemory.LiveAllocations == 0, "list roots and transferred strings released");
+Throws<ArgumentException>(() => m.ThrowKnown("java.lang.IllegalArgumentException", literal), "known argument exception");
+Throws<NullReferenceException>(() => m.ThrowKnown("java.lang.NullPointerException", 0), "known null exception");
+Throws<ArithmeticException>(() => m.ThrowKnown("java.lang.ArithmeticException", literal), "known arithmetic exception");
+Throws<FormatException>(() => m.ThrowKnown("java.lang.NumberFormatException", literal), "known number format exception");
+Throws<InvalidOperationException>(() => m.ThrowKnown("Custom", 0), "unknown class");
+Throws<InvalidOperationException>(() => m.Panic(literal), "dynamic panic");
+Throws<ArgumentException>(() => LogicalMemory.BadStep(-2), "invalid step");
 long owned = m.StringFromC(literal);
 m.RetainHeader(owned);
 m.ReleaseString(owned);

@@ -91,6 +91,12 @@ a public pathname that may have been replaced. `-S` still emits the shared LLVM 
   empty arrays, vararg/spread, mutation and aliasing match stock JVM and native on the
   differential fixture. Bounds are real managed failures. Other element release callbacks,
   generic object graphs and general collections are not part of this slice.
+- CLR05 first slice projects explicit standard terminal exception names onto corresponding
+  managed BCL types, preserving NUL-terminated message bytes as CLR UTF-8 text. Arithmetic
+  and null compiler-guard markers retain their managed error types; dynamic terminal panic
+  becomes InvalidOperationException. This does not enable Kotlin source catch/finally yet,
+  and unsupported exception class constants fail closed. Java/Kotlin class names and CLR
+  default null-message wording are not interchangeable.
  See the [managed memory ABI design](dotnet-memory.md).
   The translation rejects any unsupported reachable instruction or incompatible operand instead of
   silently emitting invalid code. Source-to-CIL debug mapping and wider standard-library formatting
