@@ -1,3 +1,5 @@
+min_version = "2026.11.14"
+
 [tools]
 # LLVM opt + matching clang for zkotlinc, found automatically (no activation needed): run `mise install`.
 # 21 matches Apple clang (macOS default), latest matches conda:clang.
