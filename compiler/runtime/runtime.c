@@ -10,9 +10,9 @@
 #include <time.h>
 #include <unistd.h>
 
-#include "kxgc.h" /* memory manager interface; implementation in compiler/gc/<name>/gc.c (zkotlinc --gc) */
-#if !defined(KXGC_API_VERSION) || KXGC_API_VERSION != 1
-#error "compiler/gc (pyrlyn/zgc) has an incompatible kxgc.h; update the submodule pin: git submodule update --init"
+#include "zgc.h" /* memory manager interface; implementation in compiler/gc/<name>/gc.c (zkotlinc --gc) */
+#if !defined(ZGC_API_VERSION) || ZGC_API_VERSION != 1
+#error "compiler/gc (pyrlyn/zgc) has an incompatible zgc.h; update native/gc/build.zig.zon and run native/gc/ensure_pkg.sh"
 #endif
 #include "common/object.inc"
 #ifndef RT_JS
@@ -69,7 +69,7 @@ int64_t rt_nanos(void) { return (int64_t)clock_gettime_nsec_np(CLOCK_UPTIME_RAW)
 // first call empties the stack itself, with the limit moved just below its own frame, so the release goes
 // no deeper than rel_drain_room past that call, and every object is released before it returns. Recursion
 // would have released the deferred objects before their parents are freed; the difference is visible only
-// to the collector, which does not start meanwhile (kxgc.h).
+// to the collector, which does not start meanwhile (zgc.h).
 // Only the mutator thread releases objects (the epoch collector returns dead ones to it), so one limit is enough.
 #define REL_STACK (4 * 1024 * 1024)
 char *rt_rel_limit;
@@ -110,7 +110,7 @@ void rt_rel_defer(void *obj) {
         void *o = stack_pop(&rel_pending);
         /* rel takes a count of 1 to zero, the path into @relz.C. A dying acyclic object still reads 1 here,
          * since generated code publishes the zero only for cyclic ones, so this cannot be an increment. */
-        *header(o) = (*header(o) & ~KX_CNT_MASK) | 1;
+        *header(o) = (*header(o) & ~ZGC_CNT_MASK) | 1;
         vtab(o)->rel(o);
     }
     rt_rel_limit = limit;
@@ -118,7 +118,7 @@ void rt_rel_defer(void *obj) {
 }
 
 #ifdef RT_LEAN_EXIT
-/* --target=js: no KX_GC_STATS report and no final collection at exit (nothing can observe either). */
+/* --target=js: no ZGC_STATS report and no final collection at exit (nothing can observe either). */
 void rt_gc_note_pause(int64_t pause_ns) { (void)pause_ns; }
 #ifdef RT_JS
 void rt_exit_flush(void) {} /* runtime.js flushes stdout after main and in exit() */
@@ -126,7 +126,7 @@ void rt_exit_flush(void) {} /* runtime.js flushes stdout after main and in exit(
 void rt_exit_flush(void) { fflush(stdout); }
 #endif
 #else
-/* Every collector pause, kept only to report percentiles at exit (KX_GC_STATS=1). */
+/* Every collector pause, kept only to report percentiles at exit (ZGC_STATS=1). */
 static int64_t *gc_pauses; static size_t gc_pauses_len, gc_pauses_cap;
 void rt_gc_note_pause(int64_t pause_ns) {
     if (gc_pauses_len == gc_pauses_cap) {
@@ -138,7 +138,7 @@ void rt_gc_note_pause(int64_t pause_ns) {
     gc_pauses[gc_pauses_len++] = pause_ns;
 }
 /* The report sorts the pauses with its own heapsort and formats its numbers itself: libc's qsort and printf would
- * be linked into every program for a line printed only with KX_GC_STATS=1 (13 KB and 17 KB of a 44 KB wasm module). */
+ * be linked into every program for a line printed only with ZGC_STATS=1 (13 KB and 17 KB of a 44 KB wasm module). */
 static void gc_sift(int64_t *a, size_t i, size_t n) {
     for (;;) {
         size_t c = 2 * i + 1;
@@ -172,12 +172,12 @@ static void gc_put_ms(int64_t ns) {
     gc_put_u64(us / 1000, 1); fputc('.', stderr); gc_put_u64(us % 1000, 3);
 }
 
-/* At exit: final collection; KX_GC_STATS=1 prints the GC's statistics to stderr (bench/gc/micro.sh). */
+/* At exit: final collection; ZGC_STATS=1 prints the GC's statistics to stderr (bench/gc/micro.sh). */
 void rt_exit_flush(void) {
     rt_gc_collect(); fflush(stdout);
-    const char *e = getenv("KX_GC_STATS");
+    const char *e = getenv("ZGC_STATS");
     if (e && *e && *e != '0') {
-        KxGcStats st; rt_gc_stats(&st);
+        ZgcStats st; rt_gc_stats(&st);
         gc_sort(gc_pauses, gc_pauses_len);
         fputs("gc-stats: gc=", stderr); fputs(rt_gc_name(), stderr);
         fputs(" collections=", stderr); gc_put_i64(st.collections);
@@ -765,6 +765,6 @@ void rt_map_release_owned(Map *m, void *obj) {
     if (m->ctrav) map_free(m); else rt_map_release(m);
 }
 
-// Object allocation, reference counting slow paths and the cycle collector live in compiler/gc/ (kxgc.h).
+// Object allocation, reference counting slow paths and the cycle collector live in compiler/gc/ (zgc.h).
 
 

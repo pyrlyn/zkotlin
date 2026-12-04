@@ -35,7 +35,7 @@ pinned by the repo's `mise.toml` unless `NK_OPT` is set. `bin/newkotlinc` is a d
 | --- | --- |
 | `ZKOTLIN_RUNTIME` | Default `--runtime`. |
 | `ZGC` | Default `--gc`. Deprecated names, read when `ZGC` is unset or empty: `ZKOTLIN_GC`, then `NEWKOTLIN_GC`. |
-| `ZGC_DIR` | Caps / `kxgc.h` / C `gc.c` tree (default: `native/gc/c`, filled by `native/gc/ensure_pkg.sh` from the pyrlyn/zgc pin). Deprecated names, read when `ZGC_DIR` is unset or empty: `ZKOTLIN_GC_DIR`, then `NEWKOTLIN_GC_DIR`. |
+| `ZGC_DIR` | Caps / `zgc.h` / C `gc.c` tree (default: `native/gc/c`, filled by `native/gc/ensure_pkg.sh` from the pyrlyn/zgc pin). Deprecated names, read when `ZGC_DIR` is unset or empty: `ZKOTLIN_GC_DIR`, then `NEWKOTLIN_GC_DIR`. |
 | `ZKOTLIN_GC_RUNTIME` | `zig` (default) or `c` — collector backend language. |
 | `ZKOTLIN_GC_ZIG_LIB_DIR` | Directory with `libgc-<name>.a` (default: `native/gc/zig/zig-out/lib`). |
 | `ZKOTLIN_GC_ZIG_WASM_LIB_DIR` | Same for `--target=wasm` and the `libgc-<name>.bc` of `--target=js` (default: `native/gc/zig/zig-out/wasm32-wasi/lib`). |

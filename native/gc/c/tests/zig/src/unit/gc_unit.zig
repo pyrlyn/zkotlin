@@ -1,24 +1,24 @@
-//! Port of compiler/gc/tests/unit/gc_unit.c: unit tests of the kxgc.h interface, linked with the runtime
+//! Port of compiler/gc/tests/unit/gc_unit.c: unit tests of the zgc.h interface, linked with the runtime
 //! and one implementation (see src/runner.zig). Objects are hand-built the way generated code lays them
 //! out: { header, vtable, fields... }. Same cases, same assertions and output as the C original;
-//! capabilities come as arguments ("cycles", "precise") instead of -DKX_CAP_*.
+//! capabilities come as arguments ("cycles", "precise") instead of -DZGC_CAP_*.
 const kx = @import("kx.zig");
 const c = kx.c;
 
-const Obj = extern struct { hdr: u64, vt: *c.KxVTab, next: ?*Obj, val: i64 };
+const Obj = extern struct { hdr: u64, vt: *c.ZgcVTab, next: ?*Obj, val: i64 };
 var freed: i64 = 0;
 var released_other: i64 = 0;
 fn objFree(p: ?*anyopaque) callconv(.c) void {
     freed += 1;
     c.rt_free_trace(p, @sizeOf(Obj));
 }
-fn objTrav(p: ?*anyopaque, f: c.kx_visit_fn) callconv(.c) void {
+fn objTrav(p: ?*anyopaque, f: c.zgc_visit_fn) callconv(.c) void {
     f.?(@as(*Obj, @ptrCast(@alignCast(p))).next);
 }
 fn objRelo(_: ?*anyopaque) callconv(.c) void {
     released_other += 1;
 }
-var cyc_vt: c.KxVTab = .{ .rel = objRel, .trav = objTrav, .relo = objRelo, .freemem = objFree, .cyclic = @ptrFromInt(1) };
+var cyc_vt: c.ZgcVTab = .{ .rel = objRel, .trav = objTrav, .relo = objRelo, .freemem = objFree, .cyclic = @ptrFromInt(1) };
 /// Generated-code release path for a cyclic class (NativeBackend.kt @rel.C / @relz.C).
 fn objRel(p: ?*anyopaque) callconv(.c) void {
     const o: *Obj = @ptrCast(@alignCast(p orelse return));
@@ -99,7 +99,7 @@ export fn main(argc: c_int, argv: [*]const [*:0]const u8) c_int {
             released_other = 0;
             objRel(b); // last outside reference: a<->b is garbage
             for (0..3) |_| c.rt_gc_collect();
-            var st: c.KxGcStats = undefined;
+            var st: c.ZgcStats = undefined;
             c.rt_gc_stats(&st);
             check(st.collections > 0, @src(), "st.collections > 0");
             // a conservative collector may still see a or b in a dead stack slot
@@ -120,8 +120,8 @@ export fn main(argc: c_int, argv: [*]const [*:0]const u8) c_int {
     }
     if (caps.cycles) {
         // no collection starts while deferred releases run, however many roots are buffered
-        var before: c.KxGcStats = undefined;
-        var during: c.KxGcStats = undefined;
+        var before: c.ZgcStats = undefined;
+        var during: c.ZgcStats = undefined;
         for (0..N) |i| {
             objs[i] = newObj(@intCast(i));
             objs[i].?.hdr += 1;
@@ -145,11 +145,11 @@ export fn main(argc: c_int, argv: [*]const [*:0]const u8) c_int {
             objRel(s);
         }
         c.rt_gc_collect();
-        var s1: c.KxGcStats = undefined;
+        var s1: c.ZgcStats = undefined;
         c.rt_gc_stats(&s1);
         check(s1.reclaimed >= 190000, @src(), "s1.reclaimed >= 190000");
     }
-    var st: c.KxGcStats = undefined;
+    var st: c.ZgcStats = undefined;
     c.rt_gc_stats(&st);
     _ = c.printf("collections=%lld reclaimed=%lld pause_max_us=%lld\n", @as(c_longlong, st.collections), @as(c_longlong, st.reclaimed), @as(c_longlong, @divTrunc(st.pause_ns_max, 1000)));
     if (kx.fails != 0) {

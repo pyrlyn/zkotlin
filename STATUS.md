@@ -137,7 +137,7 @@ Then copy the NewKotlin rows into `bench/table.md`.
 - Cases: sum, alloc, recursion, file, strings, hashmap, sort, nbody, matmul, dispatch, closures, trees, free, refpass, cycles, lru, bigheap (Rust/Zig/Kotlin; Kotlin built by Kotlin Native and ZKotlin compiler).
 - ZKotlin compiler: frontend (`compiler/src/frontend`) + compile-time backends (`compiler/src/backend/{native,js,wasm,jvm}`); `--target=native` default; `--target=wasm` reuses the native backend (see the pipeline note above); `--target=js` implemented (LLVM IR -> JS, docs/js-target.md); `--target=jvm` implemented (all golden tests and bench checksums pass; bench/jvm/run.sh).
 - Allocation: mimalloc default (`--alloc mimalloc`, found via `$ZKOTLIN_MIMALLOC_DIR`, pkg-config or Homebrew; `brew install mimalloc`; clear error if missing), `--alloc malloc` (system) and `--alloc pool` optional. Leak tests: leak-count on the default build; ASan and macOS `leaks` on `--alloc malloc` builds. Benchmarks: see README.md.
-- Memory manager: `native/gc/c` behind `kxgc.h`, selected with `zkotlinc --gc=epoch|perceus|incremental|compact|rc`
+- Memory manager: `native/gc/c` behind `zgc.h`, selected with `zkotlinc --gc=epoch|perceus|incremental|compact|rc`
   (default = epoch, `--gc=default` is an alias; perceus = RC + cycle collector, the pre-epoch default; compact =
   RC + small synchronous cycle collector, Zig only, the `--target=js` default). Tests: `native/gc/c/tests/zig` (`zig build ported`/`zig build gc`; legacy shell suite in `native/gc/c/tests/archive`); benchmarks: `bench/gc`.
 - **GC runtime backend (local `local/gc-extract-regression`):** default `--gc-runtime=zig` links `native/gc/zig/zig-out/lib/libgc-<name>.a` (experimental Zig port @2dea030 + ZKotlin patches + `runtime_host`); `--gc-runtime=c` compiles `native/gc/c/<name>/gc.c`. Shared `compiler/runtime/runtime.c` always. Zig port parity incomplete vs C (see `native/gc/zig/docs/zig-port.md`).
@@ -148,7 +148,7 @@ Then copy the NewKotlin rows into `bench/table.md`.
 
 In-progress items are marked as such; numbers are only those already committed or in open PRs.
 
-- **GC (C):** all collectors but `compact` (Zig only, `native/gc/zig/src/compact.zig`) are C (`native/gc/c/{perceus,incremental,epoch,rc}/gc.c`, shared `common/*.inc`, API `kxgc.h`). Pinned [pyrlyn/zgc](https://github.com/pyrlyn/zgc) package (`native/gc/build.zig.zon`, zgc#14 squash-merge `5180e36`); git submodule and vendored collector sources removed.
+- **GC (C):** all collectors but `compact` (Zig only, `native/gc/zig/src/compact.zig`) are C (`native/gc/c/{perceus,incremental,epoch,rc}/gc.c`, shared `common/*.inc`, API `zgc.h`). Pinned [pyrlyn/zgc](https://github.com/pyrlyn/zgc) package (`native/gc/build.zig.zon`, zgc#14 squash-merge `5180e36`); git submodule and vendored collector sources removed.
 - **Epoch collector:** #147 (short adaptive logs) is merged: `cyclic_garbage` peak RSS 22.6 -> 4.1 MiB.
   `epoch` is the default collector (Polar Quest, #161); the old default is now `perceus`.
   GC benchmark re-run: #148 (open). Faster GC benchmark runs (build cache, parallel builds, opt-in skip of slow
@@ -158,7 +158,7 @@ In-progress items are marked as such; numbers are only those already committed o
   beyond the post-#147 baseline in other categories, except up to ~5% where epoch already strongly beats the bench/gc baseline.
   Variant exploration is in progress; no results yet.
 - **Zig GC regression benchmarks:** `bench/gc/zig`, PR #155 (open). Median of N runs (time from `nanos=`, peak
-  RSS, max pause from `KX_GC_STATS=1`); thresholds: +5% allowed where baseline/epoch >= 1.5, no regression elsewhere,
+  RSS, max pause from `ZGC_STATS=1`); thresholds: +5% allowed where baseline/epoch >= 1.5, no regression elsewhere,
   plus a 3% noise margin; `cyclic_garbage` peak RSS must be <= 3.4 MiB and <= the bench/gc baseline in the same run (expected to
   fail until the cyclic-garbage work lands). Baselines in `baselines.zon`; refresh with `zig build update-baselines`
   after every known-good improvement, so baselines follow the latest known-good numbers.
