@@ -39,3 +39,7 @@ native/gc/c/kxgc.h
 
 # Zig local package cache used while preparing the pin
 native/gc/zig-pkg/
+
+# zbmk local install and reports
+.tools/
+zbmk-out/
