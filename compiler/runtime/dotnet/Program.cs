@@ -14,6 +14,9 @@ static class CilAssembler
     record RuntimeCall(string Name, string Ret, params string[] Args);
     static readonly Dictionary<string, RuntimeCall> MemoryCalls = new() {
         ["memalloc"] = new("Allocate", "ptr", "i8"),
+        ["memglobal"] = new("AllocateGlobal", "ptr", "i8"),
+        ["memfreeze"] = new("FreezeGlobal", "void", "ptr"),
+        ["meminitbytes"] = new("InitBytes", "void", "ptr", "str"),
         ["memfree"] = new("Free", "void", "ptr", "i8"),
         ["memoffset"] = new("Offset", "ptr", "ptr", "i8"),
         ["memread_i8"] = new("ReadI8", "i4", "ptr"),
@@ -72,7 +75,7 @@ static class CilAssembler
             } else if (w[0] == "field") {
                 if (cur != null || methods.Count != 0 || w.Length != 3 || N(w[1]) != fields.Count)
                     throw new InvalidDataException("bad field header");
-                if (w[2] is not ("i4" or "i8" or "r4" or "r8")) throw new InvalidDataException("bad field type");
+                if (w[2] is not ("i4" or "i8" or "r4" or "r8" or "ptr")) throw new InvalidDataException("bad field type");
                 fields.Add(w[2]);
             } else if (w[0] == "method") {
                 if (cur != null || w.Length != 6 || N(w[1]) != methods.Count) throw new InvalidDataException("bad method header");

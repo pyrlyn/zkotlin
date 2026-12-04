@@ -13,9 +13,10 @@ host ABI. Keep the existing native/JVM/JS/Wasm lanes unchanged.
    allocas as typed CLI locals and direct defined scalar globals as static
    fields. A scalar global's module initializer is installed before the
    Kotlin global-init routine, which runs once before main. Reject writes
-   to constants, externals, address escape, aggregates and unsupported
-   initializer forms until explicitly handled. Field identity is private to
-   the generated module; do not expose a pseudo-native address for a field.
+   to constants, externals and unsupported initializer forms. Field identity
+   is private to the generated module. The reachable-global prepass classifies
+   an address-taken scalar into the logical lane rather than exposing a
+   pseudo-native address to a direct field.
 2. **Checked logical pointer lane.** Represent runtime memory with managed
    byte arrays rather than a host address, and retain a separate allocation
    identity and byte offset in a 64-bit handle. An allocation's payload starts
@@ -102,4 +103,21 @@ and stores use explicit little-endian bytes; pointer memory stores contain only
 logical handles. Null is distinct from undef/poison in the CLR IR reader;
 pointer equality, select/phi and direct calls retain typed handles. Atomic and
 volatile accesses, int-to-pointer/ptr-to-int and unrecognized externals fail
-closed. Aggregate globals and address-taken stack storage remain pending.
+closed. Address-taken stack storage remains pending.
+
+## Logical globals and relocation
+
+A reachable prepass selects exactly one representation per global. A defined,
+direct-only scalar remains a CLR scalar field. If an address is observed or
+the storage is aggregate/ptr-valued, the field instead holds a rooted logical
+allocation. Direct reads and accesses through aliases use that same object.
+Before calling the source global initializer, the entry first allocates every
+reachable logical global (so forward/cyclic references are valid), initializes
+typed scalar/array/struct/byte contents and relocates global or constant GEP
+pointers, then freezes constant globals. Their bytes are permanently rooted
+for program lifetime; even interior aliases cannot mutate frozen storage and
+heap free rejects global identities. Static print shortcuts reject literals
+whose addresses are otherwise observed, avoiding stale compile-time text.
+Function addresses/vtables, arbitrary pointer conversions and unsupported
+initializer expressions remain fail-closed.
+

@@ -346,6 +346,73 @@ class CilCfgTest {
     }
 
     @Test
+    fun addressTakenAndAggregateGlobalsShareStorageAndRelocate() {
+        val cil = lower("""
+            entry:
+              %a = load i32, ptr @word
+              %a64 = sext i32 %a to i64
+              call void @rt_print_i64(i64 %a64)
+              call void @rt_newline()
+              %ptr = load ptr, ptr @wordPtr
+              store i32 456, ptr %ptr
+              %b = load i32, ptr @word
+              %b64 = sext i32 %b to i64
+              call void @rt_print_i64(i64 %b64)
+              call void @rt_newline()
+              %element = getelementptr [3 x i16], ptr @arr, i32 0, i32 2
+              %c = load i16, ptr %element
+              %c64 = zext i16 %c to i64
+              call void @rt_print_i64(i64 %c64)
+              call void @rt_newline()
+              %packedField = getelementptr <{i8, i32}>, ptr @packed, i32 0, i32 1
+              %d = load i32, ptr %packedField
+              %d64 = zext i32 %d to i64
+              call void @rt_print_i64(i64 %d64)
+              call void @rt_newline()
+              %byte = load i8, ptr getelementptr ([4 x i8], ptr @bytes, i32 0, i32 1)
+              %byte64 = zext i8 %byte to i64
+              call void @rt_print_i64(i64 %byte64)
+              call void @rt_newline()
+              %relocated = load ptr, ptr @bytePtr
+              %e = load i8, ptr %relocated
+              %e64 = zext i8 %e to i64
+              call void @rt_print_i64(i64 %e64)
+              call void @rt_newline()
+              %x = load ptr, ptr @cycleA
+              %y = load ptr, ptr %x
+              %same = icmp eq ptr %y, @cycleA
+              %same64 = zext i1 %same to i64
+              call void @rt_print_i64(i64 %same64)
+              call void @rt_newline()
+              ret void
+        """.trimIndent(), """
+            @word = internal global i32 123
+            @wordPtr = internal global ptr @word
+            @arr = internal global [3 x i16] [i16 5, i16 7, i16 65535]
+            @packed = internal global <{i8, i32}> <{i8 9, i32 305419896}>
+            @bytes = internal constant [4 x i8] c"ABCD"
+            @bytePtr = internal global ptr getelementptr ([4 x i8], ptr @bytes, i32 0, i32 2)
+            @cycleA = internal global ptr @cycleB
+            @cycleB = internal global ptr @cycleA
+        """.trimIndent())
+        assertEquals("123\n456\n65535\n305419896\n66\n67\n1\n", execute(cil))
+    }
+
+    @Test
+    fun aggregateConstantRejectsWriteViaPointerAlias() {
+        val cil = lower("""
+            entry:
+              %p = load ptr, ptr @alias
+              store i8 42, ptr %p
+              ret void
+        """.trimIndent(), """
+            @bytes = internal constant [2 x i8] c"AB"
+            @alias = internal global ptr getelementptr ([2 x i8], ptr @bytes, i64 0, i64 1)
+        """.trimIndent())
+        execute(cil, "cannot write to a read-only logical global")
+    }
+
+    @Test
     fun checkedHeapPointersAndAggregateOffsets() {
         val cil = lower("""
             entry:

@@ -58,9 +58,12 @@ a public pathname that may have been replaced. `-S` still emits the shared LLVM 
   Explicit `rt_alloc` / `rt_free`, scalar/ptr memory loads and stores, signed checked GEP,
   null/equality, pointer select/phi and direct calls are supported on the logical heap.
   Memory-bearing programs additionally require their uniquely named `ZKotlin.Runtime.*.dll`
-  sidecar. The logical handle does not represent a host address. Undefined externals, writes to
-  constants, direct field address escape, arbitrary integer/pointer casts, atomic and volatile
-  accesses, nonliteral strings, aggregate globals, address-taken stack allocations, standard
+  sidecar. The logical handle does not represent a host address. Reachable aggregate and
+  address-taken scalar globals share one rooted logical allocation with typed direct aliases;
+  initializers and constant pointer relocations are installed before source initialization and
+  constants are frozen against writes. Undefined externals, writes to
+  constants, arbitrary integer/pointer casts, atomic and volatile
+  accesses, nonliteral strings, address-taken stack allocations, standard
   arrays, general exceptions, closures, managed object graph, native FFI and other runtime
   functions are **not** yet supported. See the [managed memory ABI design](dotnet-memory.md).
   The translation rejects any unsupported reachable instruction or incompatible operand instead of
@@ -75,7 +78,7 @@ regression tests still gate integration.
 ## Validation
 
 `compiler/tests/dotnet/run.sh` compiles Kotlin fixtures through the actual driver, launches the
-managed DLL with dotnet, checks scalar, CFG, numeric, scalar globals, explicit heap and arithmetic-zero cases, validates independent sidecar publication and clean-directory execution, and requires unsupported
+managed DLL with dotnet, checks scalar, CFG, numeric, scalar globals, explicit heap, pointer globals and arithmetic-zero cases, validates independent sidecar publication and clean-directory execution, and requires unsupported
 arrays to fail without a DLL/sidecar. The Linux compiler CI lane installs .NET 10 and runs the tests
 without skipping unavailable CLR execution. The JVM testing lane separately uses .NET 10 to
 execute raw LLVM cyclic-phi, sparse-switch/select and floating predicate fixtures as real managed PE.

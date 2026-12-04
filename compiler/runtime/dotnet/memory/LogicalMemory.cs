@@ -8,7 +8,13 @@ namespace ZKotlin.Runtime;
 
 public sealed class LogicalMemory
 {
-    sealed record Allocation(byte[] Bytes, bool Stack);
+    enum AllocationKind { Heap, Stack, Global }
+    sealed class Allocation(byte[] bytes, AllocationKind kind)
+    {
+        public byte[] Bytes { get; } = bytes;
+        public AllocationKind Kind { get; } = kind;
+        public bool ReadOnly { get; set; }
+    }
     sealed record Frame(long Id, List<uint> Allocations);
     readonly Dictionary<uint, Allocation> live = new();
     readonly Stack<Frame> frames = new();
@@ -21,17 +27,27 @@ public sealed class LogicalMemory
     static uint Index(long pointer) => (uint)pointer;
     static long Pointer(uint id, uint index = 0) => unchecked((long)(((ulong)id << 32) | index));
 
-    uint New(long size, bool stack)
+    uint New(long size, AllocationKind kind)
     {
         if (size < 0 || size > Array.MaxLength)
             throw new ArgumentOutOfRangeException(nameof(size), "logical allocation exceeds managed byte-array limit");
         if (nextAllocation > uint.MaxValue) throw new OutOfMemoryException("logical allocation identities exhausted");
         uint id = (uint)nextAllocation++;
-        live.Add(id, new Allocation(new byte[(int)size], stack));
+        live.Add(id, new Allocation(new byte[(int)size], kind));
         return id;
     }
 
-    public long Allocate(long size) => Pointer(New(size, false));
+    public long Allocate(long size) => Pointer(New(size, AllocationKind.Heap));
+
+    public long AllocateGlobal(long size) => Pointer(New(size, AllocationKind.Global));
+
+    public void FreezeGlobal(long pointer)
+    {
+        var a = Find(pointer);
+        if (Index(pointer) != 0 || a.Kind != AllocationKind.Global)
+            throw new InvalidOperationException("only the base of a logical global can be frozen");
+        a.ReadOnly = true;
+    }
 
     public long BeginFrame()
     {
@@ -51,7 +67,7 @@ public sealed class LogicalMemory
     public long AllocateStack(long frame, long size)
     {
         var current = CurrentFrame(frame);
-        uint id = New(size, true);
+        uint id = New(size, AllocationKind.Stack);
         try { current.Allocations.Add(id); }
         catch { live.Remove(id); throw; }
         return Pointer(id);
@@ -76,7 +92,8 @@ public sealed class LogicalMemory
         if (pointer == 0) return; // free(null) is harmless in the native runtime model.
         var allocation = Find(pointer);
         if (Index(pointer) != 0) throw new InvalidOperationException("cannot free an interior pointer");
-        if (allocation.Stack) throw new InvalidOperationException("cannot free a stack allocation");
+        if (allocation.Kind != AllocationKind.Heap)
+            throw new InvalidOperationException("cannot free a stack or global allocation");
         live.Remove(Id(pointer));
     }
 
@@ -100,9 +117,10 @@ public sealed class LogicalMemory
         return Pointer(Id(pointer), (uint)result);
     }
 
-    Span<byte> Range(long pointer, long size)
+    Span<byte> Range(long pointer, long size, bool write = false)
     {
         var allocation = Find(pointer);
+        if (write && allocation.ReadOnly) throw new InvalidOperationException("cannot write to a read-only logical global");
         long index = Index(pointer);
         if (size < 0 || index > allocation.Bytes.Length || size > allocation.Bytes.Length - index)
             throw new IndexOutOfRangeException("logical memory read/write outside allocation");
@@ -118,16 +136,21 @@ public sealed class LogicalMemory
     public double ReadR8(long pointer) => BitConverter.Int64BitsToDouble(ReadI64(pointer));
     public long ReadPointer(long pointer) => ReadI64(pointer);
 
-    public void WriteI8(long pointer, int value) => Range(pointer, 1)[0] = unchecked((byte)value);
-    public void WriteI16(long pointer, int value) => BinaryPrimitives.WriteUInt16LittleEndian(Range(pointer, 2), unchecked((ushort)value));
-    public void WriteI32(long pointer, int value) => BinaryPrimitives.WriteInt32LittleEndian(Range(pointer, 4), value);
-    public void WriteI64(long pointer, long value) => BinaryPrimitives.WriteInt64LittleEndian(Range(pointer, 8), value);
+    public void WriteI8(long pointer, int value) => Range(pointer, 1, true)[0] = unchecked((byte)value);
+    public void WriteI16(long pointer, int value) => BinaryPrimitives.WriteUInt16LittleEndian(Range(pointer, 2, true), unchecked((ushort)value));
+    public void WriteI32(long pointer, int value) => BinaryPrimitives.WriteInt32LittleEndian(Range(pointer, 4, true), value);
+    public void WriteI64(long pointer, long value) => BinaryPrimitives.WriteInt64LittleEndian(Range(pointer, 8, true), value);
     public void WriteR4(long pointer, float value) => WriteI32(pointer, BitConverter.SingleToInt32Bits(value));
     public void WriteR8(long pointer, double value) => WriteI64(pointer, BitConverter.DoubleToInt64Bits(value));
     public void WritePointer(long pointer, long value) => WriteI64(pointer, value);
 
-    public void Fill(long target, int value, long size) => Range(target, size).Fill(unchecked((byte)value));
-    public void Move(long target, long source, long size) => Range(source, size).CopyTo(Range(target, size));
+    public void Fill(long target, int value, long size) => Range(target, size, true).Fill(unchecked((byte)value));
+    public void Move(long target, long source, long size) => Range(source, size).CopyTo(Range(target, size, true));
+    public void InitBytes(long pointer, string hex)
+    {
+        byte[] bytes = Convert.FromHexString(hex);
+        bytes.AsSpan().CopyTo(Range(pointer, bytes.Length, true));
+    }
 }
 
 
@@ -137,6 +160,9 @@ public static class Memory
 {
     static readonly LogicalMemory State = new();
     public static long Allocate(long size) => State.Allocate(size);
+    public static long AllocateGlobal(long size) => State.AllocateGlobal(size);
+    public static void FreezeGlobal(long pointer) => State.FreezeGlobal(pointer);
+    public static void InitBytes(long pointer, string hex) => State.InitBytes(pointer, hex);
     public static void Free(long pointer, long size) => State.FreeSized(pointer, size);
     public static long Offset(long pointer, long delta) => State.Offset(pointer, delta);
     public static int ReadI8(long pointer) => State.ReadI8(pointer);

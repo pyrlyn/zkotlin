@@ -32,6 +32,13 @@ dotnet "$tmp/heap2.dll" > "$tmp/heap2.out"
 diff -u "$root/compiler/tests/dotnet/heap.out" "$tmp/heap2.out"
 dotnet "$tmp/heap.dll" > "$tmp/heap-after-second.out"
 diff -u "$root/compiler/tests/dotnet/heap.out" "$tmp/heap-after-second.out"
+# Pointer-valued source global is initialized before main and shares its
+# logical storage with accesses from another function.
+"$nkc" --target dotnet "$root/compiler/tests/dotnet/globalptr.kt" -o "$tmp/globalptr.dll"
+runtimes=("$tmp"/ZKotlin.Runtime.*.dll)
+test "${#runtimes[@]}" -eq 3
+dotnet "$tmp/globalptr.dll" > "$tmp/globalptr.out"
+diff -u "$root/compiler/tests/dotnet/globalptr.out" "$tmp/globalptr.out"
 # Independent BCL-only memory contract test in disposable scratch.
 contract="$tmp/contract/compiler"
 mkdir -p "$contract/tests/dotnet/memory" "$contract/runtime/dotnet/memory"
