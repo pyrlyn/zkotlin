@@ -12,10 +12,10 @@
         "ensure_pkg.sh",
     },
     .dependencies = .{
-        // pyrlyn/zgc#38 squash-merge on main (955f9f8).
+        // pyrlyn/zgc#40 exact candidate (150a380) for WASM size/performance validation.
         .zgc = .{
-            .url = "git+https://github.com/pyrlyn/zgc#955f9f8efad0ccc40bab110c0a64f15b21d55fd2",
-            .hash = "zgc-0.1.0-qQGyHi7eBwDjFANVO_8xC33egk4ov3QqUBJ63OeT9l3v",
+            .url = "git+https://github.com/pyrlyn/zgc#150a380c4962c3000bc9eec7440bcf719f0bb0cf",
+            .hash = "zgc-0.1.0-qQGyHi_gBwCOdYWTDjMNLXoq5M7LbIHEY9wA6K05JIdX",
         },
     },
 }
