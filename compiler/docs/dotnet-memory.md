@@ -78,3 +78,28 @@ host ABI. Keep the existing native/JVM/JS/Wasm lanes unchanged.
   CLR05 general exception handling, and later object graph/GC semantics
   remain separate issues. Close CLR03 only after the agreed memory
   representation is implemented, measured, verified, and merged.
+
+
+## Heap prototype deployment
+
+The first runnable heap subset uses a BCL-only managed runtime sidecar, not a native
+library. The generated DLL references an assembly named `ZKotlin.Runtime.<token>`
+from its private compilation directory. The runtime DLL with exactly that name
+is published exclusively alongside the program and runtimeconfig; no global
+runtime installation, P/Invoke, deps file, custom loader or overwrite of an
+existing helper is required. Scalar-only programs still have exactly two files.
+Copy the program DLL, matching runtimeconfig and its runtime sidecar together.
+The private name is collision-checked by exclusive publication; a failed later
+publication may retain an already-created sidecar, never remove a pathname that
+could have been replaced by another process.
+
+The implemented heap subset uses exact runtime calls `rt_alloc(i64)` and
+`rt_free(ptr,i64)`; the latter verifies the allocation size. Logical handles
+remain a distinct type in the CIL protocol and use Int64 metadata storage.
+Checked GEP uses signed indices, explicit struct/array layout and checked
+multiplication/addition before the allocation-local offset check. Scalar loads
+and stores use explicit little-endian bytes; pointer memory stores contain only
+logical handles. Null is distinct from undef/poison in the CLR IR reader;
+pointer equality, select/phi and direct calls retain typed handles. Atomic and
+volatile accesses, int-to-pointer/ptr-to-int and unrecognized externals fail
+closed. Aggregate globals and address-taken stack storage remain pending.

@@ -9,6 +9,27 @@ import zkotlin.jvm.IrParser
 /** The JVM IR reader accepts both linked IR and the CLR lane's unlinked program IR. */
 class LlvmIrGlobalsTest {
     @Test
+    fun functionDeclarationDoesNotConsumeFollowingDefinition() {
+        val m = IrParser("""
+            declare ptr @allocate(i64)
+            define ptr @wrapper(i64 %size) {
+            entry:
+              %p = call ptr @allocate(i64 %size)
+              ret ptr %p
+            }
+            declare void @release(ptr)
+            declare void @newline()
+            define void @main() {
+            entry:
+              ret void
+            }
+        """.trimIndent()).parse()
+        assertEquals(listOf("allocate", "wrapper", "release", "newline", "main"), m.funcs.keys.toList())
+        assertEquals(1, m.funcs.getValue("wrapper").blocks.size)
+        assertEquals(1, m.funcs.getValue("main").blocks.size)
+    }
+
+    @Test
     fun declarationLinkageDoesNotConsumeFollowingDefinition() {
         val m = IrParser("""
             @absent = external global i32

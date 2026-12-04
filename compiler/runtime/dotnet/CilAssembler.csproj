@@ -9,4 +9,7 @@
     <Deterministic>true</Deterministic>
     <UseAppHost>false</UseAppHost>
   </PropertyGroup>
+  <ItemGroup>
+    <Compile Remove="memory/**/*.cs" />
+  </ItemGroup>
 </Project>

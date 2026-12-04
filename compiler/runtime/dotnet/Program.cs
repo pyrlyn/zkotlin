@@ -10,7 +10,27 @@ using System.Text;
 static class CilAssembler
 {
     record Method(int Id, string Name, string Ret, string[] Args, string[] Locals, List<string[]> Code);
-    record Module(List<string> Fields, List<Method> Methods);
+    record Module(bool UsesMemory, List<string> Fields, List<Method> Methods);
+    record RuntimeCall(string Name, string Ret, params string[] Args);
+    static readonly Dictionary<string, RuntimeCall> MemoryCalls = new() {
+        ["memalloc"] = new("Allocate", "ptr", "i8"),
+        ["memfree"] = new("Free", "void", "ptr", "i8"),
+        ["memoffset"] = new("Offset", "ptr", "ptr", "i8"),
+        ["memread_i8"] = new("ReadI8", "i4", "ptr"),
+        ["memread_i16"] = new("ReadI16", "i4", "ptr"),
+        ["memread_i32"] = new("ReadI32", "i4", "ptr"),
+        ["memread_i64"] = new("ReadI64", "i8", "ptr"),
+        ["memread_r4"] = new("ReadR4", "r4", "ptr"),
+        ["memread_r8"] = new("ReadR8", "r8", "ptr"),
+        ["memread_ptr"] = new("ReadPointer", "ptr", "ptr"),
+        ["memwrite_i8"] = new("WriteI8", "void", "ptr", "i4"),
+        ["memwrite_i16"] = new("WriteI16", "void", "ptr", "i4"),
+        ["memwrite_i32"] = new("WriteI32", "void", "ptr", "i4"),
+        ["memwrite_i64"] = new("WriteI64", "void", "ptr", "i8"),
+        ["memwrite_r4"] = new("WriteR4", "void", "ptr", "r4"),
+        ["memwrite_r8"] = new("WriteR8", "void", "ptr", "r8"),
+        ["memwrite_ptr"] = new("WritePointer", "void", "ptr", "ptr")
+    };
 
     static string[] Types(string s) => s == "-" ? [] : s.Split(',');
     static int N(string s) => int.Parse(s, CultureInfo.InvariantCulture);
@@ -19,7 +39,7 @@ static class CilAssembler
     {
         switch(type) {
             case "i4": t.Int32(); break;
-            case "i8": t.Int64(); break;
+            case "i8": case "ptr": t.Int64(); break;
             case "r4": t.Single(); break;
             case "r8": t.Double(); break;
             case "str": t.String(); break;
@@ -38,13 +58,18 @@ static class CilAssembler
     {
         var lines = File.ReadAllLines(path);
         if (lines.Length == 0 || lines[0] != "zkotlin-cil-v1") throw new InvalidDataException("bad IR version");
+        bool memory = false;
         var fields = new List<string>();
         var methods = new List<Method>();
         Method? cur = null;
         foreach (var line in lines.Skip(1)) {
             var w = line.Split(' ', StringSplitOptions.RemoveEmptyEntries);
             if (w.Length == 0) continue;
-            if (w[0] == "field") {
+            if (w[0] == "memory") {
+                if (memory || fields.Count != 0 || methods.Count != 0 || cur != null || w.Length != 1)
+                    throw new InvalidDataException("bad memory header");
+                memory = true;
+            } else if (w[0] == "field") {
                 if (cur != null || methods.Count != 0 || w.Length != 3 || N(w[1]) != fields.Count)
                     throw new InvalidDataException("bad field header");
                 if (w[2] is not ("i4" or "i8" or "r4" or "r8")) throw new InvalidDataException("bad field type");
@@ -59,7 +84,7 @@ static class CilAssembler
         }
         if (cur != null || methods.Count == 0 || methods[0].Ret != "void" || methods[0].Args.Length != 0)
             throw new InvalidDataException("bad entry point");
-        return new Module(fields, methods);
+        return new Module(memory, fields, methods);
     }
     // The lowering deliberately has an empty evaluation stack at every label and
     // transfer. Validate this invariant and track the true maximum per method.
@@ -93,6 +118,8 @@ static class CilAssembler
                 case "ldarg": Push(m.Args[N(w[1])]); break;
                 case "ldc4": Push("i4"); break;
                 case "ldc8": Push("i8"); break;
+                case "ldnull": Push("ptr"); break;
+                case "ptr_eq": Expect("ptr"); Expect("ptr"); Push("i4"); break;
                 case "ldc_r4": Push("r4"); break;
                 case "ldc_r8": Push("r8"); break;
                 case "ldstr": Push("str"); break;
@@ -105,6 +132,7 @@ static class CilAssembler
                 case "printstr": Expect("str"); break;
                 case "newline": break;
                 case "add": case "sub": case "mul": case "and": case "or": case "xor":
+                case "add_ovf": case "mul_ovf":
                 case "div": case "div_un": case "rem": case "rem_un":
                     Binary(false); break;
                 case "fadd": case "fsub": case "fmul": case "fdiv": case "frem":
@@ -136,7 +164,11 @@ static class CilAssembler
                 case "divzero": Empty(); maximum = Math.Max(maximum, 1); break;
                 case "label": case "br": Empty(); break;
                 case "ret": if (m.Ret != "void") Expect(m.Ret); Empty(); break;
-                default: throw new InvalidDataException("unrecognized CIL operation " + w[0]);
+                default:
+                    if (!MemoryCalls.TryGetValue(w[0], out var mem)) throw new InvalidDataException("unrecognized CIL operation " + w[0]);
+                    for (int j = mem.Args.Length - 1; j >= 0; --j) Expect(mem.Args[j]);
+                    if (mem.Ret != "void") Push(mem.Ret);
+                    break;
             }
         }
         Empty();
@@ -144,11 +176,19 @@ static class CilAssembler
     }
     static int Main(string[] args)
     {
-        if (args.Length != 2) return 2;
-        try { Write(Read(args[0]), args[1]); return 0; }
+        if (args.Length is not (2 or 3)) return 2;
+        try {
+            var module = Read(args[0]);
+            string? runtime = args.Length == 3 ? args[2] : null;
+            if (module.UsesMemory != (runtime != null)) throw new InvalidDataException("memory runtime identity mismatch");
+            if (runtime != null && (!runtime.StartsWith("ZKotlin.Runtime.", StringComparison.Ordinal) ||
+                runtime.Length <= 16 || runtime.Skip(16).Any(c => !char.IsAsciiLetterOrDigit(c))))
+                throw new InvalidDataException("invalid memory runtime identity");
+            Write(module, args[1], runtime); return 0;
+        }
         catch (Exception e) { Console.Error.WriteLine("dotnet CIL assembly: " + e.Message); return 1; }
     }
-    static void Write(Module module, string output)
+    static void Write(Module module, string output, string? runtime)
     {
         var methods = module.Methods;
         var fields = module.Fields;
@@ -178,9 +218,20 @@ static class CilAssembler
             md.AddFieldDefinition(FieldAttributes.Private | FieldAttributes.Static,
                 md.GetOrAddString("g" + index.ToString(CultureInfo.InvariantCulture)), md.GetOrAddBlob(sig));
         }
+        var memoryMembers = new Dictionary<string, MemberReferenceHandle>();
+        if (runtime != null) {
+            var memAssembly = md.AddAssemblyReference(md.GetOrAddString(runtime), new Version(1,0,0,0),
+                default, default, (AssemblyFlags)0, default);
+            var memoryType = md.AddTypeReference(memAssembly, md.GetOrAddString("ZKotlin.Runtime"), md.GetOrAddString("Memory"));
+            foreach (var pair in MemoryCalls) {
+                var call = pair.Value;
+                memoryMembers.Add(pair.Key, md.AddMemberReference(memoryType, md.GetOrAddString(call.Name), Sig(md, call.Ret, call.Args)));
+            }
+        }
         var body = new BlobBuilder(); var writer = new MethodBodyStreamEncoder(body);
         var opcodes = new Dictionary<string, ILOpCode> {
             ["add"]=ILOpCode.Add, ["sub"]=ILOpCode.Sub, ["mul"]=ILOpCode.Mul, ["and"]=ILOpCode.And, ["or"]=ILOpCode.Or,
+            ["add_ovf"]=ILOpCode.Add_ovf, ["mul_ovf"]=ILOpCode.Mul_ovf, ["ptr_eq"]=ILOpCode.Ceq,
             ["xor"]=ILOpCode.Xor, ["ceq"]=ILOpCode.Ceq, ["clt"]=ILOpCode.Clt, ["cgt"]=ILOpCode.Cgt,
             ["clt_un"]=ILOpCode.Clt_un, ["cgt_un"]=ILOpCode.Cgt_un, ["conv_i8"]=ILOpCode.Conv_i8,
             ["conv_u8"]=ILOpCode.Conv_u8, ["conv_i4"]=ILOpCode.Conv_i4, ["conv_i1"]=ILOpCode.Conv_i1,
@@ -208,6 +259,7 @@ static class CilAssembler
                     case "ldarg": il.LoadArgument(N(w[1])); break;
                     case "ldc4": il.LoadConstantI4(N(w[1])); break;
                     case "ldc8": il.LoadConstantI8(L(w[1])); break;
+                    case "ldnull": il.LoadConstantI8(0); break;
                     case "ldc_r4": il.LoadConstantR4(BitConverter.Int32BitsToSingle(N(w[1]))); break;
                     case "ldc_r8": il.LoadConstantR8(BitConverter.Int64BitsToDouble(L(w[1]))); break;
                     case "ldstr": il.LoadString(md.GetOrAddUserString(w[1] == "-" ? "" : Encoding.UTF8.GetString(Convert.FromHexString(w[1])))); break;
@@ -225,7 +277,10 @@ static class CilAssembler
                     case "br": il.Branch(ILOpCode.Br, labels[N(w[1])]); break;
                     case "brtrue": il.Branch(ILOpCode.Brtrue, labels[N(w[1])]); break;
                     case "brfalse": il.Branch(ILOpCode.Brfalse, labels[N(w[1])]); break;
-                    default: il.OpCode(opcodes[w[0]]); break;
+                    default:
+                        if (memoryMembers.TryGetValue(w[0], out var call)) il.Call(call);
+                        else il.OpCode(opcodes[w[0]]);
+                        break;
                 }
             }
             StandaloneSignatureHandle localSig = default;

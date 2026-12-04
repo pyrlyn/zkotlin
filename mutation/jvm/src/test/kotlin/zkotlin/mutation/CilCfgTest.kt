@@ -15,7 +15,7 @@ import zkotlin.dotnet.CilBackend
 class CilCfgTest {
     @TempDir lateinit var temp: Path
 
-    private fun run(vararg args: String): String {
+    private fun process(vararg args: String): Pair<Int, String> {
         val log = Files.createTempFile(temp, "log", ".txt")
         val proc = ProcessBuilder(*args).directory(temp.toFile())
             .redirectErrorStream(true).redirectOutput(log.toFile()).start()
@@ -23,23 +23,42 @@ class CilCfgTest {
             proc.destroyForcibly()
             error("Timed out: ${args.toList()}")
         }
-        val output = Files.readString(log)
-        assertEquals(0, proc.exitValue(), output)
+        return proc.exitValue() to Files.readString(log)
+    }
+    private fun run(vararg args: String): String {
+        val (status, output) = process(*args)
+        assertEquals(0, status, output)
         return output
     }
 
     // Real ECMA-335 assembly and execution, not just golden instruction text.
     // The hosted mutation lane installs the same stock SDK as the driver lane.
-    private fun execute(cil: String): String {
+    private fun execute(cil: String, expectedError: String? = null): String {
         val root = Path.of(System.getProperty("kx.root"), "compiler", "runtime", "dotnet")
         for (name in listOf("Program.cs", "CilAssembler.csproj", "NuGet.Config"))
             Files.copy(root.resolve(name), temp.resolve(name))
         val input = temp.resolve("program.cil")
         Files.writeString(input, cil)
         run("dotnet", "build", "CilAssembler.csproj", "--configuration", "Release", "--disable-build-servers", "--nologo", "-o", "tool")
-        run("dotnet", "tool/CilAssembler.dll", "program.cil", "program.dll")
+        if (cil.lineSequence().any { it == "memory" }) {
+            val memory = Files.createDirectory(temp.resolve("memory"))
+            for (name in listOf("LogicalMemory.cs", "MemoryRuntime.csproj"))
+                Files.copy(root.resolve("memory").resolve(name), memory.resolve(name))
+            Files.copy(root.resolve("NuGet.Config"), memory.resolve("NuGet.Config"))
+            val asm = "ZKotlin.Runtime.Test"
+            run("dotnet", "build", "memory/MemoryRuntime.csproj", "--configuration", "Release",
+                "--disable-build-servers", "--nologo", "-p:AssemblyName=$asm", "-o", "memorytool")
+            Files.copy(temp.resolve("memorytool/$asm.dll"), temp.resolve("$asm.dll"))
+            run("dotnet", "tool/CilAssembler.dll", "program.cil", "program.dll", asm)
+        } else run("dotnet", "tool/CilAssembler.dll", "program.cil", "program.dll")
         Files.writeString(temp.resolve("program.runtimeconfig.json"),
             """{"runtimeOptions":{"tfm":"net10.0","framework":{"name":"Microsoft.NETCore.App","version":"10.0.0"}}}""")
+        if (expectedError != null) {
+            val (status, output) = process("bash", "-c", "ulimit -c 0; exec dotnet program.dll")
+            assertTrue(status != 0, output)
+            assertTrue(output.contains(expectedError), output)
+            return output
+        }
         return run("dotnet", "program.dll").replace("\r\n", "\n")
     }
 
@@ -327,6 +346,105 @@ class CilCfgTest {
     }
 
     @Test
+    fun checkedHeapPointersAndAggregateOffsets() {
+        val cil = lower("""
+            entry:
+              %a = call ptr @rt_alloc(i64 32)
+              %b = call ptr @rt_alloc(i64 16)
+              %slot = alloca ptr
+              store ptr %b, ptr %slot
+              %fromSlot = load ptr, ptr %slot
+              %f = getelementptr { i8, i64, ptr }, ptr %a, i64 0, i32 1
+              store i64 -1234567890123, ptr %f
+              %g = getelementptr { i8, i64, ptr }, ptr %a, i64 0, i32 2
+              store ptr %fromSlot, ptr %g
+              %p = load ptr, ptr %g
+              %same = icmp eq ptr %p, %b
+              %same64 = zext i1 %same to i64
+              call void @rt_print_i64(i64 %same64)
+              call void @rt_newline()
+              %v = load i64, ptr %f
+              call void @rt_print_i64(i64 %v)
+              call void @rt_newline()
+              %end = getelementptr i8, ptr %p, i64 16
+              %back = getelementptr i8, ptr %end, i32 -3
+              store i16 4660, ptr %back
+              %lo = load i8, ptr %back
+              %lo64 = zext i8 %lo to i64
+              call void @rt_print_i64(i64 %lo64)
+              call void @rt_newline()
+              %hi = getelementptr i8, ptr %back, i64 1
+              %h = load i8, ptr %hi
+              %h64 = zext i8 %h to i64
+              call void @rt_print_i64(i64 %h64)
+              call void @rt_newline()
+              %isnull = icmp eq ptr %p, null
+              %chosen = select i1 %isnull, ptr null, ptr %p
+              %returned = call ptr @k.identity(ptr %chosen)
+              %same2 = icmp eq ptr %returned, %b
+              %same264 = zext i1 %same2 to i64
+              call void @rt_print_i64(i64 %same264)
+              call void @rt_newline()
+              call void @rt_free(ptr %a, i64 32)
+              call void @rt_free(ptr %b, i64 16)
+              ret void
+        """.trimIndent(), """
+            declare ptr @rt_alloc(i64)
+            declare void @rt_free(ptr, i64)
+            define ptr @k.identity(ptr %p) {
+            entry:
+              ret ptr %p
+            }
+        """.trimIndent())
+        assertEquals("1\n-1234567890123\n52\n18\n1\n", execute(cil))
+    }
+
+    @Test
+    fun generatedHeapProgramRejectsStalePointer() {
+        val cil = lower("""
+            entry:
+              %p = call ptr @rt_alloc(i64 8)
+              call void @rt_free(ptr %p, i64 8)
+              %bad = load i64, ptr %p
+              call void @rt_print_i64(i64 %bad)
+              ret void
+        """.trimIndent(), "declare ptr @rt_alloc(i64)\ndeclare void @rt_free(ptr, i64)")
+        execute(cil, "null, stale or unknown logical pointer")
+    }
+
+    @Test
+    fun rejectsIncompatibleLogicalMemoryLayouts() {
+        val body = """
+            define void @k.init.globals() {
+            entry:
+              ret void
+            }
+            define void @k.main() {
+            entry:
+              %p = call ptr @rt_alloc(i64 8)
+              ret void
+            }
+        """.trimIndent()
+        for (header in listOf(
+            "target triple = \"wasm32-unknown-wasi\"",
+            "target datalayout = \"E-p:64:64\"",
+            "target datalayout = \"e-p:32:32\"",
+            "target datalayout = \"e-p:64:64-i64:32\""
+        )) {
+            assertThrows(CompileError::class.java) { CilBackend("$header\n$body").generate() }
+        }
+        assertTrue(CilBackend("target datalayout = \"e-p:64:64-i64:64\"\n$body").generate().contains("memory\n"))
+    }
+
+    @Test
+    fun rejectsPoisonInsteadOfConflatingWithNull() {
+        val error = assertThrows(CompileError::class.java) {
+            lower("entry:\n %p = icmp eq ptr poison, null\n ret void")
+        }
+        assertTrue(error.message.orEmpty().contains("unsupported operand ptr poison"), error.message)
+    }
+
+    @Test
     fun typedGlobalsRespectInitializersAndSharedMutations() {
         val cil = lower("""
             entry:
@@ -367,6 +485,21 @@ class CilCfgTest {
     }
 
     @Test
+    fun rejectsAtomicAndVolatileMemoryAccess() {
+        for (inst in listOf(
+            "%a = load atomic i32, ptr @value acquire, align 4",
+            "%a = load volatile i32, ptr @value",
+            "store atomic i32 1, ptr @value release, align 4",
+            "store volatile i32 1, ptr @value"
+        )) {
+            val error = assertThrows(CompileError::class.java) {
+                lower("entry:\n $inst\n ret void", "@value = internal global i32 0")
+            }
+            assertTrue(error.message.orEmpty().contains("atomic/volatile memory access"), error.message)
+        }
+    }
+
+    @Test
     fun rejectsUndefinedConstantOrEscapedGlobal() {
         val undefined = assertThrows(CompileError::class.java) {
             lower("entry:\n %a = load i32, ptr @outside\n ret void",
@@ -386,16 +519,16 @@ class CilCfgTest {
     }
 
     @Test
-    fun refusesUnsupportedPointerWithIrLocation() {
+    fun refusesUnsupportedAggregateWithIrLocation() {
         val exception = assertThrows(CompileError::class.java) {
             lower("""
                 entry:
-                  %p = alloca ptr
+                  %p = alloca [2 x i32]
                   ret void
             """.trimIndent())
         }
         assertTrue(exception.message.orEmpty().contains("@k.main IR line"), exception.message)
-        assertTrue(exception.message.orEmpty().contains("unsupported scalar type ptr"), exception.message)
+        assertTrue(exception.message.orEmpty().contains("unsupported scalar type [2 x i32]"), exception.message)
     }
 
     @Test
