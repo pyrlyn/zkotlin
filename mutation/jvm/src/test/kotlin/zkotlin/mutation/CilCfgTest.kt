@@ -42,7 +42,7 @@ class CilCfgTest {
         run("dotnet", "build", "CilAssembler.csproj", "--configuration", "Release", "--disable-build-servers", "--nologo", "-o", "tool")
         if (cil.lineSequence().any { it == "memory" }) {
             val memory = Files.createDirectory(temp.resolve("memory"))
-            for (name in listOf("LogicalMemory.cs", "LogicalStrings.cs", "MemoryRuntime.csproj"))
+            for (name in listOf("LogicalMemory.cs", "LogicalStrings.cs", "LogicalFormatting.cs", "MemoryRuntime.csproj"))
                 Files.copy(root.resolve("memory").resolve(name), memory.resolve(name))
             Files.copy(root.resolve("NuGet.Config"), memory.resolve("NuGet.Config"))
             val asm = "ZKotlin.Runtime.Test"

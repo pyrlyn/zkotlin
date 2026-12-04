@@ -11,11 +11,19 @@ static void Throws<T>(Action action, string description) where T : Exception
     catch (T) { return; }
     throw new Exception("did not reject " + description);
 }
+if (args.Length == 1 && args[0] == "--format") {
+    FormatOracle.Run();
+    return;
+}
 if (args.Length == 1 && args[0] == "--bench") {
     MemoryBenchmark.Run();
     return;
 }
 MemoryBenchmark.Check();
+Check(LogicalFormatting.Double(-0.0) == "-0.0", "negative zero formatting");
+Check(LogicalFormatting.Double(double.NaN) == "NaN", "NaN formatting");
+Check(LogicalFormatting.Double(1e7) == "1.0E7", "scientific threshold");
+Check(LogicalFormatting.Double(0.001) == "0.001", "plain threshold");
 var m = new LogicalMemory();
 long a = m.Allocate(32), b = m.Allocate(32);
 Check(a != 0 && b != 0 && a != b, "unique identity");

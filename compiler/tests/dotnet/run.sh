@@ -42,7 +42,7 @@ diff -u "$root/compiler/tests/dotnet/globalptr.out" "$tmp/globalptr.out"
 "$nkc" --target dotnet "$root/compiler/tests/dotnet/primitive.kt" -o "$tmp/primitive.dll"
 dotnet "$tmp/primitive.dll" > "$tmp/primitive.out"
 diff -u "$root/compiler/tests/dotnet/primitive.out" "$tmp/primitive.out"
-for fixture in strings surrogate; do
+for fixture in strings surrogate format; do
     "$nkc" --target dotnet "$root/compiler/tests/dotnet/$fixture.kt" -o "$tmp/$fixture.dll"
     dotnet "$tmp/$fixture.dll" > "$tmp/$fixture.out"
     diff -u "$root/compiler/tests/dotnet/$fixture.out" "$tmp/$fixture.out"
@@ -94,10 +94,17 @@ grep -q 'System.ArgumentException: Negative array size' "$tmp/negative.err"
 # Independent BCL-only memory contract test in disposable scratch.
 contract="$tmp/contract/compiler"
 mkdir -p "$contract/tests/dotnet/memory" "$contract/runtime/dotnet/memory"
-cp "$root/compiler/tests/dotnet/memory/"{Program.cs,Benchmark.cs,MemoryTests.csproj,NuGet.Config} "$contract/tests/dotnet/memory/"
-cp "$root/compiler/runtime/dotnet/memory/"{LogicalMemory.cs,LogicalStrings.cs} "$contract/runtime/dotnet/memory/"
+cp "$root/compiler/tests/dotnet/memory/"{Program.cs,Benchmark.cs,FormatOracle.cs,MemoryTests.csproj,NuGet.Config} "$contract/tests/dotnet/memory/"
+cp "$root/compiler/runtime/dotnet/memory/"{LogicalMemory.cs,LogicalStrings.cs,LogicalFormatting.cs} "$contract/runtime/dotnet/memory/"
 dotnet build "$contract/tests/dotnet/memory/MemoryTests.csproj" --configuration Release --disable-build-servers --nologo -o "$tmp/memory-test"
 dotnet "$tmp/memory-test/MemoryTests.dll"
+# Differential byte-for-byte check of native vs managed float formatting.
+"${NK_CC:-clang}" -O2 "$root/compiler/tests/dotnet/memory/format_oracle.c" -o "$tmp/format-oracle"
+"$tmp/format-oracle" > "$tmp/format-native.out"
+dotnet "$tmp/memory-test/MemoryTests.dll" --format > "$tmp/format-clr.out"
+cmp "$tmp/format-native.out" "$tmp/format-clr.out"
+test "$(wc -l < "$tmp/format-clr.out" | tr -d ' ')" -eq 20026
+
 cat > "$tmp/divzero.kt" <<'EOF'
 fun denominator(x: Int): Int = x - 7
 fun main() { println(42 / denominator(7)) }
