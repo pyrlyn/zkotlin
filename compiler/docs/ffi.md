@@ -50,7 +50,8 @@ the header is turned into plain `external fun` text instead, see kxbindgen below
   exception thrown from a callback ends the program.
 - C functions must not hold Kotlin references past the call; there is no GC safepoint/thread-state contract yet
   (fine for the epoch GC's background thread since only scalars, raw pointers and borrowed/copied strings cross).
-- Stored or asynchronous C callbacks (a `user_data` plus `StableRef` dispose) are not generated.
+- Stored or asynchronous C callbacks (a `user_data` plus `StableRef` dispose) are not generated. By hand they
+  work under `--memory=arc`, which has `StableRef<T>` and the handle ABI `zkarc.h` ([arc.md](arc.md#c-abi-compilerruntimearcincludezkarch)).
 - In a `--combined` file, zkotlinc drops the kn block before lexing, so diagnostic line numbers after that
   block do not match the combined source. A source that already uses `//@zk` or `// kx:kn-begin` as ordinary
   comments is rewritten the same way.

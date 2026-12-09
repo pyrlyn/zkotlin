@@ -103,9 +103,35 @@ bin/zkotlinc /tmp/hello.kt -o /tmp/hello   # works from any directory
 /tmp/hello                                   # Hello from ZKotlin
 ```
 
+## ARC mode
+
+```
+bin/zkotlinc main.kt -o main --memory=arc
+```
+
+`--memory=arc` manages memory by automatic reference counting alone: no tracing or cycle collector, no collector
+thread. An object is destroyed by the release that drops its last reference. The collector modes stay the default.
+
+- Reference cycles are never freed. The compiler warns about classes that can form one (`--arc-cycles=warn`,
+  `error` or `allow`); break them with `WeakReference<T>`. `--leak-check` reports what is still live at exit.
+- `StableRef<T>` hands an object to C for as long as C holds it; `zkarc.h` is the C side (handles and weak handles,
+  safe to retain and release from any thread).
+- `--arc-opt=off` turns off the pass that removes redundant retain/release pairs; `--arc-opt=report` prints its count.
+
+```kotlin
+class Node(val name: String) {
+    val children = ArrayList<Node>()
+    var parent: WeakReference<Node>? = null      // a strong link here would be a cycle
+}
+```
+
+Rules, the C ABI, threads, platforms and limits: [compiler/docs/arc.md](compiler/docs/arc.md). Measurements against
+`--gc=rc` and `--gc=epoch`: [bench/results/arc](bench/results/arc).
+
 ## Documentation
 
 - [Usage](docs/usage.md): every `zkotlinc` option, environment variable and exit code.
+- [ARC mode](compiler/docs/arc.md): `--memory=arc`, ownership rules, weak references, cycles, the C ABI.
 - [Experimental .NET scalar target](compiler/docs/dotnet.md): managed CIL/PE output and tracked roadmap.
 - [Allocator, LLVM opt and GC](docs/toolchain.md): how mimalloc, `opt` and `clang` are found; GC choices.
 - [Testing](docs/testing.md): golden, leak, GC and upstream tests.
