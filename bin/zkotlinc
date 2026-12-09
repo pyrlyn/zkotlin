@@ -24,7 +24,7 @@ for arg in "$@"; do
   fi
   case "$arg" in
     --target=*) dotnet_target="${arg#--target=}";;
-    --target|-o|--runtime|--gc|--gc-runtime|--alloc|--cc|--cflags|--opt|--link) prev="$arg";;
+    --target|-o|--runtime|--gc|--gc-runtime|--alloc|--cc|--cflags|--opt|--link|--memory|--arc-cycles) prev="$arg";;
   esac
 done
 if [ "$dotnet_target" = dotnet ]; then exec "$exe" "$@"; fi
@@ -84,8 +84,27 @@ parse_gc_cli() {
   case " $* " in *" --target=wasm "*|*" --target wasm "*) WASM_CLI=1 ;; esac
 }
 
+# --memory=arc links the ARC runtime (compiler/runtime/arc) instead of a collector: `zig build` there installs
+# libzkarc.a and libzkarc-lc.a (--leak-check) together, so no option changes what an archive holds.
+ensure_arc_runtime() {
+  local zigbin="${ZIG:-}"
+  if [ -z "$zigbin" ]; then
+    if command -v zig >/dev/null 2>&1; then zigbin=$(command -v zig); else
+      echo "error: Zig 0.17.1 required to build the ARC runtime (--memory=arc). Set ZIG=/path/to/zig or install official 0.17.1" >&2
+      return 1
+    fi
+  fi
+  local ver; ver=$("$zigbin" version 2>/dev/null || true)
+  if [ "$ver" != "0.17.1" ]; then
+    echo "error: need official Zig 0.17.1 for the ARC runtime (got '${ver:-missing}'). Set ZIG=..." >&2
+    return 1
+  fi
+  ( cd "$root/compiler/runtime/arc" && "$zigbin" build ) || return 1
+}
+
 ensure_zig_gc_libs() {
   parse_gc_cli "$@"
+  case " $* " in *" --memory=arc "*|*" --memory arc "*) ensure_arc_runtime; return $? ;; esac
   case "$GC_RUNTIME_CLI" in
     c|C) return 0 ;;
   esac
