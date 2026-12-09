@@ -158,9 +158,9 @@ count is ever touched by two threads. The cost of crossing is paid only by objec
 
 **The one deferred destruction.** If the last strong handle is released on another thread after the owner
 thread dropped its own references, the object cannot be destroyed there (its destructor touches non-atomic
-counts). It is queued and destroyed by the owner thread at its next ARC runtime call that takes the slow path
-(`zk_arc_drain()`, any owner function of `zkarc.h`, or program exit). Kotlin code can force it with
-`arcDrain()`. `zk_arc_stats().deferred_destroys` counts these. Every other destruction is immediate.
+counts). It is queued and destroyed by the owner thread: at its next `zk_arc_drain()` (`arcDrain()` in Kotlin),
+the next time it creates a handle or a weak reference, or at exit. A program that hands objects to other threads
+and wants them destroyed promptly calls `arcDrain()` at a point of its choosing, such as once per event. `zk_arc_stats().deferred_destroys` counts these. Every other destruction is immediate.
 
 ## C ABI (`compiler/runtime/arc/include/zkarc.h`)
 

@@ -9,7 +9,8 @@
  *   - An object is destroyed on the owner thread as soon as its strong count is zero and no strong handle is
  *     left. The one deferred case: the last strong handle is released on another thread after the owner
  *     thread already dropped its own references. The object is then destroyed by the owner thread's next
- *     zk_arc_drain() (the runtime also drains in every [owner] function below and at exit).
+ *     zk_arc_drain(); the runtime also drains when the owner thread creates a handle or a weak handle, and
+ *     at exit.
  *   - Reference cycles are never collected. Break them with a weak reference.
  *
  * ZKARC_ABI_VERSION changes on any incompatible change to a signature, a struct or the rules above. */
