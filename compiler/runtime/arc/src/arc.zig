@@ -197,13 +197,13 @@ fn finish(cb: *Cb) void {
     lock();
     const obj = cb.obj;
     var go = obj != null and cb.zero_pending and cb.strong.load(.acquire) == 0;
-    if (go and (header(obj.?).* & CNT_MASK) != 0) {
+    if (go and (header(arg(obj)).* & CNT_MASK) != 0) {
         cb.zero_pending = false; // retained again since: not dying
         go = false;
     }
     unlock();
     if (!go) return;
-    const o = obj.?;
+    const o = arg(obj);
     header(o).* = (header(o).* & ~CNT_MASK) | 1;
     vtab(o).rel.?(o);
 }
@@ -229,6 +229,12 @@ pub export fn zk_arc_abi_version() u32 {
     return ABI_VERSION;
 }
 
+/// A null object or handle from C is a caller bug; it is reported the same way in every build mode, since the
+/// archive is built without Zig's safety checks.
+inline fn arg(p: anytype) @typeInfo(@TypeOf(p)).optional.child {
+    return p orelse host.panic("zkarc: null object or handle passed to the ARC runtime");
+}
+
 pub export fn zk_arc_init() void {
     ownerEnter();
 }
@@ -248,7 +254,7 @@ pub export fn zk_arc_release(obj: ?*anyopaque) void {
 }
 
 pub export fn zk_arc_on_zero(obj: ?*anyopaque) i32 {
-    const o = obj.?;
+    const o = arg(obj);
     lock();
     const cb = tableFind(o) orelse {
         unlock();
@@ -271,7 +277,7 @@ pub export fn zk_arc_on_zero(obj: ?*anyopaque) i32 {
 pub export fn zk_arc_handle_new(obj: ?*anyopaque) ?*Cb {
     ownerEnter();
     drain();
-    const cb = cbFor(obj.?);
+    const cb = cbFor(arg(obj));
     lock();
     if (cb.strong.fetchAdd(1, .acq_rel) == 0) _ = cb.weak.fetchAdd(1, .monotonic);
     unlock();
@@ -279,16 +285,16 @@ pub export fn zk_arc_handle_new(obj: ?*anyopaque) ?*Cb {
 }
 
 pub export fn zk_arc_handle_get(h: ?*Cb) ?*anyopaque {
-    return h.?.obj;
+    return arg(h).obj;
 }
 
 pub export fn zk_arc_handle_retain(h: ?*Cb) ?*Cb {
-    _ = h.?.strong.fetchAdd(1, .monotonic);
+    _ = arg(h).strong.fetchAdd(1, .monotonic);
     return h;
 }
 
 pub export fn zk_arc_handle_release(h: ?*Cb) void {
-    const cb = h.?;
+    const cb = arg(h);
     // Not the last handle: no lock.
     var s = cb.strong.load(.monotonic);
     while (s > 1) s = cb.strong.cmpxchgWeak(s, s - 1, .acq_rel, .monotonic) orelse return;
@@ -314,24 +320,24 @@ pub export fn zk_arc_handle_release(h: ?*Cb) void {
 pub export fn zk_arc_weak_new(obj: ?*anyopaque) ?*Cb {
     ownerEnter();
     drain();
-    const cb = cbFor(obj.?);
+    const cb = cbFor(arg(obj));
     _ = cb.weak.fetchAdd(1, .monotonic);
     return cb;
 }
 
 pub export fn zk_arc_weak_from_handle(h: ?*Cb) ?*Cb {
-    _ = h.?.weak.fetchAdd(1, .monotonic);
+    _ = arg(h).weak.fetchAdd(1, .monotonic);
     return h;
 }
 
 pub export fn zk_arc_weak_get(w: ?*Cb) ?*anyopaque {
-    const o = w.?.obj orelse return null;
+    const o = arg(w).obj orelse return null;
     header(o).* += 1;
     return o;
 }
 
 pub export fn zk_arc_weak_upgrade(w: ?*Cb) ?*Cb {
-    const cb = w.?;
+    const cb = arg(w);
     lock();
     defer unlock();
     if (cb.obj == null) return null;
@@ -340,12 +346,12 @@ pub export fn zk_arc_weak_upgrade(w: ?*Cb) ?*Cb {
 }
 
 pub export fn zk_arc_weak_retain(w: ?*Cb) ?*Cb {
-    _ = w.?.weak.fetchAdd(1, .monotonic);
+    _ = arg(w).weak.fetchAdd(1, .monotonic);
     return w;
 }
 
 pub export fn zk_arc_weak_release(w: ?*Cb) void {
-    weakDrop(w.?);
+    weakDrop(arg(w));
 }
 
 pub export fn zk_arc_drain() void {

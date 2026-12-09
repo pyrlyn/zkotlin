@@ -15,9 +15,9 @@ pub fn build(b: *std.Build) void {
     inline for (.{ .{ "zkarc", false }, .{ "zkarc-lc", true } }) |v| {
         const options = b.addOptions();
         options.addOption(bool, "leakcheck", v[1]);
-        const host = b.createModule(.{ .root_source_file = b.path("src/runtime_host.zig"), .target = target, .optimize = .safe, .link_libc = true });
+        const host = b.createModule(.{ .root_source_file = b.path("src/runtime_host.zig"), .target = target, .optimize = .fast, .link_libc = true });
         host.addImport("arc_options", options.createModule());
-        const mod = b.createModule(.{ .root_source_file = b.path("src/arc.zig"), .target = target, .optimize = .safe, .link_libc = true });
+        const mod = b.createModule(.{ .root_source_file = b.path("src/arc.zig"), .target = target, .optimize = .fast, .link_libc = true });
         mod.addImport("host", host);
         const lib = b.addLibrary(.{ .name = v[0], .linkage = .static, .root_module = mod });
         // Machine code only: clang links the archive with runtime.c and the program.
