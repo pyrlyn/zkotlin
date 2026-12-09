@@ -50,7 +50,7 @@ only cross-compiled is not listed as supported.
 | --- | --- | --- | --- |
 | macOS arm64 | Built on the machine with Kotlin/Native 2.4.21 (`compiler/build.sh`) | Xcode command line tools, LLVM `opt` and a `clang` of the same major, Zig 0.17.1, `mimalloc` (Homebrew) | CI job `test` (`macos-26`): `compiler/test.sh`, wasm, runtime and upstream tests |
 | Linux x86_64 | Built on the machine with Kotlin/Native 2.4.21 | `clang` and `opt` of the same LLVM major, Zig 0.17.1, `libmimalloc-dev` | CI job `linux` (`ubuntu-26.04`): `compiler/test.sh`, .NET and upstream tests |
-| Linux arm64 | Cross-built on macOS or Linux x86_64: `ZKOTLIN_KN_TARGET=linux_arm64 compiler/build.sh`, then `compiler/build/linux_arm64/zkotlinc.kexe` is copied to `compiler/build/zkotlinc.kexe` on the arm64 machine | As Linux x86_64 | CI job `linux-arm64` (`ubuntu-26.04-arm`): the ARC suite, `compiler/tests/arc/run.sh`. The modes with a collector are **not** usable there yet, see below |
+| Linux arm64 | Cross-built on macOS or Linux x86_64: `ZKOTLIN_KN_TARGET=linux_arm64 compiler/build.sh`, then `compiler/build/linux_arm64/zkotlinc.kexe` is copied to `compiler/build/zkotlinc.kexe` on the arm64 machine | As Linux x86_64 | CI job `linux-arm64` (`ubuntu-26.04-arm`): `compiler/test.sh`. The Kotlin/Native comparison check reports SKIP: there is no Kotlin/Native to compare with |
 
 Linux, both architectures:
 
@@ -76,17 +76,11 @@ Linux arm64, specifically:
   cross-builds the compiler, builds an Ubuntu 26.04 arm64 image with the toolchain above
   ([Dockerfile](../compiler/tests/linux-arm64/Dockerfile)) and runs the command (default: the ARC suite) in a
   container on a copy of the checkout.
-- **`--gc=epoch` (the default of `--memory=gc`) does not work**: the pinned pyrlyn/zgc (`5180e36`) keeps a page
-  bitmap for 47-bit addresses and stops with `epoch GC: heap address outside the page bitmap` on this
-  platform's 48-bit ones, so `compiler/test.sh` fails there (151 failed checks in the container run, all the
-  inspected ones with that message) and CI runs the ARC suite only. `--memory=arc` links no collector and is
-  not affected.
-- **Why the pin has not been moved.** [zgc#26](https://github.com/pyrlyn/zgc/pull/26) (`1688920`) fixes the
-  bitmap: with it every Kotlin check of `compiler/test.sh` passes in the Linux arm64 container (817) and on
-  macOS arm64 (1207). But the test that commit adds compiles a file its package does not ship
-  (`artifacts/c-baseline/host/kx_runtime_host.c`), so `zig build test` of the collectors, a step of
-  `compiler/test.sh`, fails on every platform. zgc repaired that together with its API rename (zgc#34), so the
-  fix reaches this repository with the migration to that API; `linux-arm64` then runs `compiler/test.sh`.
+- **The collectors need zgc#26.** The epoch collector (the default of `--memory=gc`) of zgc before
+  [zgc#26](https://github.com/pyrlyn/zgc/pull/26) keeps a page bitmap for 47-bit addresses and stops with
+  `epoch GC: heap address outside the page bitmap` on this platform's 48-bit ones. The pin includes the fix
+  ([native/gc/PROVENANCE.md](../native/gc/PROVENANCE.md)). `--memory=arc` links no collector and never
+  depended on it.
 
 Not supported: macOS x86_64 and Windows. The ARC runtime archive cross-compiles for both, but the compiler
 does not run on them and nothing is tested there.
