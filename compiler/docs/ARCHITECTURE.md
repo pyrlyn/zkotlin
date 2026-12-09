@@ -3,6 +3,8 @@
 A short map of `zkotlinc` so a feature can be added without re-reading the whole compiler. Function names are
 given instead of line numbers (they drift). GC internals are documented separately in
 [`compiler/gc/docs/architecture.md`](../gc/docs/architecture.md).
+The ARC mode (`--memory=arc`: reference counting without a collector, weak references, the handle ABI) is
+documented in [`arc.md`](arc.md).
 
 ## Pipeline
 

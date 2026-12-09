@@ -233,6 +233,9 @@ fi
 NKC="$NKC" compiler/tests/driver/run.sh || fail=1
 # Leak tests (own tests, compiler/tests/leaks): runtime live-object count, ASan, macOS leaks.
 NKC="$NKC" compiler/tests/leaks/run.sh || fail=1
+# --memory=arc (compiler/tests/arc): the ARC runtime, ownership, weak references, the C ABI, and every golden and
+# leak test again under ARC. The runtime is Zig 0.17.1, as the collectors are.
+if [ "$zig_ver" = "0.17.1" ]; then NKC="$NKC" compiler/tests/arc/run.sh || fail=1; else echo "SKIP arc (Zig 0.17.1 builds compiler/runtime/arc; found ${zig_ver:-none})"; fi
 # GC tests:
 # - Zig 0.17.1: native Zig collectors (native/gc/zig) + C collectors via archive/run.sh.
 # - Zig 0.16.x: legacy C-via-Zig suite (native/gc/c/tests/zig; uses @cImport, not valid on 0.17).

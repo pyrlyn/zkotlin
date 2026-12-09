@@ -1,0 +1,6 @@
+storm 1: upgrades 160000 misses 0 local 20000 size 20000
+held by c: 1 from another thread: 1
+released on another thread: deferred 1 alive 1
+after drain: alive 0 records 1
+records 0
+total 80000 records 0

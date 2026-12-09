@@ -1,0 +1,6 @@
+reuse with weak references: 2600
+reuse without: 3825
+inside: true 14
+after return: false
+stack object: 42
+repeated: 800000

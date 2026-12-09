@@ -30,3 +30,12 @@ selected per build: `--gc=epoch` (deferred RC + background cycle collection, the
 GC benchmarks: [`bench/gc`](../bench/gc/README.md).
 
 `--gc=incremental` (budgeted cycle collector steps) is also available; see [usage.md](usage.md).
+
+## ARC runtime
+
+`--memory=arc` links no collector. Its runtime is [`compiler/runtime/arc`](../compiler/runtime/arc/README.md)
+(Zig 0.17.1, the version the collectors already need; no other dependency): `zig build` there writes
+`zig-out/lib/libzkarc.a` and `libzkarc-lc.a` (`--leak-check`), and `bin/zkotlinc` runs it when `--memory=arc` is
+given. `zkotlinc.kexe` called directly expects the archives to exist (`ZKOTLIN_ARC_LIB_DIR` overrides the
+directory). `runtime.c` still includes `kxgc.h` from the zgc pin, so `native/gc/ensure_pkg.sh` must have run; no
+zgc code is linked. See [arc.md](../compiler/docs/arc.md).

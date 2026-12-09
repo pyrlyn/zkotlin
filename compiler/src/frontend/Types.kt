@@ -18,6 +18,8 @@ sealed class Ty {
     object RawPtr : Ty() { override fun toString() = "CPointer" }
     object Char : Ty() { override fun toString() = "Char" }
     object SB : Ty() { override fun toString() = "StringBuilder" }
+    /** `--memory=arc`: a weak handle of the ARC runtime (`zk_arc_weak *`), counted by the runtime, never by a header. */
+    object Weak : Ty() { override fun toString() = "ArcWeak" }
     /** ByteArray / IntArray / LongArray / DoubleArray: pointer to { i64 length; elements }, refcount at -8. */
     data class Arr(val elem: Ty) : Ty() { override fun toString() = when (elem) { I8 -> "ByteArray"; I32 -> "IntArray"; I64 -> "LongArray"; F32 -> "FloatArray"; I1 -> "BooleanArray"; Char -> "CharArray"; U32 -> "UIntArray"; U64 -> "ULongArray"; else -> "DoubleArray" } }
     data class MapTy(val k: Ty, val v: Ty) : Ty() { override fun toString() = "HashMap<$k, $v>" }
@@ -37,7 +39,7 @@ val Ty.llvm: String get() = when (this) {
 }
 
 /** Reference-counted heap types. */
-val Ty.isRef: Boolean get() = this is Ty.Cls || this is Ty.ListTy || this is Ty.MapTy || this is Ty.Iface || this is Ty.NBox || this == Ty.SB || this == Ty.Str || this is Ty.Arr
+val Ty.isRef: Boolean get() = this is Ty.Cls || this is Ty.ListTy || this is Ty.MapTy || this is Ty.Iface || this is Ty.NBox || this == Ty.SB || this == Ty.Weak || this == Ty.Str || this is Ty.Arr
 /** Ref types whose refcount sits 8 bytes before the pointer (strings point at their chars). */
 val Ty.hasPrefixRc: Boolean get() = this == Ty.Str || this is Ty.Arr
 val Ty.isNum: Boolean get() = isInt || isFp

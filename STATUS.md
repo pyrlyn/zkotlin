@@ -186,3 +186,12 @@ In-progress items are marked as such; numbers are only those already committed o
   `@SymbolName` / `COpaquePointer` for stock Kotlin/Native. Opt-in `--strings`, `--structs`, `--callbacks`
   cover `const char *`, struct views / by-value through a C shim, and synchronous callbacks; both generators
   emit the same text. Default output without those flags is unchanged.
+- **ARC mode** (`--memory=arc`, `compiler/docs/arc.md`): reference counting with no collector, as a mode next to
+  `--gc=...` (unchanged, still the default). Own runtime in Zig (`compiler/runtime/arc`, `libzkarc.a`) behind a
+  versioned C ABI (`zkarc.h`): `WeakReference<T>`, `StableRef<T>`, thread-safe strong and weak handles, objects
+  confined to the owner thread. Cycles are never collected: `--arc-cycles=warn|error|allow` reports classes that
+  can form one, `--leak-check` what is left. `--arc-opt` is a separate IR pass that removes cancelling
+  retain/release pairs, also across basic blocks (236 of 4,727 retains on the test corpus). Tests: `compiler/tests/arc/run.sh` (all 334
+  golden and leak tests pass under ARC with the same output; 13 that build cycles on purpose leak and are listed).
+  Measured against `rc` and `epoch`: `bench/results/arc/`. Not done: Kotlin threads, moving a
+  count in `ArcOpt` (it only cancels pairs).

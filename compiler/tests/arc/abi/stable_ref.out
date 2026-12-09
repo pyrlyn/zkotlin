@@ -1,0 +1,9 @@
+abi ok: 1
+fire: 11 33
+watched alive: 1 records 2
+after remove: 0 fire 60
+fire on empty: 0
+kotlin dropped, c holds: 100 true
+c dropped, kotlin holds: 1 100
+gone: true
+churn 1999000 records 0
