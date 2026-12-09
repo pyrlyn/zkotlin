@@ -713,13 +713,17 @@ class WeakReference<T : Any>(referred: T) {
     fun clear() { cell = null }
 }
 class StableRef<T : Any>(val ptr: CPointer) {
+    companion object {
+        fun <T : Any> create(any: T): StableRef<T> = StableRef<T>(arcHandleOf(any))
+    }
     fun asCPointer(): CPointer = ptr
     fun get(): T = arcHandleGet<T>(ptr)!!
     fun dispose() { arcHandleRelease(ptr) }
 }
 fun <T : Any> stableRefOf(x: T): StableRef<T> = StableRef<T>(arcHandleOf(x))
+fun <T : Any> CPointer.asStableRef(): StableRef<T> = StableRef<T>(this)
 """
-private val ARC_REFS_USE = Regex("""\bWeakReference\b|\bStableRef\b|\bstableRefOf\b""")
+private val ARC_REFS_USE = Regex("""\bWeakReference\b|\bStableRef\b|\bstableRefOf\b|\basStableRef\b""")
 
 fun withPrelude(src: String, p: Program): Program {
     val idx = INDICES_USE.containsMatchIn(src); val ranges = idx || RANGE_USE.containsMatchIn(src); val result = RESULT_USE.containsMatchIn(src) || COROUTINES_USE.containsMatchIn(src); val strx = STRING_EXT_USE.containsMatchIn(src); val exc = result || COROUTINES_USE.containsMatchIn(src) || SERIALIZATION_USE.containsMatchIn(src) || EXC_USE.containsMatchIn(src); val zip = ZIP_USE.containsMatchIn(src); val sets = SETS_USE.containsMatchIn(src); val pairs = zip || PAIR_USE.containsMatchIn(src)
