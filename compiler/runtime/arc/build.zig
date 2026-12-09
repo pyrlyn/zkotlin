@@ -3,6 +3,7 @@
 //!   zig build            # zig-out/lib/libzkarc.a and libzkarc-lc.a (--leak-check)
 //!   zig build test       # runtime tests
 //!   zig build test -Dtsan  # the same under ThreadSanitizer
+//!   zig build test-bin -Dtarget=aarch64-linux-musl  # zig-out/bin/zkarc-tests, to run on that target
 const std = @import("std");
 
 pub fn build(b: *std.Build) void {
@@ -34,4 +35,6 @@ pub fn build(b: *std.Build) void {
     const run = b.addRunArtifact(tests);
     run.has_side_effects = true;
     b.step("test", "Run the ARC runtime tests").dependOn(&run.step);
+    // The test executable on its own, for a target this machine cannot run (copy it to one that can).
+    b.step("test-bin", "Install the test executable as bin/zkarc-tests").dependOn(&b.addInstallArtifact(tests, .{ .dest_sub_path = "zkarc-tests" }).step);
 }
