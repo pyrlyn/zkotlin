@@ -1,0 +1,2 @@
+leak-check: object live=4
+leak-check: ArrayList live=1
