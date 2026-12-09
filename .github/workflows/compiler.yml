@@ -1,5 +1,6 @@
 # ZKotlin compiler: macOS (Apple Silicon) build, compiler/test.sh, upstream tests (also under --leak-check, gated
-# against a baseline); Linux x86_64 build and golden tests; the JVM build in mutation/jvm.
+# against a baseline); Linux x86_64 build and golden tests; Linux arm64 with a cross-built compiler (the ARC
+# suite); the JVM build in mutation/jvm.
 name: compiler
 on:
   pull_request:
@@ -156,6 +157,74 @@ jobs:
         run: compiler/tests/dotnet/run.sh
       - name: Upstream tests
         run: python3 compiler/tests/upstream/run.py --nkc compiler/build/zkotlinc.kexe --jobs 4
+  # Linux arm64. Kotlin/Native runs on macOS and on Linux x86_64 only, so the compiler for this platform is
+  # cross-built here and handed to the job below, which runs it on a real arm64 runner.
+  linux-arm64-compiler:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 20
+    env:
+      KN_VERSION: "2.4.21"
+    steps:
+      - uses: actions/checkout@v7
+      - name: Kotlin/Native toolchain
+        run: |
+          mkdir -p ~/.konan
+          curl -fsSL "https://github.com/JetBrains/kotlin/releases/download/v${KN_VERSION}/kotlin-native-prebuilt-linux-x86_64-${KN_VERSION}.tar.gz" | tar xz -C ~/.konan
+      - name: Cross-build the compiler for linux_arm64
+        run: |
+          ZKOTLIN_KN_TARGET=linux_arm64 ZKOTLIN_KN_FLAGS=-opt compiler/build.sh
+          file compiler/build/linux_arm64/zkotlinc.kexe
+      - uses: actions/upload-artifact@v7
+        with:
+          name: zkotlinc-linux-arm64
+          path: compiler/build/linux_arm64/zkotlinc.kexe
+          if-no-files-found: error
+          retention-days: 3
+  linux-arm64:
+    needs: linux-arm64-compiler
+    runs-on: ubuntu-26.04-arm
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+      - uses: mlugg/setup-zig@v2
+        with:
+          version: 0.17.1
+      # As in the x86_64 job: opt of the same LLVM major as clang.
+      - name: clang, opt, mimalloc and sqlite
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y clang llvm libmimalloc-dev libsqlite3-dev
+          NK_CC=$(command -v clang)
+          cc_major=$("$NK_CC" --version | sed -n 's/.*clang version \([0-9][0-9]*\).*/\1/p' | head -1)
+          test -n "$cc_major"
+          if ! [ -x "/usr/lib/llvm-${cc_major}/bin/opt" ]; then
+            sudo apt-get install -y "llvm-${cc_major}"
+          fi
+          NK_OPT="/usr/lib/llvm-${cc_major}/bin/opt"
+          test -x "$NK_CC" && test -x "$NK_OPT"
+          echo "NK_CC=$NK_CC" >> "$GITHUB_ENV"
+          echo "NK_OPT=$NK_OPT" >> "$GITHUB_ENV"
+          uname -m
+          "$NK_CC" --version | head -1
+          "$NK_OPT" --version | head -1
+      - uses: actions/download-artifact@v8
+        with:
+          name: zkotlinc-linux-arm64
+          path: compiler/build
+      - name: The compiler runs here
+        run: |
+          chmod +x compiler/build/zkotlinc.kexe
+          file compiler/build/zkotlinc.kexe
+          ldd compiler/build/zkotlinc.kexe
+      - name: Build Zig GC static libs
+        run: |
+          bash native/gc/ensure_pkg.sh
+          ( cd native/gc/zig && zig build gc-libs )
+      # The whole ARC suite: runtime tests, fixtures, sanitizers, and all existing golden and leak tests under
+      # --memory=arc. compiler/test.sh is not run here yet: the pinned pyrlyn/zgc predates zgc#26, and its epoch
+      # collector (the default of the other modes) rejects the 48-bit addresses of this platform.
+      - name: compiler/tests/arc/run.sh
+        run: compiler/tests/arc/run.sh
   mutation-jvm:
     runs-on: ubuntu-26.04
     timeout-minutes: 30
