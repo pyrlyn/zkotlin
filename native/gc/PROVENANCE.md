@@ -3,14 +3,18 @@
 ZKotlin does not vendor collector sources. It pins [pyrlyn/zgc](https://github.com/pyrlyn/zgc)
 (Zig package name `kxgc`) in [`build.zig.zon`](build.zig.zon) by commit and content hash.
 
-Current pin: `199a74bdd5fd0a0c68d0f77a1fa12dded0dbe5fc`, the head of branch
-[`epoch48-pin`](https://github.com/pyrlyn/zgc/tree/epoch48-pin). It is zgc#26 on main (`1688920`: the
-epoch page bitmap covers the 48-bit user addresses of Linux aarch64) plus one commit that adds
-`artifacts/c-baseline/host/kx_runtime_host.c` to the package's `paths`: the test zgc#26 adds compiles that
-file, so without it `zig build test` of the fetched package fails. zgc main fixed the same thing in zgc#34,
-together with the rename of its API; this branch carries the fix without the rename until zkotlin moves to
-that API. Keep the branch while it is pinned.
-`KXGC_API_VERSION` is 1.
+Current pin: `37267d2887984ac52f228efaed5e923286e4cb4a`, the head of branch
+[`epoch48-fix`](https://github.com/pyrlyn/zgc/tree/epoch48-fix). It is the previous pin, zgc#14 on main
+(`5180e36`), plus two commits and nothing else:
+
+- zgc#26 (`1688920` on main), with the one line of zgc#18 it builds on: the epoch page bitmap, Zig and C,
+  covers the 48-bit user addresses of Linux aarch64 instead of 47 bits, and a test checks it.
+- `artifacts/c-baseline/host/kx_runtime_host.c` in the package `paths`: that test compiles it, so without
+  it `zig build test` of the fetched package fails. zgc main fixed the same in zgc#34.
+
+The commits between `5180e36` and zgc#26 on main are left out on purpose: zgc#18 and zgc#19 also change the
+perceus collector and its regions, which grows every `--target=wasm` module by about 8 KiB past the budgets
+of `compiler/tests/wasm/size.sh`. Keep the branch while it is pinned.
 
 ## Why a Zig package, not a git submodule
 

@@ -12,11 +12,11 @@
         "ensure_pkg.sh",
     },
     .dependencies = .{
-        // Branch epoch48-pin of pyrlyn/zgc (199a74b): zgc#26 (1688920, the epoch page bitmap covers the 48-bit
-        // addresses of Linux aarch64) and the package shipping the stub its new test compiles. See PROVENANCE.md.
+        // Branch epoch48-fix of pyrlyn/zgc (37267d2): zgc#14 (5180e36) plus the 48-bit address fix of the epoch
+        // page bitmap for Linux aarch64 (zgc#18, zgc#26) and the stub its new test compiles. See PROVENANCE.md.
         .kxgc = .{
-            .url = "git+https://github.com/pyrlyn/zgc#199a74bdd5fd0a0c68d0f77a1fa12dded0dbe5fc",
-            .hash = "kxgc-0.1.0-qQGyHjWoBwAADR7UzD-iP6XWarPSB_eZw6sdyVyYSuto",
+            .url = "git+https://github.com/pyrlyn/zgc#37267d2887984ac52f228efaed5e923286e4cb4a",
+            .hash = "kxgc-0.1.0-qQGyHoKrBgDhMW-ImuGQ60GyhtL1vk1WQWGnI9ErKTBx",
         },
     },
 }
