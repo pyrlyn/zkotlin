@@ -14,7 +14,7 @@ extern fn kxt_initial_capacity() usize;
 extern fn atoll(s: [*:0]const u8) c_longlong;
 
 const FANOUT = 64;
-const Node = extern struct { hdr: u64, vt: *c.KxVTab, edges: [FANOUT]?*Node };
+const Node = extern struct { hdr: u64, vt: *c.ZgcVTab, edges: [FANOUT]?*Node };
 var freed: usize = 0;
 var released: usize = 0;
 var visits: usize = 0;
@@ -28,12 +28,12 @@ fn nodeFree(p: ?*anyopaque) callconv(.c) void {
 fn nodeRelo(_: ?*anyopaque) callconv(.c) void {
     released += 1;
 }
-fn nodeTrav(p: ?*anyopaque, visit: c.kx_visit_fn) callconv(.c) void {
+fn nodeTrav(p: ?*anyopaque, visit: c.zgc_visit_fn) callconv(.c) void {
     visits += 1;
     const n: *Node = @ptrCast(@alignCast(p));
     for (n.edges) |e| visit.?(e);
 }
-var node_vt: c.KxVTab = .{ .rel = nodeRel, .trav = nodeTrav, .relo = nodeRelo, .freemem = nodeFree, .cyclic = @ptrFromInt(1) };
+var node_vt: c.ZgcVTab = .{ .rel = nodeRel, .trav = nodeTrav, .relo = nodeRelo, .freemem = nodeFree, .cyclic = @ptrFromInt(1) };
 
 fn nodeNew() *Node {
     const n: *Node = @ptrCast(@alignCast(c.rt_alloc_trace(@sizeOf(Node))));
@@ -88,7 +88,7 @@ export fn main(argc: c_int, argv: [*]const [*:0]const u8) c_int {
     c.rt_gc_collect();
     req(freed == count + 3 and released == count + 3, @src(), "freed == count + 3 && released == count + 3");
 
-    var stats: c.KxGcStats = undefined;
+    var stats: c.ZgcStats = undefined;
     c.rt_gc_stats(&stats);
     _ = c.printf("gc=%s work_bytes=%zu pause_total_ns=%lld pause_max_ns=%lld\n", c.rt_gc_name(), kxt_work_cap() * @sizeOf(?*anyopaque), @as(c_longlong, stats.pause_ns_total), @as(c_longlong, stats.pause_ns_max));
     kx.flushStdout();

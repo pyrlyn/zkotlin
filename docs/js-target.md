@@ -14,7 +14,7 @@ collector as the native target, so programs behave the same (same output, same c
 2. `zig cc -target wasm32-wasi -S -emit-llvm -O2 -g0 -fno-vectorize -fno-slp-vectorize -DRT_PLAIN_MALLOC
    -DRT_LEAN_EXIT -DRT_SIZE_CHECK -DRT_JS` (or `$NK_WASM_CC`) on `compiler/runtime/runtime.c` and
    `compiler/runtime/js/libc.c` (wasi-libc headers; malloc/free on one growable heap, qsort, the stdio handles).
-   `RT_LEAN_EXIT` drops the `KX_GC_STATS` report and the final collection at exit, so a program that never collects
+   `RT_LEAN_EXIT` drops the `ZGC_STATS` report and the final collection at exit, so a program that never collects
    does not carry the cycle collector. `RT_SIZE_CHECK` makes an array of 2 GB or more an `OutOfMemoryError`
    instead of a byte size that wraps around the 32-bit `size_t` to a small allocation. `RT_JS` takes number text
    (`Long`, `Double`, `Float`), the uncaught-exception messages and `rt_nanos` from `runtime.js` (no `printf` in the

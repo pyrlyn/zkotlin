@@ -1,7 +1,7 @@
 #!/bin/bash
 # Epoch GC branch vs main trees, epoch GC only:
 #   bench/gc/epoch-compare.sh <out-dir> label=<tree>[:ENV=VAL,...] ...
-# e.g. main-2c9e4a9=../kotlinx-ix-2c9e4a9 main-ded919f=../kotlinx-ix-ded919f branch=. off=.:KX_GC_X=0 (CASES overrides the case list)
+# e.g. main-2c9e4a9=../kotlinx-ix-2c9e4a9 main-ded919f=../kotlinx-ix-ded919f branch=. off=.:ZGC_X=0 (CASES overrides the case list)
 # Every tree needs a built compiler. Cases: the micro benchmarks huge/wide_graph/big_live_churn and the nkbench cases lru,
 # cycles, bigheap, each compiled with --gc=epoch by its own tree. Interleaved like micro.sh / compare.sh:
 # ROUNDS (default 3) rounds, each a warm-up + 5 timed runs per variant (mean of the middle 3), in rotated

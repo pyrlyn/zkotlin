@@ -1,4 +1,4 @@
-// Epoch GC regression: queue depth under a starved collector (run by tests/run.sh with KX_GC_TARGET_PAUSE_US=1).
+// Epoch GC regression: queue depth under a starved collector (run by tests/run.sh with ZGC_TARGET_PAUSE_US=1).
 // relinked while 1M cyclic garbage pairs are created (collector work grows with the live heap).
 class D(val id: Long, var prev: D?, var next: D?)
 fun main() {

@@ -1,4 +1,4 @@
-//! Thin ZKotlin wrapper around the pinned pyrlyn/zgc (`kxgc`) package.
+//! Thin ZKotlin wrapper around the pinned pyrlyn/zgc (`zgc`) package.
 //! `zig build prepare` materializes that package under the install prefix's `pkg/`.
 //! Collector builds (`gc-libs`, `gc-bc`) run in the materialized package; see ensure_pkg.sh.
 const std = @import("std");
@@ -6,24 +6,24 @@ const std = @import("std");
 pub fn build(b: *std.Build) void {
     const target = b.standardTargetOptions(.{});
     const optimize = b.standardOptimizeOption(.{});
-    const dep = b.dependency("kxgc", .{ .target = target, .optimize = optimize });
+    const dep = b.dependency("zgc", .{ .target = target, .optimize = optimize });
 
     const install_pkg = b.addInstallDirectory(.{
         .source_dir = dep.path("."),
         .install_dir = .{ .custom = "pkg" },
         .install_subdir = "",
     });
-    const prepare = b.step("prepare", "Materialize the pinned kxgc (pyrlyn/zgc) package");
+    const prepare = b.step("prepare", "Materialize the pinned zgc (pyrlyn/zgc) package");
     prepare.dependOn(&install_pkg.step);
 
-    const kxgc_c_tc = b.addTranslateC(.{
-        .root_source_file = b.path("smoke/kxgc_c_root.h"),
+    const zgc_c_tc = b.addTranslateC(.{
+        .root_source_file = b.path("smoke/zgc_c_root.h"),
         .target = target,
         .optimize = optimize,
         .link_libc = true,
     });
-    kxgc_c_tc.addIncludePath(dep.path("."));
-    const kxgc_c = kxgc_c_tc.addModule("kxgc_c");
+    zgc_c_tc.addIncludePath(dep.path("."));
+    const zgc_c = zgc_c_tc.addModule("zgc_c");
 
     const zig_smoke = b.addExecutable(.{ .name = "zig-epoch-smoke", .root_module = b.createModule(.{
         .root_source_file = b.path("smoke/zig_epoch_smoke.zig"),
@@ -31,7 +31,7 @@ pub fn build(b: *std.Build) void {
         .optimize = optimize,
         .link_libc = true,
         .imports = &.{
-            .{ .name = "kxgc", .module = dep.module("kxgc") },
+            .{ .name = "zgc", .module = dep.module("zgc") },
             .{ .name = "host", .module = dep.module("host") },
             .{ .name = "epoch", .module = dep.module("epoch") },
         },
@@ -49,7 +49,7 @@ pub fn build(b: *std.Build) void {
         .target = target,
         .optimize = optimize,
         .link_libc = true,
-        .imports = &.{.{ .name = "kxgc_c", .module = kxgc_c }},
+        .imports = &.{.{ .name = "zgc_c", .module = zgc_c }},
     }) });
     c_smoke.root_module.addCSourceFile(.{ .file = b.path("smoke/c_epoch_smoke.c"), .flags = &c_flags });
     c_smoke.root_module.addCSourceFile(.{ .file = dep.path("epoch/gc.c"), .flags = &c_flags });

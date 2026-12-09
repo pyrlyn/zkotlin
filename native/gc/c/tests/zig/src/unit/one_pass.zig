@@ -1,4 +1,4 @@
-//! Port of compiler/gc/tests/incremental/one_pass.c. Run with KX_GC_BUDGET_US=0: every step is over budget
+//! Port of compiler/gc/tests/incremental/one_pass.c. Run with ZGC_BUDGET_US=0: every step is over budget
 //! on its first slice and must finish in one pass. The roots are garbage cycles that all point into one
 //! live ring. A live root is dropped once a slice has scanned it black, but these stay PURPLE, so each
 //! further 64-root slice would re-trace the whole ring.
@@ -9,10 +9,10 @@ const RING = 20000;
 const ROOTS = 12000;
 const MAX_TRAV = 10 * RING;
 
-const Obj = extern struct { hdr: u64, vt: *c.KxVTab, a: ?*Obj, b: ?*Obj };
+const Obj = extern struct { hdr: u64, vt: *c.ZgcVTab, a: ?*Obj, b: ?*Obj };
 var trav_calls: i64 = 0;
 var freed: i64 = 0;
-fn objTrav(p: ?*anyopaque, f: c.kx_visit_fn) callconv(.c) void {
+fn objTrav(p: ?*anyopaque, f: c.zgc_visit_fn) callconv(.c) void {
     trav_calls += 1;
     const o: *Obj = @ptrCast(@alignCast(p));
     f.?(o.a);
@@ -23,7 +23,7 @@ fn objFree(p: ?*anyopaque) callconv(.c) void {
     freed += 1;
     c.rt_free_trace(p, @sizeOf(Obj));
 }
-var vt: c.KxVTab = .{ .rel = null, .trav = objTrav, .relo = objRelo, .freemem = objFree, .cyclic = @ptrFromInt(1) };
+var vt: c.ZgcVTab = .{ .rel = null, .trav = objTrav, .relo = objRelo, .freemem = objFree, .cyclic = @ptrFromInt(1) };
 fn newObj(count: u64) *Obj {
     const o: *Obj = @ptrCast(@alignCast(c.rt_alloc_trace(@sizeOf(Obj))));
     o.* = .{ .hdr = count, .vt = &vt, .a = null, .b = null };

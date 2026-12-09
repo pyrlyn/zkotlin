@@ -35,6 +35,8 @@ native/gc/c/incremental
 native/gc/c/perceus
 native/gc/c/rc
 native/gc/c/compact
+native/gc/c/zgc.h
+# Legacy generated header symlink from pre-migration checkouts.
 native/gc/c/kxgc.h
 
 # Zig local package cache used while preparing the pin

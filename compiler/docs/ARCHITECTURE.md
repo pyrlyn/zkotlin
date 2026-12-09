@@ -90,7 +90,7 @@ while emitting IR.
 | exceptions | `genTry`, `throwValue`, `unwind` (no C++ EH; status checked after calls in `afterCall`) |
 | return type inference | `inferReturnTypes` (expression bodies); failure -> "needs an explicit return type" |
 | stdlib methods | built-in methods on String/List/Map/arrays are hand-written cases in `method`, `listLambda`, `genNamedCall`; or Kotlin code in `Prelude.kt` (preferred for new API when performance is not critical) |
-| runtime | `runtime/runtime.c` (`rt_*`: strings, lists, maps, printing); memory manager behind `compiler/gc/kxgc.h` |
+| runtime | `runtime/runtime.c` (`rt_*`: strings, lists, maps, printing); memory manager behind `compiler/gc/zgc.h` |
 
 ## Strings, shifts, and literals
 

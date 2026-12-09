@@ -37,7 +37,7 @@ GC benchmarks: [`bench/gc`](../bench/gc/README.md).
 (Zig 0.17.1, the version the collectors already need; no other dependency): `zig build` there writes
 `zig-out/lib/libzkarc.a` and `libzkarc-lc.a` (`--leak-check`), and `bin/zkotlinc` runs it when `--memory=arc` is
 given. `zkotlinc.kexe` called directly expects the archives to exist (`ZKOTLIN_ARC_LIB_DIR` overrides the
-directory). `runtime.c` still includes `kxgc.h` from the zgc pin, so `native/gc/ensure_pkg.sh` must have run; no
+directory). `runtime.c` still includes `zgc.h` from the zgc pin, so `native/gc/ensure_pkg.sh` must have run; no
 zgc code is linked. See [arc.md](../compiler/docs/arc.md).
 
 ## Platforms

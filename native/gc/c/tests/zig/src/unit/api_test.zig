@@ -1,4 +1,4 @@
-//! New (non-ported) unit tests of the kxgc.h C interface, run for every collector by src/runner.zig
+//! New (non-ported) unit tests of the zgc.h C interface, run for every collector by src/runner.zig
 //! ("gc-api" lines). Arguments: <gc name> [cycles] [precise] [deferred].
 //! Areas: acyclic allocation, runtime storage hooks, immediate RC (inc/dec, chains, sharing), trial
 //! deletion (garbage rings, rings kept alive by an outside reference, counts restored), statistics, and for
@@ -7,20 +7,20 @@ const std = @import("std");
 const kx = @import("kx.zig");
 const c = kx.c;
 
-const Obj = extern struct { hdr: u64, vt: *c.KxVTab, next: ?*Obj, val: i64 };
+const Obj = extern struct { hdr: u64, vt: *c.ZgcVTab, next: ?*Obj, val: i64 };
 var freed: i64 = 0;
 var relo_calls: i64 = 0;
 fn objFree(p: ?*anyopaque) callconv(.c) void {
     freed += 1;
     c.rt_free_trace(p, @sizeOf(Obj));
 }
-fn objTrav(p: ?*anyopaque, f: c.kx_visit_fn) callconv(.c) void {
+fn objTrav(p: ?*anyopaque, f: c.zgc_visit_fn) callconv(.c) void {
     f.?(@as(*Obj, @ptrCast(@alignCast(p))).next);
 }
 fn objRelo(_: ?*anyopaque) callconv(.c) void {
     relo_calls += 1;
 }
-var vt: c.KxVTab = .{ .rel = objRel, .trav = objTrav, .relo = objRelo, .freemem = objFree, .cyclic = @ptrFromInt(1) };
+var vt: c.ZgcVTab = .{ .rel = objRel, .trav = objTrav, .relo = objRelo, .freemem = objFree, .cyclic = @ptrFromInt(1) };
 /// Generated-code release path for a cyclic class (immediate RC), as in gc_unit.
 fn objRel(p: ?*anyopaque) callconv(.c) void {
     const o: *Obj = @ptrCast(@alignCast(p orelse return));
@@ -119,7 +119,7 @@ fn immediateRc() void {
         o.next = head;
         head = o;
     }
-    var before: c.KxGcStats = undefined;
+    var before: c.ZgcStats = undefined;
     c.rt_gc_stats(&before);
     objRel(head);
     check(freed == 1000 and relo_calls == 1000, @src(), "releasing a 1000-chain frees all of it");
@@ -177,7 +177,7 @@ fn trialDeletion() void {
     objRel(ring[0]);
     for (0..3) |_| c.rt_gc_collect();
     if (caps.precise) check(freed == R, @src(), "dropping the outside reference reclaims the ring");
-    var st: c.KxGcStats = undefined;
+    var st: c.ZgcStats = undefined;
     c.rt_gc_stats(&st);
     check(st.collections > 0 and st.reclaimed >= @as(i64, if (caps.precise) 2 * R else 0), @src(), "stats count the collections and reclaimed objects");
 }
@@ -217,7 +217,7 @@ fn deferredRc() void {
     c.rt_gc_collect();
     check(freed == 3, @src(), "the last logged release frees the live object");
     // An old-generation (stable) object whose decrement leaves it alive is deferred to a major detection
-    // instead of becoming a minor root (KX_GC_DEFER_LIVE): when that decrement makes it the last way into a
+    // instead of becoming a minor root (ZGC_DEFER_LIVE): when that decrement makes it the last way into a
     // garbage cycle, the cycle is still found.
     freed = 0;
     const p = newObj(30);
@@ -248,7 +248,7 @@ export fn main(argc: c_int, argv: [*]const [*:0]const u8) c_int {
         immediateRc();
         if (caps.cycles) trialDeletion();
     }
-    var st: c.KxGcStats = undefined;
+    var st: c.ZgcStats = undefined;
     c.rt_gc_stats(&st);
     // Found by mutation testing (rc/gc.c rt_gc_stats survived): a collector without cycle collection
     // reports no collector activity at all.
