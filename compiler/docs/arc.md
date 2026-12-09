@@ -276,7 +276,7 @@ collectors need), LLVM `opt` and `clang` as for every native build, and the pyrl
 | `cycles` | `cycles/*.kt`: the warning text and the objects left live, for cyclic and acyclic shapes; `--arc-cycles=error` and `allow`. |
 | `abi` | `abi/*.kt` with C: stored callbacks, handles kept by C, weak upgrade from C; handles and weak handles from 8 threads, the deferred destruction and its drain. |
 | `driver` | Usage errors of `--memory`, `--arc-cycles`, `--arc-opt`. |
-| `sanitize` | AddressSanitizer (with LeakSanitizer on Linux) and macOS `leaks` on every fixture; ThreadSanitizer on the threads fixture. |
+| `sanitize` | AddressSanitizer (with LeakSanitizer on Linux) and macOS `leaks` on every fixture; ThreadSanitizer on the threads fixture. A sanitizer whose runtime cannot run an empty program with the compiler in use is skipped and reported as `SKIP` (LLVM 20 on the macOS 26 CI runners, for both). |
 | `existing` | All 334 golden and leak tests under `--memory=arc`: same output, nothing live except the 13 known cycle tests, each of which must be reported at compile time. |
 
 ## Measurements

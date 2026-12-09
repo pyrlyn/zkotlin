@@ -133,7 +133,13 @@ if want sanitize; then
   # ThreadSanitizer sees the generated code, runtime.c and the C side; the ARC runtime's own races are covered
   # by its Zig tests under -Dtsan (group `runtime`).
   t=$A/abi/threads.kt
-  if arc_build "$out/tsan.threads" "$t" --alloc malloc --cflags "-O1 -g -fsanitize=thread" --link "${t%.kt}.c"; then
+  # An empty C program built with the same compiler tells a broken ThreadSanitizer runtime from a finding: on
+  # the macOS 26 runners the runtime of LLVM 20 crashes before main, as its AddressSanitizer hangs (kx_probe_asan).
+  tsan_cc=${NK_CC:-$( [ -x /usr/bin/clang ] && echo /usr/bin/clang || command -v clang )}
+  printf 'int main(void) { return 0; }\n' > "$out/tsan-probe.c"
+  if ! $tsan_cc -fsanitize=thread "$out/tsan-probe.c" -o "$out/tsan-probe" 2>/dev/null; then echo "SKIP tsan threads: $tsan_cc cannot build with -fsanitize=thread"
+  elif kx_with_timeout 30 "$out/tsan-probe" >/dev/null 2>&1; prc=$?; [ $prc -ne 0 ]; then echo "SKIP tsan threads: an empty program built with -fsanitize=thread does not run (exit $prc) with $tsan_cc"
+  elif arc_build "$out/tsan.threads" "$t" --alloc malloc --cflags "-O1 -g -fsanitize=thread" --link "${t%.kt}.c"; then
     got=$(kx_with_timeout 600 "$out/tsan.threads" 2>"$out/tsan.threads.rerr"); rc=$?
     if [ $rc -eq 0 ] && [ "$got" = "$(cat "${t%.kt}.out")" ] && ! grep -q 'ThreadSanitizer' "$out/tsan.threads.rerr"; then echo "PASS tsan threads"
     else bad "tsan threads (rc=$rc)"; grep -v '^    #' "$out/tsan.threads.rerr" | head -20; fi
