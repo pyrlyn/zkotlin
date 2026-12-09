@@ -40,3 +40,4 @@ native/gc/c/kxgc.h
 # Zig local package cache used while preparing the pin
 native/gc/zig-pkg/
 compiler/runtime/arc/zig-out/
+bench/arc/build/
