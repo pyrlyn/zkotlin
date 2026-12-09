@@ -59,9 +59,10 @@ Linux, both architectures:
   links by default; that package holds no compiler.
 - **What a compiled program needs at run time**: the C library, and `libmimalloc.so` with the default
   `--alloc mimalloc` (`--alloc malloc` removes it). Checked with `ldd` on an ARC program on Linux arm64.
-- **What the compiler binary needs at run time**: glibc and `libgcc_s.so.1` (the unwinder Kotlin/Native links
-  its programs against; part of every glibc distribution's base system). Kotlin/Native builds it against
-  glibc 2.25 (arm64) and 2.19 (x86_64).
+- **What the compiler binary needs at run time**: glibc, `libcrypt.so.1` and `libgcc_s.so.1` (the unwinder
+  Kotlin/Native links its programs against). The Ubuntu 26.04 base image and the hosted runner have all three;
+  nothing is installed for the compiler itself. Kotlin/Native builds it against glibc 2.25 (arm64) and 2.19
+  (x86_64).
 - **Sanitizer tests** need the compiler-rt runtimes (`libclang-rt-dev` on Ubuntu, a recommended package of
   `clang`). In a Docker container ThreadSanitizer also needs `--security-opt seccomp=unconfined`: it switches
   address-space randomization off for itself, and Docker's default profile forbids that. Without it the ARC
@@ -77,10 +78,15 @@ Linux arm64, specifically:
   container on a copy of the checkout.
 - **`--gc=epoch` (the default of `--memory=gc`) does not work**: the pinned pyrlyn/zgc (`5180e36`) keeps a page
   bitmap for 47-bit addresses and stops with `epoch GC: heap address outside the page bitmap` on this
-  platform's 48-bit ones. zgc fixed it in [zgc#26](https://github.com/pyrlyn/zgc/pull/26); the pin has not been
-  moved. Until it is, `compiler/test.sh` fails on Linux arm64 (151 failed checks in the container run, all the
+  platform's 48-bit ones, so `compiler/test.sh` fails there (151 failed checks in the container run, all the
   inspected ones with that message) and CI runs the ARC suite only. `--memory=arc` links no collector and is
   not affected.
+- **Why the pin has not been moved.** [zgc#26](https://github.com/pyrlyn/zgc/pull/26) (`1688920`) fixes the
+  bitmap: with it every Kotlin check of `compiler/test.sh` passes in the Linux arm64 container (817) and on
+  macOS arm64 (1207). But the test that commit adds compiles a file its package does not ship
+  (`artifacts/c-baseline/host/kx_runtime_host.c`), so `zig build test` of the collectors, a step of
+  `compiler/test.sh`, fails on every platform. zgc repaired that together with its API rename (zgc#34), so the
+  fix reaches this repository with the migration to that API; `linux-arm64` then runs `compiler/test.sh`.
 
 Not supported: macOS x86_64 and Windows. The ARC runtime archive cross-compiles for both, but the compiler
 does not run on them and nothing is tested there.
