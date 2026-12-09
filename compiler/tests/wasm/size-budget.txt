@@ -3,13 +3,10 @@
 # Raised by ~700 bytes for trial deletion over class layouts and the recorded gray set (cycles 1.7x faster).
 # Raised again for pyrlyn/zgc a65a3f6's page pool (Pages.step and Pool.refill, ~1.8 KB of code, and its class
 # tables): pages return to a shared stock, so bigheap under node runs 11% faster in 8% less memory.
-# Raised again for the epoch48-pin collector (pyrlyn/zgc 199a74b: the perf work in zgc#19 plus the 48-bit page
-# bitmap in zgc#26). macOS CI run 48363547043 measured hello 22021, alloc 25064, hashmap 26614, nbody 26813.
-# The limits below are those sizes plus 3%.
-size hello compiler/tests/wasm/size/hello.kt 22682
-size alloc bench/cases/alloc/kotlin/Main.kt 25816
-size hashmap bench/cases/hashmap/kotlin/Main.kt 27413
-size nbody bench/cases/nbody/kotlin/Main.kt 27618
+size hello compiler/tests/wasm/size/hello.kt 14050
+size alloc bench/cases/alloc/kotlin/Main.kt 20100
+size hashmap bench/cases/hashmap/kotlin/Main.kt 18750
+size nbody bench/cases/nbody/kotlin/Main.kt 21900
 # forbid <regex>: no function of hello.wasm (name section kept) may match. Each was a large libc pull-in.
 forbid ^c\.stdlib\.qsort
 forbid ^sort\.pdq\.
