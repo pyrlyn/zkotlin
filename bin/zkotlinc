@@ -24,7 +24,7 @@ for arg in "$@"; do
   fi
   case "$arg" in
     --target=*) dotnet_target="${arg#--target=}";;
-    --target|-o|--runtime|--gc|--gc-runtime|--alloc|--cc|--cflags|--opt|--link|--memory|--arc-cycles) prev="$arg";;
+    --target|-o|--runtime|--gc|--gc-runtime|--alloc|--cc|--cflags|--opt|--link|--memory|--arc-cycles|--arc-opt) prev="$arg";;
   esac
 done
 if [ "$dotnet_target" = dotnet ]; then exec "$exe" "$@"; fi

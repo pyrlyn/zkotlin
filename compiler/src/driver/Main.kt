@@ -38,6 +38,8 @@ private const val USAGE = """usage: zkotlinc <input.kt> -o <output> [options]
                        only; --gc and --gc-runtime do not apply. See compiler/docs/arc.md.
   --arc-cycles <warn|error|allow> --memory=arc: what to do about classes that can form a reference cycle
                        (also --arc-cycles=; default warn)
+  --arc-opt <on|off|report> --memory=arc: remove retain/release pairs that cancel out (default on); report also
+                       prints how many were removed (also --arc-opt=)
   --gc-runtime <zig|c> collector implementation language (also --gc-runtime=; default:
                        ${'$'}ZKOTLIN_GC_RUNTIME or zig). zig links native/gc/zig/zig-out/lib/libgc-<name>.a
                        (experimental Zig port); c links native/gc/c/<name>/gc.c. Only the collector
@@ -121,6 +123,7 @@ data class Options(
     val noOpt: Boolean = false, val links: List<String> = emptyList(), val help: Boolean = false,
     /** `--memory` / `--memory=` (null: gc). */ val memory: String? = null,
     /** `--arc-cycles` / `--arc-cycles=` (null: warn). */ val arcCycles: String? = null,
+    /** `--arc-opt` / `--arc-opt=` (null: on). */ val arcOpt: String? = null,
 )
 
 /** A bad command line: [main] prints the message and the usage text and exits 2. */
@@ -129,6 +132,7 @@ class UsageError(msg: String) : Exception(msg)
 private val ALLOCS = listOf("mimalloc", "malloc", "pool")
 private val MEMORIES = listOf("gc", "arc")
 private val ARC_CYCLES = listOf("warn", "error", "allow")
+private val ARC_OPT = listOf("on", "off", "report")
 
 /**
  * Parses the command line. Every option that takes a value checks that one follows (`-o` at the end is a usage error,
@@ -146,6 +150,7 @@ fun parseArgs(args: Array<String>): Options {
     fun target(t: String) = Target.parse(t) ?: throw UsageError("unknown target: $t (native, js, wasm, jvm or dotnet)")
     fun alloc(a: String) = a.also { if (it !in ALLOCS) throw UsageError("--alloc must be mimalloc, malloc or pool (got $it)") }
     fun memory(m: String) = m.also { if (it !in MEMORIES) throw UsageError("--memory must be gc or arc (got $it)") }
+    fun arcOpt(m: String) = m.also { if (it !in ARC_OPT) throw UsageError("--arc-opt must be on, off or report (got $it)") }
     fun arcCycles(m: String) = m.also { if (it !in ARC_CYCLES) throw UsageError("--arc-cycles must be warn, error or allow (got $it)") }
     while (i < args.size) {
         val a = args[i]
@@ -158,6 +163,8 @@ fun parseArgs(args: Array<String>): Options {
             a.startsWith("--gc=") -> o.copy(gc = a.substringAfter('='))
             a == "--memory" -> o.copy(memory = memory(value(a)))
             a.startsWith("--memory=") -> o.copy(memory = memory(a.substringAfter('=')))
+            a == "--arc-opt" -> o.copy(arcOpt = arcOpt(value(a)))
+            a.startsWith("--arc-opt=") -> o.copy(arcOpt = arcOpt(a.substringAfter('=')))
             a == "--arc-cycles" -> o.copy(arcCycles = arcCycles(value(a)))
             a.startsWith("--arc-cycles=") -> o.copy(arcCycles = arcCycles(a.substringAfter('=')))
             a == "--gc-runtime" -> o.copy(gcRuntime = value(a))
@@ -240,6 +247,7 @@ private fun compile(args: Array<String>) {
         }
         if (bad != null) usageExit(bad)
     } else if (o.arcCycles != null) usageExit("--arc-cycles needs --memory=arc")
+    else if (o.arcOpt != null) usageExit("--arc-opt needs --memory=arc")
     arcMode = arc
     var gc = if (arc) ARC_NAME else o.gc ?: envGc()
     // --gc-runtime given on the command line (bin/zkotlinc always exports ZKOTLIN_GC_RUNTIME)
@@ -307,10 +315,15 @@ private fun compile(args: Array<String>) {
     }
     val sourceFile = input.substringAfterLast('/').ifEmpty { DEBUG_DEFAULT_FILE }
     val sourceDir = if ('/' in input) input.substringBeforeLast('/') else DEBUG_DEFAULT_DIR
-    val ir = try { compileToIr(readFile(input), sourceFile, sourceDir, emitDebugInfo = emitLl || onlyIr) } catch (e: CompileError) {
+    val lowered = try { compileToIr(readFile(input), sourceFile, sourceDir, emitDebugInfo = emitLl || onlyIr) } catch (e: CompileError) {
         fprintf(stderr, "%s: error: %s\n", input, e.message); exit(1); return
     }
     if (arc && !reportArcCycles(input, o.arcCycles ?: "warn")) { exit(1); return }
+    val ir = if (arc && o.arcOpt != "off") {
+        val (optimized, st) = arcOptimize(lowered)
+        if (o.arcOpt == "report") fprintf(stderr, "arc-opt: removed %d retain/release pairs (%d retains, %d releases before)\n", st.pairs, st.retains, st.releases)
+        optimized
+    } else lowered
     if (onlyIr) { writeFile(output, ir); return }
     // Same IR for compact and rc (neither defers RC); only the linked collector differs.
     if (jsAutoGc && !allocatesCyclic(ir)) { gc = JS_ACYCLIC_GC; if (!checkGc(gc)) return }
