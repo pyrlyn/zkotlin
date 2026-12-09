@@ -94,6 +94,9 @@ Stripped default-`epoch` ZKotlin binaries are 135 464–135 592 bytes versus 372
 Kotlin/Native `kotlinc-native` 2.4.21 on PATH, Xcode command line tools, `brew install mimalloc`, and `mise install`
 in the repo root (LLVM `opt` and matching `clang` from `mise.toml`).
 
+Linux x86_64 and Linux arm64 are supported too (arm64 with a cross-built compiler, and for now with
+`--memory=arc` only); the exact toolchain of every platform is in [docs/toolchain.md](docs/toolchain.md#platforms).
+
 ## Quick start
 
 ```
