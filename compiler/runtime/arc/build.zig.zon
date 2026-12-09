@@ -1,0 +1,7 @@
+.{
+    .name = .zkarc,
+    .version = "0.1.0",
+    .minimum_zig_version = "0.17.1",
+    .fingerprint = 0x19c0f5f0cf0df642,
+    .paths = .{ "build.zig", "build.zig.zon", "src", "include" },
+}
