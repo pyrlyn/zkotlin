@@ -1,17 +1,17 @@
-//! Zig entry for the C epoch smoke. Verifies `@import("kxgc_c")` (translate-c of kxgc.h).
+//! Zig entry for the C epoch smoke. Verifies `@import("zgc_c")` (translate-c of zgc.h).
 const std = @import("std");
-const kxgc_c = @import("kxgc_c");
+const zgc_c = @import("zgc_c");
 
 extern fn c_epoch_smoke_main() c_int;
 
 pub fn main() u8 {
     // translate-c exposes the preprocessor macro as a constant.
-    if (kxgc_c.KXGC_API_VERSION != 1) {
-        std.debug.print("C-SMOKE FAILED: KXGC_API_VERSION={d}\n", .{kxgc_c.KXGC_API_VERSION});
+    if (zgc_c.ZGC_API_VERSION != 1) {
+        std.debug.print("C-SMOKE FAILED: ZGC_API_VERSION={d}\n", .{zgc_c.ZGC_API_VERSION});
         return 1;
     }
-    if (@sizeOf(kxgc_c.KxGcStats) != 32) {
-        std.debug.print("C-SMOKE FAILED: KxGcStats size={d}\n", .{@sizeOf(kxgc_c.KxGcStats)});
+    if (@sizeOf(zgc_c.ZgcStats) != 32) {
+        std.debug.print("C-SMOKE FAILED: ZgcStats size={d}\n", .{@sizeOf(zgc_c.ZgcStats)});
         return 1;
     }
     return @intCast(c_epoch_smoke_main());

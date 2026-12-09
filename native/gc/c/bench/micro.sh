@@ -1,6 +1,6 @@
 #!/bin/bash
 # GC-only microbenchmarks (bench/gc/micro/*.kt) per GC implementation: time (warm-up + 5 runs, mean of the
-# middle 3), peak RSS (/usr/bin/time -l), and the collector's own statistics (KX_GC_STATS=1: collections,
+# middle 3), peak RSS (/usr/bin/time -l), and the collector's own statistics (ZGC_STATS=1: collections,
 # total, p50, p99 and max pause). Writes bench/results/gc/micro-<gc>-<metric>.txt and prints one table per metric
 # (best value per row in bold).   bench/gc/micro.sh [gc ...]   (default: epoch boehm perceus)
 # One file per benchmark: bench/results/gc-micro/<bench>.json (one run per GC with all metrics, see record.py).
@@ -41,7 +41,7 @@ for src in gc/micro/*.kt; do
     python3 -c "v=sorted(map(int,'$ts'.split()))[1:4]; print('$c', round(sum(v)/3/1e6, 3))" >> results/gc/micro-$g-time.txt
     rss=$( { /usr/bin/time -l "$b" >/dev/null; } 2>&1 | awk '/maximum resident set size/ {print $1}')
     echo "$c $(python3 -c "print(round($rss/1048576, 1))")" >> results/gc/micro-$g-rss.txt
-    st=$(KX_GC_STATS=1 "$b" 2>&1 >/dev/null | grep '^gc-stats:')
+    st=$(ZGC_STATS=1 "$b" 2>&1 >/dev/null | grep '^gc-stats:')
     for m in collections pause_total pause_max pause_p50 pause_p99; do
       echo "$c $(echo "$st" | grep -oE "$m=[0-9.]+" | cut -d= -f2)" >> results/gc/micro-$g-$m.txt
     done

@@ -1,5 +1,5 @@
 // Epoch GC regression: dead objects are freed by allocation pacing, not at epoch boundaries
-// (run by tests/run.sh with KX_GC_DEBUG=1). 2M cyclic garbage pairs next to a 100K live list.
+// (run by tests/run.sh with ZGC_DEBUG=1). 2M cyclic garbage pairs next to a 100K live list.
 class P(val id: Long, var other: P?)
 fun main() {
     val live = ArrayList<P>()

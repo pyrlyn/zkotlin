@@ -11,7 +11,8 @@ private const val USAGE = """usage: zkotlinc <input.kt> -o <output> [options]
                        linked with ${'$'}NK_WASM_CC or `zig cc -target wasm32-wasi`; GC perceus, --alloc pool; Zig GC
                        archives from native/gc/zig/zig-out/wasm32-wasi/lib or ${'$'}ZKOTLIN_GC_ZIG_WASM_LIB_DIR),
                        jvm (executable jar; LLVM IR translated to JVM
-                       bytecode, needs java 21+; GC perceus, --gc-runtime c, --alloc pool)
+                       bytecode, needs java 21+; GC perceus, --gc-runtime c, --alloc pool),
+                       dotnet (experimental scalar CLR DLL; .NET SDK 10; run with dotnet <output.dll>)
   --runtime <file.c>   C runtime to link (default: ${'$'}ZKOTLIN_RUNTIME or compiler/runtime/runtime.c)
   --emit-llvm          also keep <output>.ll
   --minify             --target=js: minify the output with esbuild or bun (whichever is on PATH; NK_MINIFIER)
@@ -24,12 +25,21 @@ private const val USAGE = """usage: zkotlinc <input.kt> -o <output> [options]
   --leak-check         count live runtime objects; report at exit, exit 3 on a leak
   --alloc <mimalloc|malloc|pool> object allocator: mimalloc (default; found via ${'$'}ZKOTLIN_MIMALLOC_DIR,
                        pkg-config or Homebrew), system malloc/free, or free-list pool
-  --gc <name>          collector name (also --gc=<name>; default: ${'$'}ZKOTLIN_GC or epoch):
+  --gc <name>          collector name (also --gc=<name>; default: ${'$'}ZGC or epoch):
                        epoch (deferred RC + background cycle collection; alias "default"),
                        perceus (RC + synchronous cycle collector), incremental (budgeted
                        cycle steps), compact (RC + small synchronous cycle collector, made for
                        --target=js), rc (RC only, cycles leak). Caps/metadata from native/gc/c/<name>/.
                        --target=js: compact by default; epoch is not available (no threads).
+  --memory <gc|arc>    memory management (also --memory=; default gc: the collector chosen with --gc).
+                       arc: automatic reference counting with its own runtime (compiler/runtime/arc): an object is
+                       destroyed as soon as its last reference goes away, there is no collector and no background
+                       thread, and reference cycles are never freed (break them with WeakReference). Native target
+                       only; --gc and --gc-runtime do not apply. See compiler/docs/arc.md.
+  --arc-cycles <warn|error|allow> --memory=arc: what to do about classes that can form a reference cycle
+                       (also --arc-cycles=; default warn)
+  --arc-opt <on|off|report> --memory=arc: remove retain/release pairs that cancel out (default on); report also
+                       prints how many were removed (also --arc-opt=)
   --gc-runtime <zig|c> collector implementation language (also --gc-runtime=; default:
                        ${'$'}ZKOTLIN_GC_RUNTIME or zig). zig links native/gc/zig/zig-out/lib/libgc-<name>.a
                        (experimental Zig port); c links native/gc/c/<name>/gc.c. Only the collector
@@ -44,11 +54,20 @@ private fun hasLib(dir: String): Boolean =
 private fun pkgConfigLibdir(): String? =
     if (onPath("pkg-config") == null) null else execLine(listOf("pkg-config", "--variable=libdir", "mimalloc"))
 
-/** `ZKOTLIN_<suffix>`, or the deprecated `NEWKOTLIN_<suffix>` if the new name is unset or empty. */
-internal fun envZk(suffix: String): String? {
-    getenv("ZKOTLIN_$suffix")?.toKString()?.takeIf { it.isNotEmpty() }?.let { return it }
-    return getenv("NEWKOTLIN_$suffix")?.toKString()?.takeIf { it.isNotEmpty() }
+/** The first of the environment variables `names` that is set and non-empty (earlier names take precedence). */
+internal fun envFirst(vararg names: String): String? {
+    for (name in names) getenv(name)?.toKString()?.takeIf { it.isNotEmpty() }?.let { return it }
+    return null
 }
+
+/** `ZKOTLIN_<suffix>`, or the deprecated `NEWKOTLIN_<suffix>` if the new name is unset or empty. */
+internal fun envZk(suffix: String): String? = envFirst("ZKOTLIN_$suffix", "NEWKOTLIN_$suffix")
+
+/** Collector name: `ZGC`, then the deprecated `ZKOTLIN_GC`, then the deprecated `NEWKOTLIN_GC` (unset or empty: next). */
+internal fun envGc(): String? = envFirst("ZGC", "ZKOTLIN_GC", "NEWKOTLIN_GC")
+
+/** Directory with the collector implementations: `ZGC_DIR`, then the deprecated `ZKOTLIN_GC_DIR`, then `NEWKOTLIN_GC_DIR`. */
+internal fun envGcDir(): String? = envFirst("ZGC_DIR", "ZKOTLIN_GC_DIR", "NEWKOTLIN_GC_DIR")
 
 /** Directory with libmimalloc: ${'$'}ZKOTLIN_MIMALLOC_DIR, pkg-config, then Homebrew/system paths (incl. Debian multiarch). */
 private fun findMimalloc(): String? {
@@ -59,8 +78,32 @@ private fun findMimalloc(): String? {
         .firstOrNull { hasLib(it) }
 }
 
-/** Collector used when neither --gc nor ZKOTLIN_GC is given (and what --gc=default means). */
+/** Collector used when neither --gc nor ZGC is given (and what --gc=default means). */
 const val DEFAULT_GC = "epoch"
+
+/** Name of the `--memory=arc` runtime where a collector name is shown (it is not a `--gc` value). */
+const val ARC_NAME = "arc"
+
+/**
+ * `--memory=arc`: prints the classes that can form a reference cycle ([arcCycles]), which ARC never frees. Returns
+ * false when [mode] is `error` and the program's own classes (not only library ones) can form one.
+ */
+private fun reportArcCycles(input: String, mode: String): Boolean {
+    if (mode == "allow" || arcCycles.isEmpty()) return true
+    var own = 0
+    for (c in arcCycles) {
+        val links = c.fields.take(6).joinToString(", ") + if (c.fields.size > 6) ", ..." else ""
+        if (c.library) fprintf(stderr, "%s: note: library classes used here can form a reference cycle (%s; links: %s); --memory=arc never frees a cycle\n",
+            input, c.classes.take(6).joinToString(", "), links)
+        else {
+            own++
+            fprintf(stderr, "%s: %s: %s can form a reference cycle (links: %s). --memory=arc never frees a cycle: hold one link in a " +
+                "WeakReference or set it to null when done (--arc-cycles=allow hides this)\n",
+                input, if (mode == "error") "error" else "warning", c.classes.take(6).joinToString(", "), links)
+        }
+    }
+    return mode != "error" || own == 0
+}
 
 /** Collector for --target=wasm when none is given: synchronous cycle collection, no threads. */
 const val WASM_GC = "perceus"
@@ -73,17 +116,23 @@ const val WASM_ZIG_PREFIX = "zig-out/wasm32-wasi"
 data class Options(
     val input: String? = null, val output: String? = null,
     val runtime: String? = null, val target: Target = Target.NATIVE,
-    /** `--gc` / `--gc=` (null: ${'$'}ZKOTLIN_GC or the target's default). */ val gc: String? = null,
+    /** `--gc` / `--gc=` (null: ${'$'}ZGC or the target's default). */ val gc: String? = null,
     /** `--gc-runtime` / `--gc-runtime=` (null: not given on the command line). */ val gcRuntime: String? = null,
     val alloc: String? = null, val leakCheck: Boolean = false, val emitLl: Boolean = false, val onlyIr: Boolean = false,
     val minify: Boolean = false, val cc: String? = null, val cflags: String = "-O3 -flto", val opt: String? = null,
     val noOpt: Boolean = false, val links: List<String> = emptyList(), val help: Boolean = false,
+    /** `--memory` / `--memory=` (null: gc). */ val memory: String? = null,
+    /** `--arc-cycles` / `--arc-cycles=` (null: warn). */ val arcCycles: String? = null,
+    /** `--arc-opt` / `--arc-opt=` (null: on). */ val arcOpt: String? = null,
 )
 
 /** A bad command line: [main] prints the message and the usage text and exits 2. */
 class UsageError(msg: String) : Exception(msg)
 
 private val ALLOCS = listOf("mimalloc", "malloc", "pool")
+private val MEMORIES = listOf("gc", "arc")
+private val ARC_CYCLES = listOf("warn", "error", "allow")
+private val ARC_OPT = listOf("on", "off", "report")
 
 /**
  * Parses the command line. Every option that takes a value checks that one follows (`-o` at the end is a usage error,
@@ -98,8 +147,11 @@ fun parseArgs(args: Array<String>): Options {
         if (i + 1 >= args.size) throw UsageError("option $opt needs a value")
         return args[++i]
     }
-    fun target(t: String) = Target.parse(t) ?: throw UsageError("unknown target: $t (native, js, wasm or jvm)")
+    fun target(t: String) = Target.parse(t) ?: throw UsageError("unknown target: $t (native, js, wasm, jvm or dotnet)")
     fun alloc(a: String) = a.also { if (it !in ALLOCS) throw UsageError("--alloc must be mimalloc, malloc or pool (got $it)") }
+    fun memory(m: String) = m.also { if (it !in MEMORIES) throw UsageError("--memory must be gc or arc (got $it)") }
+    fun arcOpt(m: String) = m.also { if (it !in ARC_OPT) throw UsageError("--arc-opt must be on, off or report (got $it)") }
+    fun arcCycles(m: String) = m.also { if (it !in ARC_CYCLES) throw UsageError("--arc-cycles must be warn, error or allow (got $it)") }
     while (i < args.size) {
         val a = args[i]
         o = when {
@@ -109,6 +161,12 @@ fun parseArgs(args: Array<String>): Options {
             a == "--runtime" -> o.copy(runtime = value(a))
             a == "--gc" -> o.copy(gc = value(a))
             a.startsWith("--gc=") -> o.copy(gc = a.substringAfter('='))
+            a == "--memory" -> o.copy(memory = memory(value(a)))
+            a.startsWith("--memory=") -> o.copy(memory = memory(a.substringAfter('=')))
+            a == "--arc-opt" -> o.copy(arcOpt = arcOpt(value(a)))
+            a.startsWith("--arc-opt=") -> o.copy(arcOpt = arcOpt(a.substringAfter('=')))
+            a == "--arc-cycles" -> o.copy(arcCycles = arcCycles(value(a)))
+            a.startsWith("--arc-cycles=") -> o.copy(arcCycles = arcCycles(a.substringAfter('=')))
             a == "--gc-runtime" -> o.copy(gcRuntime = value(a))
             a.startsWith("--gc-runtime=") -> o.copy(gcRuntime = a.substringAfter('='))
             a == "--emit-llvm" -> o.copy(emitLl = true)
@@ -165,8 +223,34 @@ private fun compile(args: Array<String>) {
     val input = o.input; val output = o.output
     val runtime = o.runtime ?: envZk("RUNTIME") ?: "compiler/runtime/runtime.c"
     val target = o.target
+    if (target == Target.DOTNET) {
+        if (input == null) usageExit("no input file")
+        if (output == null) usageExit("no output file (-o <output>)")
+        if (o.gc != null || o.gcRuntime != null || o.alloc != null || o.leakCheck || o.links.isNotEmpty() ||
+            o.minify || o.cc != null || o.opt != null || o.noOpt || o.cflags != "-O3 -flto" || o.emitLl)
+            usageExit("dotnet scalar prototype does not support native runtime, toolchain or linking options")
+        val sourceFile = input.substringAfterLast('/').ifEmpty { DEBUG_DEFAULT_FILE }
+        val sourceDir = if ('/' in input) input.substringBeforeLast('/') else DEBUG_DEFAULT_DIR
+        val ir = compileToIr(readFile(input), sourceFile, sourceDir, emitDebugInfo = o.onlyIr)
+        if (o.onlyIr) writeFile(output, ir) else linkDotnet(ir, output, runtime)
+        return
+    }
     if (envZk("NO_BORROW_FIELD_LOCALS")?.let { it != "0" } == true) borrowFieldLocals = false
-    var gc = o.gc ?: envZk("GC")
+    // --memory=arc replaces the collector with the ARC runtime: the collector options (and ZGC) do not apply.
+    val arc = o.memory == "arc"
+    if (arc) {
+        val bad = when {
+            o.gc != null || o.gcRuntime != null -> "--memory=arc has its own runtime: --gc and --gc-runtime do not apply"
+            target != Target.NATIVE -> "--memory=arc supports --target=native only"
+            o.alloc == "pool" -> "--memory=arc supports --alloc mimalloc or malloc"
+            else -> null
+        }
+        if (bad != null) usageExit(bad)
+    } else if (o.arcCycles != null) usageExit("--arc-cycles needs --memory=arc")
+    else if (o.arcOpt != null) usageExit("--arc-opt needs --memory=arc")
+    arcMode = arc
+    arcLeakNames = arc && o.leakCheck
+    var gc = if (arc) ARC_NAME else o.gc ?: envGc()
     // --gc-runtime given on the command line (bin/zkotlinc always exports ZKOTLIN_GC_RUNTIME)
     val gcRuntimeSet = o.gcRuntime != null
     var gcRuntime = o.gcRuntime ?: envZk("GC_RUNTIME")
@@ -186,7 +270,7 @@ private fun compile(args: Array<String>) {
     val wasm32 = wasm || target == Target.JS
     if (target == Target.JS) llvmTarget = LlvmTarget.JS32
     // wasm32-wasi has no threads (epoch collects in the background); js uses the compact collector.
-    // js without --gc / ZKOTLIN_GC: compact, or rc when the program allocates no possibly cyclic object (below).
+    // js without --gc / ZGC: compact, or rc when the program allocates no possibly cyclic object (below).
     val jsAutoGc = gc == null && target == Target.JS
     if (gc == null) gc = if (wasm) WASM_GC else if (target == Target.JS) JS_DEFAULT_GC else DEFAULT_GC
     if (gc == "default") gc = DEFAULT_GC // "default" names whatever the default collector is (epoch); old one: perceus
@@ -214,34 +298,41 @@ private fun compile(args: Array<String>) {
     if (output == null) usageExit("no output file (-o <output>)")
     // GC: caps/metadata and C sources under <gcDir>; Zig static libs under <zigLibDir>/libgc-<name>.a.
     // Only the collector backend is zig|c; runtime.c is always the shared ZKotlin runtime.
-    val gcDir = envZk("GC_DIR") ?: (runtime.substringBeforeLast('/', ".") + "/../../native/gc/c")
+    val gcDir = envGcDir() ?: (runtime.substringBeforeLast('/', ".") + "/../../native/gc/c")
     // The collector name is validated before its caps are read (it is a path component).
     fun checkGc(name: String): Boolean {
         if (name.isEmpty() || '/' in name || name == "." || name == "..") { fprintf(stderr, "unknown --gc %s\n", name); exit(2); return false }
         if (access("$gcDir/$name/caps", F_OK) != 0 && access("$gcDir/$name/gc.c", F_OK) != 0) {
-            fprintf(stderr, "unknown --gc %s: no %s/%s/caps or %s/%s/gc.c (set ZKOTLIN_GC_DIR or use bin/zkotlinc)\n", name, gcDir, name, gcDir, name)
+            fprintf(stderr, "unknown --gc %s: no %s/%s/caps or %s/%s/gc.c (set ZGC_DIR or use bin/zkotlinc)\n", name, gcDir, name, gcDir, name)
             exit(2); return false
         }
         return true
     }
-    if (!checkGc(gc)) return
+    if (!arc && !checkGc(gc)) return
     // A GC whose caps file lists "deferred" needs deferred-RC code generation (see NativeBackend.deferredRc).
-    run {
+    if (arc) deferredRc = false else run {
         val caps = if (access("$gcDir/$gc/caps", F_OK) == 0) (try { readFile("$gcDir/$gc/caps") } catch (e: CompileError) { "" }) else ""
         deferredRc = caps.split(Regex("\\s+")).contains("deferred")
     }
     val sourceFile = input.substringAfterLast('/').ifEmpty { DEBUG_DEFAULT_FILE }
     val sourceDir = if ('/' in input) input.substringBeforeLast('/') else DEBUG_DEFAULT_DIR
-    val ir = try { compileToIr(readFile(input), sourceFile, sourceDir, emitDebugInfo = emitLl || onlyIr) } catch (e: CompileError) {
+    val lowered = try { compileToIr(readFile(input), sourceFile, sourceDir, emitDebugInfo = emitLl || onlyIr) } catch (e: CompileError) {
         fprintf(stderr, "%s: error: %s\n", input, e.message); exit(1); return
     }
+    if (arc && !reportArcCycles(input, o.arcCycles ?: "warn")) { exit(1); return }
+    val ir = if (arc && o.arcOpt != "off") {
+        val (optimized, st) = arcOptimize(lowered)
+        if (o.arcOpt == "report") fprintf(stderr, "arc-opt: removed %d retains and %d releases, %d of the retains across basic blocks (%d retains, %d releases before)\n",
+            st.removedRetains, st.removedReleases, st.acrossBlocks, st.retains, st.releases)
+        optimized
+    } else lowered
     if (onlyIr) { writeFile(output, ir); return }
     // Same IR for compact and rc (neither defers RC); only the linked collector differs.
     if (jsAutoGc && !allocatesCyclic(ir)) { gc = JS_ACYCLIC_GC; if (!checkGc(gc)) return }
     // wasm32 archives (wasm) and bitcode (js) live under their own prefix so they never replace the host ones in zig-out/lib.
     val zigLibDir = envZk(if (wasm32) "GC_ZIG_WASM_LIB_DIR" else "GC_ZIG_LIB_DIR")
         ?: (runtime.substringBeforeLast('/', ".") + "/../../native/gc/zig/" + (if (wasm32) WASM_ZIG_PREFIX else "zig-out") + "/lib")
-    val gcFlags = if (access("$gcDir/$gc/config.sh", F_OK) == 0) {
+    val gcFlags = if (arc) "" else if (access("$gcDir/$gc/config.sh", F_OK) == 0) {
         exec(listOf("sh", "$gcDir/$gc/config.sh"), Io.Capture).takeIf { it.status == 0 }
             ?.output?.lineSequence()?.map { it.trim() }?.firstOrNull { it.isNotEmpty() }
             ?: run { fprintf(stderr, "error: %s/%s/config.sh failed\n", gcDir, gc); exit(1); return }
@@ -252,7 +343,20 @@ private fun compile(args: Array<String>) {
         buildJs(ir, output, runtime, gc, gcDir, gcFlags, zigLibDir, cc, optPath, emitLl, minify)
         return
     }
-    val gcObjPath = if (gcRuntime == "c") {
+    // The ARC runtime's own archives: one with the --leak-check hook, one without (compiler/runtime/arc/build.zig).
+    val arcDir = runtime.substringBeforeLast('/', ".") + "/arc"
+    val gcObjPath = if (arc) {
+        val lib = (envZk("ARC_LIB_DIR") ?: "$arcDir/zig-out/lib") + (if (leakCheck) "/libzkarc-lc.a" else "/libzkarc.a")
+        if (access(lib, F_OK) != 0) {
+            fprintf(stderr, "error: ARC runtime archive missing: %s\n" +
+                "Direct zkotlinc.kexe does not build it. Use bin/zkotlinc, or cd compiler/runtime/arc && zig build (Zig 0.17.1), " +
+                "or set ZKOTLIN_ARC_LIB_DIR\n", lib)
+            exit(1); return
+        }
+        // Machine code, like a Zig collector archive: clang's LTO cannot read it.
+        if (hasLto(cflags)) cflags = stripLto(cflags)
+        lib
+    } else if (gcRuntime == "c") {
         val gcSrc = "$gcDir/$gc/gc.c"
         if (access(gcSrc, F_OK) != 0) {
             fprintf(stderr, "unknown --gc %s: no %s\n", gc, gcSrc); exit(2); return
@@ -264,7 +368,7 @@ private fun compile(args: Array<String>) {
             fprintf(stderr, "error: Zig GC archive missing: %s\n" +
                 "Direct zkotlinc.kexe does not rebuild libs. Use bin/zkotlinc (runs zig build gc-libs), or\n" +
                 "cd native/gc/zig && zig build gc-libs%s  (Zig 0.17.1), or set %s, or --gc-runtime=c\n", lib,
-                if (wasm) " -Dtarget=wasm32-wasi -p $WASM_ZIG_PREFIX" else "",
+                if (wasm) " -Dtarget=wasm32-wasi -Dperceus-generations=false -p $WASM_ZIG_PREFIX" else "",
                 if (wasm) "ZKOTLIN_GC_ZIG_WASM_LIB_DIR" else "ZKOTLIN_GC_ZIG_LIB_DIR")
             exit(1); return
         }
@@ -323,7 +427,7 @@ private fun compile(args: Array<String>) {
     // wasm: deep recursion lives on the engine stack; the linear-memory shadow stack holds only address-taken
     // locals. 8 MiB matches the native default; -s drops the names section.
     val wasmLd = if (wasm) listOf("-s", "-Wl,-z,stack-size=8388608") else emptyList()
-    val cmd = ccArgv + words(cflags) + defs + wasmLd + listOf("-Wno-override-module", "-I$gcDir") + words(gcFlags) +
+    val cmd = ccArgv + words(cflags) + defs + wasmLd + listOf("-Wno-override-module", "-I$gcDir") + (if (arc) listOf("-I$arcDir/include") else emptyList()) + words(gcFlags) +
         listOf(linkLl, runtime, gcObjPath) + link + links + listOf("-o", output)
     val rc = exec(cmd).status
     cleanup()

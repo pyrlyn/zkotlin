@@ -14,7 +14,7 @@ collector as the native target, so programs behave the same (same output, same c
 2. `zig cc -target wasm32-wasi -S -emit-llvm -O2 -g0 -fno-vectorize -fno-slp-vectorize -DRT_PLAIN_MALLOC
    -DRT_LEAN_EXIT -DRT_SIZE_CHECK -DRT_JS` (or `$NK_WASM_CC`) on `compiler/runtime/runtime.c` and
    `compiler/runtime/js/libc.c` (wasi-libc headers; malloc/free on one growable heap, qsort, the stdio handles).
-   `RT_LEAN_EXIT` drops the `KX_GC_STATS` report and the final collection at exit, so a program that never collects
+   `RT_LEAN_EXIT` drops the `ZGC_STATS` report and the final collection at exit, so a program that never collects
    does not carry the cycle collector. `RT_SIZE_CHECK` makes an array of 2 GB or more an `OutOfMemoryError`
    instead of a byte size that wraps around the 32-bit `size_t` to a small allocation. `RT_JS` takes number text
    (`Long`, `Double`, `Float`), the uncaught-exception messages and `rt_nanos` from `runtime.js` (no `printf` in the
@@ -83,7 +83,7 @@ collector as the native target, so programs behave the same (same output, same c
   enough (it usually pins the native target's opt to the C compiler's LLVM), then the usual search
   ([toolchain.md](toolchain.md)). `llvm-link` is taken from the same directory as `opt`.
 - `zig cc` (or `$NK_WASM_CC`, or `--cc`) compiling for wasm32-wasi; another target is rejected.
-- Collector: without `--gc` (and `ZKOTLIN_GC`), `rc` when the program never allocates a possibly cyclic object
+- Collector: without `--gc` (and `ZGC`), `rc` when the program never allocates a possibly cyclic object
   (no `rt_alloc_trace` call in its IR, see `allocatesCyclic` in `driver/JsDriver.kt`; nothing could reach a cycle
   collector, so plain reference counting behaves the same and drops the collector code), else `compact` (`native/gc/zig/src/compact.zig`: reference counting plus a small synchronous cycle
   collector, written for this target's size and speed); `incremental`, `perceus` and `rc` also work. `epoch` needs a

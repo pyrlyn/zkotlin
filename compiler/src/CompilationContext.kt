@@ -30,6 +30,8 @@ class CompilationContext {
     var nextLambda = 0
     var nextArg = 0
     var usesRef = false
+    /** Classes declared by the prelude (not by the program): `--memory=arc` reports their possible cycles apart. */
+    val libClasses = HashSet<String>()
     /** Basename used in `!DIFile` (and therefore zpit's `loc = "line L"` mapping). */
     var sourceFile: String = DEBUG_DEFAULT_FILE
     /** Directory component of `!DIFile`. */

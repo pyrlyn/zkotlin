@@ -1,7 +1,7 @@
 #!/bin/bash
-# HISTORICAL: the KX_GC_PAR_MIN_* thresholds were removed (cost model, see par-auto.sh); kept for d2-threshold*.
+# HISTORICAL: the ZGC_PAR_MIN_* thresholds were removed (cost model, see par-auto.sh); kept for d2-threshold*.
 # Parallel-detection threshold sweep (epoch): for each benchmark, threshold mode (live objects:
-# KX_GC_PAR_MIN_OBJECTS, traced heap bytes: KX_GC_PAR_MIN_HEAP_BYTES) and value, run KX_GC_THREADS=1/2/4
+# ZGC_PAR_MIN_OBJECTS, traced heap bytes: ZGC_PAR_MIN_HEAP_BYTES) and value, run ZGC_THREADS=1/2/4
 # (median of RUNS, default 3) and record max GC pause and run time (the benchmark's own nanos).
 # Writes bench/results/gc/exp/d2-threshold/<case>.md: rows = threshold, columns = threads, best in bold.
 set -eu
@@ -18,12 +18,12 @@ for c in $cases; do
   b="$tmp/$c"; "$NKC" --gc=epoch "$(src $c)" -o "$b"
   for t in 1 2 4; do : > "$tmp/$c.pause.$t"; : > "$tmp/$c.time.$t"; done
   for mode in objects heap; do
-    if [ $mode = objects ]; then vals=$OBJ; var=KX_GC_PAR_MIN_OBJECTS; else vals=$HEAP; var=KX_GC_PAR_MIN_HEAP_BYTES; fi
+    if [ $mode = objects ]; then vals=$OBJ; var=ZGC_PAR_MIN_OBJECTS; else vals=$HEAP; var=ZGC_PAR_MIN_HEAP_BYTES; fi
     for v in $vals; do
       for t in 1 2 4; do
         ps=""; ts=""
         for r in $(seq "$runs"); do
-          o=$(env $var=$v KX_GC_THREADS=$t KX_GC_STATS=1 BENCH_DATA=data/words.txt "$b" 2>&1)
+          o=$(env $var=$v ZGC_THREADS=$t ZGC_STATS=1 BENCH_DATA=data/words.txt "$b" 2>&1)
           ps="$ps $(echo "$o" | grep -oE 'pause_max=[0-9.]+' | cut -d= -f2)"
           ts="$ts $(echo "$o" | grep -oE 'nanos=[0-9]+' | cut -d= -f2 | awk '{print $1/1e6}')"
         done

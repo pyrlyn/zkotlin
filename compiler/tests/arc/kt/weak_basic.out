@@ -1,0 +1,11 @@
+inside: temp
+still used: temp
+after return: <gone>
+a: kept
+b: kept
+a cleared: true
+b after a.clear: kept
+upgraded: kept
+interface: tag:x
+n0 - n2 - n4 
+owners: 3 keep: kept t: tag:x

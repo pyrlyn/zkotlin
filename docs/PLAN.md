@@ -3,6 +3,7 @@
 Single source for what is done, where the numbers stand and what is left in the ZKotlin compiler
 (`compiler/`, Kotlin -> LLVM IR, Kotlin/Native target) and its kotlinx library subsets.
 State as of main `3ae5715` (#178) plus the `feat/kotlinx-lib-3` and `feat/kotlinx-lib-4` PRs, 2026-11-04. Update this file with every PR that changes the picture.
+Polar Quest / GC status refreshed 2026-12-04 against main `b7013f8` and zgc main `eb22466`. Other sections may still reflect 2026-11-04.
 
 ## 1. Done
 
@@ -28,7 +29,7 @@ State as of main `3ae5715` (#178) plus the `feat/kotlinx-lib-3` and `feat/kotlin
 - `@Serializable` codegen: a `KSerializer` singleton per class, `X.serializer()` rewritten.
 
 ### GC / leaks
-- Collectors: default (Perceus RC + synchronous cycle collector), incremental, epoch, rc.
+- Collectors: `epoch` is the default (Polar Quest, #161). The previous default is `perceus` (RC + synchronous cycle collector). Also selectable: `incremental` (budgeted Bacon–Rajan steps), `compact`, `rc`. Boehm is bench-only (#183) and is not a `--gc` option. Collectors come from a pinned [pyrlyn/zgc](https://github.com/pyrlyn/zgc) package.
 - Cycle collection follows references held in `ArrayList` elements (#176, default + incremental) and `HashMap` values (#177).
 - Fixed (#176, `ff51827`, golden tests): constructor arguments leaked when a later argument throws; leading-dot continuation line in a class body; companion `val` with a custom getter.
 - Leak fixes: nullable primitive in a template, owned temp receiver when a call/`lateinit` read throws (#175), owned receiver of a throwing generic member call (#176).
@@ -118,12 +119,15 @@ Rule for every step: one change -> `compiler/test.sh` green, upstream 3093/3093,
 32. `bench/zigjit/` unused; deleting needs Ivan's yes.
 
 ### GC / Polar Quest
-- Epoch as the default GC, old default renamed `perceus` (#161, open, needs Ivan's go).
-- Deferred live old-generation roots in epoch (#174, being merged after resolving conflicts with main).
+- Done: `epoch` is the default GC; the old default was renamed `perceus` (#161, merged 2026-11-04 17:13 Kyiv).
+- Done: deferred live old-generation roots in epoch (#174, merged 2026-11-04 16:33 Kyiv).
+- Done: incremental Bacon–Rajan collector (`--gc=incremental`, #7, #8, #9). It remains selectable and is the only additional pause-reduction method.
+- Open: thread-local allocation buffers (TLABs) are not started. Tracked in #6; plan in [zgc `docs/next-epochs-tlab.md`](https://github.com/pyrlyn/zgc/blob/main/docs/next-epochs-tlab.md).
+- Cancelled: type-based acyclic analysis, arenas/regions, hazard pointers.
+- Note: the pin is `37267d2` on zgc branch `epoch48-fix` (#276): `5180e36` plus the 48-bit epoch page bitmap ([zgc#26](https://github.com/pyrlyn/zgc/pull/26)) and the test stub, without the perceus changes that grew wasm modules. See `native/gc/PROVENANCE.md`.
 - Benchmark thresholds track the latest baseline.
 
 ## 4. Open PRs and decisions
-- #161 Polar Quest: epoch default - waiting for Ivan's go.
-- #174 epoch deferred live roots - conflicts with main resolved and merged by a separate worker if tests are green.
-- Merged: #175 (leak-check golden, IR checks), #176 (coroutines/serialization, `afeeae3`), #177 (HashMap cycles, `20b175c`).
+- Polar Quest #161 (epoch default) and #174 (deferred live old-generation roots) are merged; remaining TLAB work is tracked in #6.
+- Merged: #161, #174, #175 (leak-check golden, IR checks), #176 (coroutines/serialization, `afeeae3`), #177 (HashMap cycles, `20b175c`), #183 (Boehm bench-only).
 - Decisions for Ivan: delete `~/Grok/kotlinx-main`; delete `bench/zigjit/`; stop the two-hourly #176 report routine.

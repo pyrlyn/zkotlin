@@ -45,6 +45,8 @@ class CInt(val v: Long) : LValue() { override fun toString() = "$v" }
 class CFloat(val v: Double) : LValue() { override fun toString() = "$v" }
 /** null / zeroinitializer / undef / poison: all read as zero bits. */
 object CZero : LValue() { override fun toString() = "zero" }
+/** Strict readers distinguish null from undef/poison; existing JVM behavior is unchanged. */
+class CSpecial(val spelling: String) : LValue() { override fun toString() = spelling }
 class CAgg(val elems: List<TV>) : LValue()                    // struct / array / vector constant
 class CBytes(val bytes: ByteArray) : LValue()                  // c"..."
 /** A constant expression; [pred] is the predicate of an `icmp`. */
@@ -62,6 +64,8 @@ class Inst(val res: String?, val op: String) {
     val ops = ArrayList<TV>()                 // operands in source order
     var pred = ""                             // icmp/fcmp predicate, atomicrmw operation
     var samesign = false                      // icmp samesign: both operands have the same sign (ult == slt)
+    var atomicAccess = false                  // load/store: preserve for stricter target validators
+    var volatileAccess = false
     val labels = ArrayList<String>()          // br targets (cond: true, false), switch default
     val cases = ArrayList<Pair<Long, String>>()
     val incoming = ArrayList<Pair<LValue, String>>()  // phi
@@ -88,6 +92,8 @@ class LModule {
     val globals = LinkedHashMap<String, LGlobal>()
     val funcs = LinkedHashMap<String, LFunc>()
     val aliases = HashMap<String, LValue>()
+    var targetTriple: String? = null
+    var dataLayout: String? = null
 }
 
 // ---------------------------------------------------------------- lexer
@@ -195,7 +201,8 @@ private val CASTS = setOf("trunc", "zext", "sext", "fptrunc", "fpext", "fptoui",
 private val BINOPS = setOf("add", "sub", "mul", "udiv", "sdiv", "urem", "srem", "shl", "lshr", "ashr", "and", "or", "xor",
     "fadd", "fsub", "fmul", "fdiv", "frem")
 
-class IrParser(src: String) {
+class IrParser(src: String, private val distinguishZero: Boolean = false,
+               private val strictMemory: Boolean = false) {
     private val toks = lexIr(src)
     private var p = 0
     val m = LModule()
@@ -225,6 +232,14 @@ class IrParser(src: String) {
                     if (eatW("opaque")) m.types[name] = StructT(emptyList(), false) else m.types[name] = type()
                 }
                 t.k == TK.GLOBAL && peek().s == "=" -> global()
+                isW("target") && peek().s in listOf("triple", "datalayout") -> {
+                    p++
+                    val kind = word()
+                    expectP("=")
+                    if (t.k != TK.STR) err("invalid target header")
+                    val value = toks[p++].s
+                    if (kind == "triple") m.targetTriple = value else m.dataLayout = value
+                }
                 isW("define") -> function(true)
                 isW("declare") -> function(false)
                 else -> skipLine() // source_filename, target, attributes #N, metadata, module asm, comdat
@@ -253,7 +268,14 @@ class IrParser(src: String) {
             isP("<") -> { p++; val n = toks[p++].s.toInt(); if (word() != "x") err("expected x"); val e = type(); expectP(">"); VecT(n, e) }
             else -> err("expected a type")
         }
-        if (ty === PtrT && isW("addrspace")) { p++; skipParens() }
+        if (ty === PtrT && isW("addrspace")) {
+            p++
+            if (strictMemory) {
+                expectP("(")
+                if (t.k != TK.INT || t.s != "0") err("nondefault pointer address space")
+                p++; expectP(")")
+            } else skipParens()
+        }
         while (isP("(") && ty !== LabelT) { // function type
             p++
             val ps = ArrayList<LType>(); var va = false
@@ -310,7 +332,8 @@ class IrParser(src: String) {
                 else -> err("unexpected operand")
             }
             TK.WORD -> when (val w = tk.s) {
-                "null", "undef", "poison", "zeroinitializer", "none" -> { p++; CZero }
+                "zeroinitializer" -> { p++; CZero }
+                "null", "undef", "poison", "none" -> { p++; if (distinguishZero) CSpecial(w) else CZero }
                 "true" -> { p++; CInt(1) }
                 "false" -> { p++; CInt(0) }
                 "dso_local_equivalent", "no_cfi" -> { p++; value(ty) }
@@ -363,13 +386,22 @@ class IrParser(src: String) {
             while (!isW("alias")) p++
             p++; type(); expectP(","); val tv = typedValue(); m.aliases[name] = tv.v; skipLine(); return
         }
-        while (t.k == TK.WORD && (t.s in LINKAGE || t.s == "addrspace")) { if (t.s == "addrspace") { p++; skipParens() } else p++ }
+        var external = false
+        while (t.k == TK.WORD && (t.s in LINKAGE || t.s == "addrspace")) {
+            if (t.s == "addrspace") {
+                p++
+                if (strictMemory) {
+                    expectP("(")
+                    if (t.k != TK.INT || t.s != "0") err("nondefault global address space")
+                    p++; expectP(")")
+                } else skipParens()
+            }
+            else { if (t.s == "external" || t.s == "extern_weak") external = true; p++ }
+        }
         val kind = word()
         if (kind != "global" && kind != "constant") err("unsupported global kind $kind")
         val ty = type()
-        val external = toks.subList(0, p).asReversed().take(12).any { it.s == "external" || it.s == "extern_weak" } && toks[p].line != toks[p - 1].line + 1 &&
-            (t.k == TK.EOF || t.line != toks[p - 1].line || isP(","))
-        val init = if (external) null else value(ty)
+        val init = if (external && (t.k == TK.EOF || t.line != toks[p - 1].line || isP(","))) null else value(ty)
         var align = 0
         while (t.k != TK.EOF && t.line == toks[p - 1].line && isP(",")) {
             p++
@@ -414,7 +446,13 @@ class IrParser(src: String) {
         p++
         val f = LFunc(name, ret, ps, names, va)
         m.funcs[name] = f
-        if (!define) { skipLine(); return }
+        if (!define) {
+            // The cursor may already be on the next declaration/definition if
+            // there are no trailing attributes. Skip only this declaration line.
+            val endLine = toks[p - 1].line
+            while (t.k != TK.EOF && t.line == endLine) p++
+            return
+        }
         while (!isP("{")) { if (t.k == TK.EOF) err("missing function body"); p++ }
         p++
         // Unnamed entry block: its implicit number follows the last numbered argument.
@@ -488,12 +526,12 @@ class IrParser(src: String) {
                 else if (t.line == line && !isP(",")) p--
             }
             "load" -> {
-                val atomic = eatW("atomic"); eatW("volatile")
+                val atomic = eatW("atomic"); i.atomicAccess = atomic; i.volatileAccess = eatW("volatile")
                 i.ty = type(); expectP(","); i.ops.add(typedValue())
                 if (atomic) { while (isW("syncscope")) { p++; skipParens() }; if (t.k == TK.WORD && t.s in ORDERINGS) p++ }
             }
             "store" -> {
-                val atomic = eatW("atomic"); eatW("volatile")
+                val atomic = eatW("atomic"); i.atomicAccess = atomic; i.volatileAccess = eatW("volatile")
                 i.ops.add(typedValue()); expectP(","); i.ops.add(typedValue())
                 if (atomic) { while (isW("syncscope")) { p++; skipParens() }; if (t.k == TK.WORD && t.s in ORDERINGS) p++ }
             }

@@ -1,9 +1,9 @@
 //! New multithreaded test of a deferred-RC collector (epoch), run by src/runner.zig ("gc-mt" lines).
 //! Arguments: <gc name>.
 //!
-//! The kxgc.h contract allows one mutator at a time (epoch: "the mutator is single-threaded"), but the
+//! The zgc.h contract allows one mutator at a time (epoch: "the mutator is single-threaded"), but the
 //! collector itself is concurrent: a background collector thread applies the logs and runs trial deletion,
-//! KX_GC_THREADS - 1 helpers run MarkGray/Scan in parallel, and the mutator hands logs over / waits for full
+//! ZGC_THREADS - 1 helpers run MarkGray/Scan in parallel, and the mutator hands logs over / waits for full
 //! collections through a mutex and condition variables. This test stresses exactly that:
 //!   * THREADS OS threads take turns as the mutator (a pthread mutex hands the role over, so the GC sees
 //!     one mutator at a time, as from a program whose threads are serialized), and objects created on one
@@ -12,7 +12,7 @@
 //!     rt_gc_write_barrier (arbitrary cycles through a shared pool) and builds garbage rings;
 //!   * rt_gc_collect (the stop-the-world hand-off) runs mid-workload, from different threads, while the
 //!     collector is busy with queued logs;
-//!   * the runner sets small logs (many hand-offs) and KX_GC_THREADS=4 (parallel detection).
+//!   * the runner sets small logs (many hand-offs) and ZGC_THREADS=4 (parallel detection).
 //! Checks: no object is freed twice or while reachable (a magic word is verified on every visit and on
 //! free), every allocated object is freed by the final collections, stats are consistent. The runner also
 //! builds it with -fsanitize=thread, which reports races and mutex misuse in the collector (e.g. a missing
@@ -28,7 +28,7 @@ const MAGIC: u64 = 0x6b78_6763_6d74_0001;
 /// `aux` is a reference the collector does not trace (like ArrayList storage): released by relo through the
 /// log, so a log can fill up while the mutator frees returned objects (the nested boundary hand-off).
 /// `side` is a second traced reference, set only in the quiet phase (a garbage ring pointing into the pool).
-const Obj = extern struct { hdr: u64, vt: *c.KxVTab, next: ?*Obj, magic: u64, val: i64, aux: ?*Obj, side: ?*Obj };
+const Obj = extern struct { hdr: u64, vt: *c.ZgcVTab, next: ?*Obj, magic: u64, val: i64, aux: ?*Obj, side: ?*Obj };
 
 var allocated: i64 = 0;
 var freed: i64 = 0;
@@ -41,7 +41,7 @@ fn objFree(p: ?*anyopaque) callconv(.c) void {
     _ = @atomicRmw(i64, &freed, .Add, 1, .monotonic);
     c.rt_free_trace(p, @sizeOf(Obj));
 }
-fn objTrav(p: ?*anyopaque, f: c.kx_visit_fn) callconv(.c) void {
+fn objTrav(p: ?*anyopaque, f: c.zgc_visit_fn) callconv(.c) void {
     const o: *Obj = @ptrCast(@alignCast(p));
     f.?(@ptrCast(mt_load(@ptrCast(&o.next))));
     f.?(@ptrCast(mt_load(@ptrCast(&o.side))));
@@ -56,10 +56,10 @@ fn objRelo(p: ?*anyopaque) callconv(.c) void {
 }
 fn objRel(_: ?*anyopaque) callconv(.c) void {} // deferred RC: generated code never releases directly
 // src/unit/mt_shim.c (instrumented with the collector under TSan)
-extern fn mt_init(o: *u64, vt: *c.KxVTab, magic: u64, val: i64) void;
+extern fn mt_init(o: *u64, vt: *c.ZgcVTab, magic: u64, val: i64) void;
 extern fn mt_store(field: *?*anyopaque, v: ?*anyopaque) void;
 extern fn mt_load(field: *?*anyopaque) ?*anyopaque;
-var vt: c.KxVTab = .{ .rel = objRel, .trav = objTrav, .relo = objRelo, .freemem = objFree, .cyclic = @ptrFromInt(1) };
+var vt: c.ZgcVTab = .{ .rel = objRel, .trav = objTrav, .relo = objRelo, .freemem = objFree, .cyclic = @ptrFromInt(1) };
 
 fn newObj(v: i64) *Obj {
     const o: *Obj = @ptrCast(@alignCast(c.rt_alloc_trace(@sizeOf(Obj))));
@@ -116,7 +116,7 @@ fn put(slot: usize, o: *Obj) void {
 }
 
 /// `quiet` turns never call rt_gc_collect: the background collector alone has to start its majors (the
-/// incremental one, or the stop-the-world one under KX_GC_INC_MAJOR=0) from the deferred roots of a large
+/// incremental one, or the stop-the-world one under ZGC_INC_MAJOR=0) from the deferred roots of a large
 /// live pool, and the idle gap after the turn lets it advance an incremental major with an empty queue.
 fn step(r: *Rng, tid: i64, quiet: bool) void {
     if (quiet) return quietStep(r, tid);
@@ -230,7 +230,7 @@ export fn main(argc: c_int, argv: [*]const [*:0]const u8) c_int {
     kx.check(corrupt == 0, @src(), "no object freed twice or visited after free");
     kx.check(bad_reads == 0, @src(), "everything reachable from a held reference is intact");
     kx.check(freed == allocated, @src(), "every allocated object is freed by the final collections");
-    var st: c.KxGcStats = undefined;
+    var st: c.ZgcStats = undefined;
     c.rt_gc_stats(&st);
     kx.check(st.collections > 0 and st.reclaimed > 0 and st.reclaimed <= allocated, @src(), "stats: collections and 0 < reclaimed <= allocated");
     kx.check(st.pause_ns_total >= st.pause_ns_max and st.pause_ns_max >= 0, @src(), "pause_ns_total >= pause_ns_max >= 0");

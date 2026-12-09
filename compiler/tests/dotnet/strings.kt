@@ -1,0 +1,26 @@
+fun echo(s: String): String { return s }
+fun main() {
+    val a = echo("AЖ😀")
+    println(a)
+    println(a.length)
+    println(a[0].code)
+    println(a[1].code)
+    println(a.hashCode())
+    println(if (a == "AЖ😀") 1 else 0)
+    println(if (a != "other") 1 else 0)
+    println("Ж".compareTo("Я"))
+    println("é".compareTo("z"))
+    println("x" + a + ": " + 42)
+    val nullable: String? = null
+    println(nullable)
+    println("a\u0000b".length)
+    println("a\u0000b")
+    println("hello".substring(1, 4))
+    println("hé".substring(1, 3))
+    val sb = StringBuilder()
+    sb.append("A").append('Ж').append(true).append(-7)
+    println(sb.length)
+    println(sb.toString())
+    sb.setLength(1)
+    println(sb.toString())
+}

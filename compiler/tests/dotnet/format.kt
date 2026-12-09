@@ -1,0 +1,17 @@
+fun main() {
+    println(Double.NaN)
+    println(Double.POSITIVE_INFINITY)
+    println(Double.NEGATIVE_INFINITY)
+    println(-0.0)
+    println(Double.MIN_VALUE)
+    println(Double.MAX_VALUE)
+    println(0.001)
+    println(0.000999999)
+    println(9999999.0)
+    println(10000000.0)
+    println(Float.MIN_VALUE)
+    println(Float.MAX_VALUE)
+    println(-0.0f)
+    println("float=${1.25f}, double=${1e10}, uint=${0xFFFFFFFFu}")
+    println("line\n\t\"\\")
+}

@@ -13,7 +13,7 @@ cd compiler/gc/tests/zig
 zig build gc                    # whole suite: ported cases + new gc-api tests (non-zero exit on any FAIL)
 zig build ported                # only the cases ported from run.sh (same output as run.sh)
 zig build mt                    # only the multithreaded collector test (plain -O1/-O3 + TSan), also run by compiler/test.sh
-# every test command has a timeout: KX_GC_TEST_TIMEOUT seconds (default 300, 0 = none); a hung one prints TIMEOUT and fails
+# every test command has a timeout: ZGC_TEST_TIMEOUT seconds (default 300, 0 = none); a hung one prints TIMEOUT and fails
 # compiler/gc/tests/zig/mutation/mt_locks.sh   # lock-removal mutants against the MT test (after zig build install)
 zig build gc -Dgcs="perceus epoch"   # subset of collectors (GCS= works too)
 zig build test                  # unit tests of the suite's own helpers
@@ -29,20 +29,20 @@ mutation/run.sh compiler/gc/epoch/gc.c 20 && mutation/report.py ~/Grok/kotlinx-g
 | `build.zig` | builds the unit-test objects and the `gc-suite` runner; steps `gc`, `ported`, `test`, `coverage` |
 | `src/runner.zig` | port of `run.sh`: same cases, same order, same inputs, same checks, same `PASS`/`FAIL`/`SKIP` lines |
 | `src/proc.zig` | process / file helpers (libc only), the shell redirections `run.sh` used |
-| `src/unit/kx.zig` | `@cImport` of `kxgc.h`, `CHECK` / `assert` equivalents, capability arguments |
+| `src/unit/kx.zig` | `@cImport` of `zgc.h`, `CHECK` / `assert` equivalents, capability arguments |
 | `src/unit/gc_unit.zig` | port of `archive/unit/gc_unit.c` |
 | `src/unit/traversal.zig` + `traversal_shim.c` | port of `archive/unit/traversal.c`; the shim includes the collector and exports the internals the test reads (no test logic) |
 | `src/unit/one_pass.zig` | port of `archive/incremental/one_pass.c` |
 | `src/unit/api_test.zig` | **new** tests: acyclic allocation, storage hooks, RC inc/dec, chains, sharing, trial deletion (garbage / referenced rings, exact counts), stats, epoch's deferred-RC log protocol (`rt_gc_log_inc/dec`, write barrier, cycle reclaimed) |
-| `src/unit/mt_test.zig` + `mt_shim.c` | **new** multithreaded test (`gc-mt` lines) for collectors with a concurrent collector (capability `deferred`: epoch; the others are SKIP, they run entirely on the mutator thread). 4 OS threads take turns as the mutator (the kxgc.h contract is one mutator at a time) and allocate, retain, release, rewire shared objects into cross-thread cycles, build garbage rings and call `rt_gc_collect` while the background collector and `KX_GC_THREADS=4` helpers run; small logs (`KX_GC_LOG_CAP=256`) force many hand-offs, untraced `aux` references make logs fill while returned objects are freed. Checks: no double free / use after free (magic word), everything freed at the end, stats. Built `-O1`, `-O3` and `-fsanitize=thread` (`halt_on_error`); the shim does the field publication in instrumented C so TSan sees the release/acquire pairs generated code has. The last two thirds of the turns are quiet (no `rt_gc_collect`, garbage rings with a traced `side` edge into the pool) so the background collector starts majors itself (`KX_GC_MAJOR_RATIO=1`): incremental ones with tiny steps that also advance while the collector is idle, and stop-the-world ones in the `-stw-major` variants (`KX_GC_INC_MAJOR=0`). Plain and TSan builds use `-DKX_GC_LOCK_CHECK` (error-checking mutexes, abort on a failed lock/unlock/wait), so a missing lock fails without TSan too; `mutation/mt_locks.sh` catches 13/13 lock-removal mutants |
+| `src/unit/mt_test.zig` + `mt_shim.c` | **new** multithreaded test (`gc-mt` lines) for collectors with a concurrent collector (capability `deferred`: epoch; the others are SKIP, they run entirely on the mutator thread). 4 OS threads take turns as the mutator (the zgc.h contract is one mutator at a time) and allocate, retain, release, rewire shared objects into cross-thread cycles, build garbage rings and call `rt_gc_collect` while the background collector and `ZGC_THREADS=4` helpers run; small logs (`ZGC_LOG_CAP=256`) force many hand-offs, untraced `aux` references make logs fill while returned objects are freed. Checks: no double free / use after free (magic word), everything freed at the end, stats. Built `-O1`, `-O3` and `-fsanitize=thread` (`halt_on_error`); the shim does the field publication in instrumented C so TSan sees the release/acquire pairs generated code has. The last two thirds of the turns are quiet (no `rt_gc_collect`, garbage rings with a traced `side` edge into the pool) so the background collector starts majors itself (`ZGC_MAJOR_RATIO=1`): incremental ones with tiny steps that also advance while the collector is idle, and stop-the-world ones in the `-stw-major` variants (`ZGC_INC_MAJOR=0`). Plain and TSan builds use `-DZGC_LOCK_CHECK` (error-checking mutexes, abort on a failed lock/unlock/wait), so a missing lock fails without TSan too; `mutation/mt_locks.sh` catches 13/13 lock-removal mutants |
 | `compare.sh` | original vs port verification |
 | `coverage.sh` | `zig build coverage` backend |
 | `mutation/run.sh`, `mutation/report.py` | source-level mutation testing of the GC C code against this suite |
 
 Unit-level tests are Zig objects exporting `main`, linked by the runner with `compiler/runtime/runtime.c`
 and one `compiler/gc/<name>/gc.c` using exactly the compiler and flags `run.sh` used (`-O1`/`-O3`, the
-`-DKX_CAP_*` defines, `config.sh` flags, ASan builds), so the collector code under test is compiled the same
-way. Capabilities that were `#ifdef KX_CAP_*` in the C tests reach the Zig tests as arguments.
+`-DZGC_CAP_*` defines, `config.sh` flags, ASan builds), so the collector code under test is compiled the same
+way. Capabilities that were `#ifdef ZGC_CAP_*` in the C tests reach the Zig tests as arguments.
 Kotlin-program tests (`../kt`, `../epoch`, `../incremental`) are inputs shared with `run.sh`: the runner
 compiles them with `zkotlinc` and checks stdout, exit status, `leak-check: OK` and the debug counters
 exactly as `run.sh` does. Scratch files go to `compiler/build/gc-zig-tmp-<pid>`, one per run so concurrent runs do not collide (`run.sh` uses `gc-tmp`).
