@@ -30,7 +30,11 @@ typedef struct zk_arc_weak zk_arc_weak;
 
 /* [any] ZKARC_ABI_VERSION the linked runtime was built with. */
 uint32_t zk_arc_abi_version(void);
-/* [any] 1 on the owner thread (the first thread that called an [owner] function), else 0. */
+/* Makes the calling thread the owner. The generated `main` calls it before any Kotlin code; a host that runs
+ * generated code without that `main` calls it once on the thread that will run it. Later calls are ignored.
+ * Without it the first thread to call an [owner] function becomes the owner. */
+void zk_arc_init(void);
+/* [any] 1 on the owner thread, else 0. */
 int32_t zk_arc_is_owner_thread(void);
 
 /* ---- objects, owner thread only -------------------------------------------------------------------- */

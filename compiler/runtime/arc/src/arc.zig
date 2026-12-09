@@ -173,19 +173,22 @@ fn cbFor(obj: *anyopaque) *Cb {
 }
 
 // ---- owner thread -------------------------------------------------------------------------------------
-var owner_set = std.atomic.Value(bool).init(false);
+// 0 = unset, 1 = being claimed, 2 = set: a thread id is not guaranteed to fit an atomic, so the id is
+// published by the state instead.
+var owner_state = std.atomic.Value(u8).init(0);
 var owner_id: std.Thread.Id = undefined;
 
-/// The first thread that calls an owner-only function is the owner: generated code runs there.
+/// `zk_arc_init` claims the owner thread; failing that, the first thread to call an owner-only function does.
 fn ownerEnter() void {
-    if (!owner_set.load(.acquire)) {
+    if (owner_state.load(.acquire) == 2) return;
+    if (owner_state.cmpxchgStrong(0, 1, .acq_rel, .acquire) == null) {
         owner_id = std.Thread.getCurrentId();
-        owner_set.store(true, .release);
-    }
+        owner_state.store(2, .release);
+    } else while (owner_state.load(.acquire) != 2) std.atomic.spinLoopHint();
 }
 
 fn isOwner() bool {
-    return owner_set.load(.acquire) and owner_id == std.Thread.getCurrentId();
+    return owner_state.load(.acquire) == 2 and owner_id == std.Thread.getCurrentId();
 }
 
 /// Owner thread: destroys `obj` if nothing took it back since its count reached zero. A count of 1 handed
@@ -224,6 +227,10 @@ fn drain() void {
 // ---- zkarc.h ------------------------------------------------------------------------------------------
 pub export fn zk_arc_abi_version() u32 {
     return ABI_VERSION;
+}
+
+pub export fn zk_arc_init() void {
+    ownerEnter();
 }
 
 pub export fn zk_arc_is_owner_thread() i32 {
