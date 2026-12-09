@@ -24,15 +24,15 @@ for arg in "$@"; do
   fi
   case "$arg" in
     --target=*) dotnet_target="${arg#--target=}";;
-    --target|-o|--runtime|--gc|--gc-runtime|--alloc|--cc|--cflags|--opt|--link) prev="$arg";;
+    --target|-o|--runtime|--gc|--gc-runtime|--alloc|--cc|--cflags|--opt|--link|--memory|--arc-cycles|--arc-opt) prev="$arg";;
   esac
 done
 if [ "$dotnet_target" = dotnet ]; then exec "$exe" "$@"; fi
 
-# Pinned pyrlyn/zgc (kxgc) package: ensure_pkg.sh materializes it and writes the
+# Pinned pyrlyn/zgc (zgc) package: ensure_pkg.sh materializes it and writes the
 # native/gc/zig and native/gc/c/<collector> symlinks. Offline after the first fetch.
 "$root/native/gc/ensure_pkg.sh" || exit 1
-# C GC metadata/sources (caps, kxgc.h, optional --gc-runtime=c) from the pin.
+# C GC metadata/sources (caps, zgc.h, optional --gc-runtime=c) from the pin.
 # ZGC_DIR is canonical; the deprecated ZKOTLIN_GC_DIR and NEWKOTLIN_GC_DIR are read when it is unset or empty.
 export ZGC_DIR="${ZGC_DIR:-${ZKOTLIN_GC_DIR:-${NEWKOTLIN_GC_DIR:-$root/native/gc/c}}}"
 export ZKOTLIN_GC_ZIG_LIB_DIR="${ZKOTLIN_GC_ZIG_LIB_DIR:-${NEWKOTLIN_GC_ZIG_LIB_DIR:-$root/native/gc/zig/zig-out/lib}}"
@@ -84,8 +84,27 @@ parse_gc_cli() {
   case " $* " in *" --target=wasm "*|*" --target wasm "*) WASM_CLI=1 ;; esac
 }
 
+# --memory=arc links the ARC runtime (compiler/runtime/arc) instead of a collector: `zig build` there installs
+# libzkarc.a and libzkarc-lc.a (--leak-check) together, so no option changes what an archive holds.
+ensure_arc_runtime() {
+  local zigbin="${ZIG:-}"
+  if [ -z "$zigbin" ]; then
+    if command -v zig >/dev/null 2>&1; then zigbin=$(command -v zig); else
+      echo "error: Zig 0.17.1 required to build the ARC runtime (--memory=arc). Set ZIG=/path/to/zig or install official 0.17.1" >&2
+      return 1
+    fi
+  fi
+  local ver; ver=$("$zigbin" version 2>/dev/null || true)
+  if [ "$ver" != "0.17.1" ]; then
+    echo "error: need official Zig 0.17.1 for the ARC runtime (got '${ver:-missing}'). Set ZIG=..." >&2
+    return 1
+  fi
+  ( cd "$root/compiler/runtime/arc" && "$zigbin" build ) || return 1
+}
+
 ensure_zig_gc_libs() {
   parse_gc_cli "$@"
+  case " $* " in *" --memory=arc "*|*" --memory arc "*) ensure_arc_runtime; return $? ;; esac
   case "$GC_RUNTIME_CLI" in
     c|C) return 0 ;;
   esac
@@ -115,6 +134,11 @@ ensure_zig_gc_libs() {
     zargs+=(-Dtarget=wasm32-wasi -p zig-out/wasm32-wasi)
     : "${GC_NAME_CLI:=perceus}"
     case " $* " in *" --alloc pool"*|*" --alloc=pool "*|*" --alloc malloc"*|*" --alloc=malloc "*) ;; *) zargs+=(-Dpool=true) ;; esac
+  fi
+  # Keep the compact legacy synchronous Perceus behavior for wasm32 targets.
+  # Native builds retain ZGC's default generational mode. Other collectors are unchanged.
+  if [ -n "$WASM_CLI" ] || [ "$TARGET_CLI" = "js" ]; then
+    zargs+=(-Dperceus-generations=false)
   fi
   case "$GC_NAME_CLI" in
     epoch|perceus|incremental|compact|rc) zargs+=(-Dgc="$GC_NAME_CLI") ;;

@@ -12,6 +12,12 @@ KN=""
 KN_VERSION=${KN_VERSION:-2.4.21}
 STRICT=0
 if [ "${KN_STRICT:-}" = 1 ] || [ -n "${GITHUB_ACTIONS:-}" ]; then STRICT=1; fi
+# Kotlin/Native is not distributed for a Linux arm64 host, so there is nothing to require there; KN_HOME still
+# names one if it ever exists.
+if [ "$(uname -s)-$(uname -m)" = Linux-aarch64 ] && [ -z "${KN_HOME:-}" ]; then
+  echo "SKIP kxbindgen-kn: Kotlin/Native has no Linux arm64 host distribution"
+  exit 0
+fi
 if [ -n "${KN_HOME:-}" ] && [ -x "$KN_HOME/bin/kotlinc-native" ]; then
   KN="$KN_HOME/bin/kotlinc-native"
 else

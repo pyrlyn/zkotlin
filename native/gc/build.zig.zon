@@ -12,10 +12,11 @@
         "ensure_pkg.sh",
     },
     .dependencies = .{
-        // pyrlyn/zgc#14 squash-merge on main (5180e36).
-        .kxgc = .{
-            .url = "git+https://github.com/pyrlyn/zgc#5180e3625fddf86ec0a2e01efcc575c1d61318cf",
-            .hash = "kxgc-0.1.0-qQGyHj-NBgBNIKpm_Z6MfoQofQv4RxdvTBaBg2mfAPnu",
+        // pyrlyn/zgc#41 (2093b2e): the renamed zgc package, ahead of the 48-bit page bitmap (zgc#26).
+        // See PROVENANCE.md. Wasm module budgets in compiler/tests/wasm/size-budget.txt match this pin.
+        .zgc = .{
+            .url = "git+https://github.com/pyrlyn/zgc#2093b2ef79b09a7bb5e6e4bd41247602877233d8",
+            .hash = "zgc-0.1.0-qQGyHu3fBwCK6hwwnBtrTIn5_saXnY5Ksi_rHUNV-zx-",
         },
     },
 }

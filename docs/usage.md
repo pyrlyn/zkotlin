@@ -23,9 +23,12 @@ pinned by the repo's `mise.toml` unless `NK_OPT` is set. `bin/newkotlinc` is a d
 | `--cflags "<flags>"` | Optimization flags for clang, split on whitespace (no shell quoting: each word is one argument). Default: `-O3 -flto`. |
 | `--opt <path>` | LLVM `opt` run on the IR before linking; see [toolchain.md](toolchain.md) for how it is found. |
 | `--no-opt` | Skip the `opt` step. |
-| `--leak-check` | Count live runtime objects and report at exit; the program exits 3 on a leak. |
+| `--leak-check` | Count live runtime objects and report at exit; the program exits 3 on a leak. With `--memory=arc` the report names the classes of the live objects. |
 | `--alloc <a>` | `mimalloc` (default), `malloc` or `pool`. |
 | `--gc <name>`, `--gc=<name>` | Collector: `epoch` / `perceus` / `incremental` / `compact` / `rc` (default `$ZGC` or `epoch`; for `--target=js`: `rc` when the program allocates no possibly cyclic object, else `compact`; js has no threads for `epoch`). Caps from `native/gc/c/<name>/`; `compact` exists only in Zig (`--gc-runtime=zig`). |
+| `--memory <gc\|arc>`, `--memory=<m>` | Memory management. `gc` (default): the collector chosen by `--gc`. `arc`: automatic reference counting with its own runtime, no collector; native target only, `--gc` and `--gc-runtime` do not apply, `--alloc` is `mimalloc` or `malloc`. See [arc.md](../compiler/docs/arc.md). |
+| `--arc-cycles <warn\|error\|allow>`, `--arc-cycles=<m>` | `--memory=arc`: classes that can form a reference cycle are reported as a warning (default), as an error that stops the compile, or not at all. |
+| `--arc-opt <on\|off\|report>`, `--arc-opt=<m>` | `--memory=arc`: remove retain/release pairs that cancel out (default `on`); `report` also prints how many were removed. |
 | `--gc-runtime <zig\|c>` | Collector backend (default `$ZKOTLIN_GC_RUNTIME` or `zig`). `zig` links `libgc-<name>.a`; `c` compiles `native/gc/c/<name>/gc.c`. Shared `runtime.c` always. |
 | `-h`, `--help` | Print the usage text. |
 
@@ -35,10 +38,11 @@ pinned by the repo's `mise.toml` unless `NK_OPT` is set. `bin/newkotlinc` is a d
 | --- | --- |
 | `ZKOTLIN_RUNTIME` | Default `--runtime`. |
 | `ZGC` | Default `--gc`. Deprecated names, read when `ZGC` is unset or empty: `ZKOTLIN_GC`, then `NEWKOTLIN_GC`. |
-| `ZGC_DIR` | Caps / `kxgc.h` / C `gc.c` tree (default: `native/gc/c`, filled by `native/gc/ensure_pkg.sh` from the pyrlyn/zgc pin). Deprecated names, read when `ZGC_DIR` is unset or empty: `ZKOTLIN_GC_DIR`, then `NEWKOTLIN_GC_DIR`. |
+| `ZGC_DIR` | Caps / `zgc.h` / C `gc.c` tree (default: `native/gc/c`, filled by `native/gc/ensure_pkg.sh` from the pyrlyn/zgc pin). Deprecated names, read when `ZGC_DIR` is unset or empty: `ZKOTLIN_GC_DIR`, then `NEWKOTLIN_GC_DIR`. |
 | `ZKOTLIN_GC_RUNTIME` | `zig` (default) or `c` — collector backend language. |
 | `ZKOTLIN_GC_ZIG_LIB_DIR` | Directory with `libgc-<name>.a` (default: `native/gc/zig/zig-out/lib`). |
 | `ZKOTLIN_GC_ZIG_WASM_LIB_DIR` | Same for `--target=wasm` and the `libgc-<name>.bc` of `--target=js` (default: `native/gc/zig/zig-out/wasm32-wasi/lib`). |
+| `ZKOTLIN_ARC_LIB_DIR` | Directory with `libzkarc.a` and `libzkarc-lc.a` for `--memory=arc` (default: `compiler/runtime/arc/zig-out/lib` next to the runtime; `bin/zkotlinc` builds it there). |
 | `ZKOTLIN_MIMALLOC_DIR` | Where to find `libmimalloc`. |
 | `NK_CC`, `NK_OPT` | Default C compiler and `opt`. |
 | `NK_WASM_CC` | C compiler and linker for `--target=wasm`, C compiler for `--target=js` (default: `zig cc -target wasm32-wasi`). |
@@ -106,7 +110,8 @@ These are always on; none of them has a flag.
 ## Exit codes
 
 `zkotlinc` exits 0 on success, 1 on a compile error, a missing tool or an unsupported target,
-and 2 on a usage error or an unknown `--gc`.
+and 2 on a usage error or an unknown `--gc`. With `--arc-cycles=error` a possible reference cycle is a compile
+error (1).
 
 ## Example
 

@@ -1,10 +1,15 @@
 # GC provenance
 
 ZKotlin does not vendor collector sources. It pins [pyrlyn/zgc](https://github.com/pyrlyn/zgc)
-(Zig package name `kxgc`) in [`build.zig.zon`](build.zig.zon) by commit and content hash.
+(Zig package name `zgc`) in [`build.zig.zon`](build.zig.zon) by commit and content hash.
 
-Current pin: `5180e3625fddf86ec0a2e01efcc575c1d61318cf` (pyrlyn/zgc#14 squash-merge on main).
-`KXGC_API_VERSION` is 1.
+Current pin: `2093b2ef79b09a7bb5e6e4bd41247602877233d8` (pyrlyn/zgc#41, "Elide disabled Perceus generational
+paths at compile time"). The package name is `zgc`. `ZGC_API_VERSION` is 1.
+
+This commit is 14 commits ahead of zgc#26 (`1688920`) and behind it by none, so the epoch page bitmap covers
+the 48-bit user addresses of Linux aarch64. It also contains the API rename (zgc#34) and the perceus region
+work that #276 left off `epoch48-fix` because it enlarged wasm modules. The size gate for that enlargement
+is `compiler/tests/wasm/size-budget.txt`, set from the measurements on this pin.
 
 ## Why a Zig package, not a git submodule
 

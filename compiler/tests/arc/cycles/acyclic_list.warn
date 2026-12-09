@@ -1,0 +1,1 @@
+acyclic_list.kt: warning: Cell can form a reference cycle (links: Cell.next). --memory=arc never frees a cycle: hold one link in a WeakReference or set it to null when done (--arc-cycles=allow hides this)

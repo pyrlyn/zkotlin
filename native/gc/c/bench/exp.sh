@@ -1,5 +1,5 @@
 #!/bin/bash
-# GC experiment benchmarks: max GC pause (KX_GC_STATS=1) and peak RSS (/usr/bin/time -l), median of RUNS
+# GC experiment benchmarks: max GC pause (ZGC_STATS=1) and peak RSS (/usr/bin/time -l), median of RUNS
 # (default 3) interleaved runs per variant, for the GC micros and the cycles / lru cases.
 #   bench/gc/exp.sh [label ...]     (default: default epoch-base epoch)
 # Labels: default | epoch (this tree's compiler/gc) | epoch-base (EPOCH_BASE_GC_DIR, default
@@ -26,7 +26,7 @@ for c in $cases; do
   for r in $(seq "$runs"); do
     for l in $labels; do
       b="$tmp/$l.$c"
-      o=$( { env BENCH_DATA=data/words.txt KX_GC_STATS=1 ${EXP_ENV:-} /usr/bin/time -l "$b" >/dev/null; } 2>&1 )
+      o=$( { env BENCH_DATA=data/words.txt ZGC_STATS=1 ${EXP_ENV:-} /usr/bin/time -l "$b" >/dev/null; } 2>&1 )
       echo "$o" | grep -oE 'pause_max=[0-9.]+' | cut -d= -f2 >> "$tmp/$l.$c.pause"
       echo "$o" | awk '/maximum resident set size/ {printf "%.1f\n", $1/1048576}' >> "$tmp/$l.$c.rss"
     done

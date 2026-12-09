@@ -46,7 +46,7 @@ suite `cycles`), `lru`, wide graph (`wide_graph_churn`). A full run takes a few 
   measured with a monotonic `Timer` (std's `std.time.Timer` no longer exists in Zig 0.17, so the harness
   has a tiny `clock_gettime` equivalent) and used only if a program prints no `nanos=`.
 - **peak RSS**: `ru_maxrss` from `wait4` for the child (same source as `/usr/bin/time -l`).
-- **max pause**: `pause_max` from the collector's `gc-stats:` line (`KX_GC_STATS=1`, every measured run).
+- **max pause**: `pause_max` from the collector's `gc-stats:` line (`ZGC_STATS=1`, every measured run).
 
 Single runs can be far off on a loaded machine (one run here saw 42.9 MiB where the median is 22.6), so
 use at least 5 runs; the load average is printed with each benchmark.

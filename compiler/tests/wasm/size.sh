@@ -1,6 +1,6 @@
 #!/bin/bash
 # Size regression tests for --target=wasm: module size budgets, libc code that must stay out of every module and
-# functions that must stay out of line or small (size-budget.txt), plus the KX_GC_STATS=1 report line. Needs Zig 0.17.1 and node. Exits 1 on any failure.
+# functions that must stay out of line or small (size-budget.txt), plus the ZGC_STATS=1 report line. Needs Zig 0.17.1 and node. Exits 1 on any failure.
 cd "$(dirname "$0")/../../.."
 root=$PWD; d=compiler/tests/wasm
 NKC=${NKC:-$root/compiler/build/zkotlinc.kexe}
@@ -34,7 +34,7 @@ else
     if [ -z "$hit" ]; then echo "PASS forbid $re"; else echo "FAIL forbid $re: linked $hit"; fail=1; fi
   done < "$d/size-budget.txt"
   # The GC report is formatted without printf; keep its format (bench/gc/micro.sh parses it).
-  st=$(KX_GC_STATS=1 node --no-warnings "$root/bench/wasm/run.mjs" "$out/names.wasm" 2>&1 >/dev/null)
+  st=$(ZGC_STATS=1 node --no-warnings "$root/bench/wasm/run.mjs" "$out/names.wasm" 2>&1 >/dev/null)
   if printf '%s\n' "$st" | grep -qE '^gc-stats: gc=perceus collections=[0-9]+ reclaimed=[0-9]+ pause_total=[0-9]+\.[0-9]{3} pause_max=[0-9]+\.[0-9]{3} pause_p50=[0-9]+\.[0-9]{3} pause_p99=[0-9]+\.[0-9]{3}$'
   then echo "PASS gc-stats line"; else echo "FAIL gc-stats line: $st"; fail=1; fi
 fi

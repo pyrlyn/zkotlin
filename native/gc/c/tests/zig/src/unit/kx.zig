@@ -1,10 +1,10 @@
-//! Shared pieces of the Zig GC unit tests: the C interface (kxgc.h via @cImport), libc output, a CHECK
-//! counter and the capability arguments the runner passes (they were #ifdef KX_CAP_* in the C tests).
+//! Shared pieces of the Zig GC unit tests: the C interface (zgc.h via @cImport), libc output, a CHECK
+//! counter and the capability arguments the runner passes (they were #ifdef ZGC_CAP_* in the C tests).
 const std = @import("std");
 pub const c = @cImport({
     @cInclude("stdio.h");
     @cInclude("stdlib.h");
-    @cInclude("kxgc.h");
+    @cInclude("zgc.h");
 });
 pub const CNT_MASK: u64 = 0xffffffff;
 pub const COLOR_SHIFT: u6 = 32;

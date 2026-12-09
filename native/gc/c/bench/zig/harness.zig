@@ -1,7 +1,7 @@
 //! Shared harness for the ZKotlin GC regression benchmarks: compiles a ZKotlin benchmark program with
 //! bin/zkotlinc for one `--gc`, runs it N times (fork/execve, wait4 rusage for peak RSS), times every run
 //! with a monotonic Timer, and parses the program's `nanos=` and the collector's `gc-stats:` line
-//! (KX_GC_STATS=1). Zig std + libc only.
+//! (ZGC_STATS=1). Zig std + libc only.
 const std = @import("std");
 const c = std.c;
 const builtin = @import("builtin");
@@ -148,7 +148,7 @@ fn median(a: std.mem.Allocator, xs: []const f64) !f64 {
     return if (v.len % 2 == 1) v[v.len / 2] else (v[v.len / 2 - 1] + v[v.len / 2]) / 2;
 }
 
-/// Compiles `b.source` for `gc` and measures it: one warm-up run, then `cfg.runs` runs with KX_GC_STATS=1.
+/// Compiles `b.source` for `gc` and measures it: one warm-up run, then `cfg.runs` runs with ZGC_STATS=1.
 /// Every metric is the median over the runs.
 pub fn measure(a: std.mem.Allocator, cfg: Config, b: Bench, gc: []const u8) !Measured {
     const out_dir = try std.fmt.allocPrint(a, "{s}/compiler/build/zigbench", .{cfg.root});
@@ -178,7 +178,7 @@ pub fn measure(a: std.mem.Allocator, cfg: Config, b: Bench, gc: []const u8) !Mea
     const ps = try a.alloc(f64, cfg.runs);
     var have_pause = true;
     for (0..cfg.runs) |i| {
-        const r = try spawn(a, &.{exe}, &.{"KX_GC_STATS=1"}, run_cwd);
+        const r = try spawn(a, &.{exe}, &.{"ZGC_STATS=1"}, run_cwd);
         if (!r.exit_ok) {
             std.debug.print("\n[{s}] {s} run failed:\n{s}\n", .{ b.name, gc, r.output });
             return error.RunFailed;

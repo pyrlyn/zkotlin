@@ -1,6 +1,6 @@
 // A root scanned black by an earlier slice survives a bounded step in the buffer; its last reference then goes
 // away, and releasing its fields buffers enough roots to run the next step while the object is half released.
-// Run with a small KX_GC_BUDGET_US under ASan.
+// Run with a small ZGC_BUDGET_US under ASan.
 class N(var next: N?, var a: N?, val items: ArrayList<N>?, val v: Long)
 fun bump(t: N, x: N) { t.a = x; t.a = null }
 fun fill(t: N, keep: ArrayList<N>, n: Int) {

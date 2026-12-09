@@ -5,27 +5,27 @@
 #include <stdio.h>
 #include <stdint.h>
 #include <string.h>
-#include "kxgc.h"
+#include "zgc.h"
 
 static int fails;
 #define CHECK(c) do { if (!(c)) { fprintf(stderr, "FAIL %s:%d: %s\n", __FILE__, __LINE__, #c); fails++; } } while (0)
 
-typedef struct Obj { uint64_t hdr; KxVTab *vt; int64_t val; } Obj;
+typedef struct Obj { uint64_t hdr; ZgcVTab *vt; int64_t val; } Obj;
 static int64_t freed;
 
 static void obj_free(void *p) { freed++; rt_free_trace(p, sizeof(Obj)); }
-static void obj_trav(void *p, kx_visit_fn f) { (void)p; (void)f; }
+static void obj_trav(void *p, zgc_visit_fn f) { (void)p; (void)f; }
 static void obj_relo(void *p) { (void)p; }
 static void obj_rel(void *p) {
     if (!p) return;
     Obj *o = p;
     uint64_t c1 = o->hdr - 1;
-    if ((c1 & KX_CNT_MASK) != 0) { o->hdr = c1; return; }
+    if ((c1 & ZGC_CNT_MASK) != 0) { o->hdr = c1; return; }
     o->hdr = c1;
     obj_relo(p);
     obj_free(p);
 }
-static KxVTab vt = { obj_rel, obj_trav, obj_relo, obj_free, NULL };
+static ZgcVTab vt = { obj_rel, obj_trav, obj_relo, obj_free, NULL };
 
 int c_epoch_smoke_main(void) {
     printf("c-smoke gc=%s\n", rt_gc_name());
