@@ -12,10 +12,11 @@
         "ensure_pkg.sh",
     },
     .dependencies = .{
-        // pyrlyn/zgc#14 squash-merge on main (5180e36).
+        // Branch epoch48-fix of pyrlyn/zgc (37267d2): zgc#14 (5180e36) plus the 48-bit address fix of the epoch
+        // page bitmap for Linux aarch64 (zgc#18, zgc#26) and the stub its new test compiles. See PROVENANCE.md.
         .kxgc = .{
-            .url = "git+https://github.com/pyrlyn/zgc#5180e3625fddf86ec0a2e01efcc575c1d61318cf",
-            .hash = "kxgc-0.1.0-qQGyHj-NBgBNIKpm_Z6MfoQofQv4RxdvTBaBg2mfAPnu",
+            .url = "git+https://github.com/pyrlyn/zgc#37267d2887984ac52f228efaed5e923286e4cb4a",
+            .hash = "kxgc-0.1.0-qQGyHoKrBgDhMW-ImuGQ60GyhtL1vk1WQWGnI9ErKTBx",
         },
     },
 }

@@ -148,7 +148,7 @@ Then copy the NewKotlin rows into `bench/table.md`.
 
 In-progress items are marked as such; numbers are only those already committed or in open PRs.
 
-- **GC (C):** all collectors but `compact` (Zig only, `native/gc/zig/src/compact.zig`) are C (`native/gc/c/{perceus,incremental,epoch,rc}/gc.c`, shared `common/*.inc`, API `kxgc.h`). Pinned [pyrlyn/zgc](https://github.com/pyrlyn/zgc) package (`native/gc/build.zig.zon`, zgc#14 squash-merge `5180e36`); git submodule and vendored collector sources removed.
+- **GC (C):** all collectors but `compact` (Zig only, `native/gc/zig/src/compact.zig`) are C (`native/gc/c/{perceus,incremental,epoch,rc}/gc.c`, shared `common/*.inc`, API `kxgc.h`). Pinned [pyrlyn/zgc](https://github.com/pyrlyn/zgc) package (`native/gc/build.zig.zon`, zgc#14 plus the Linux aarch64 address fix, branch `epoch48-fix` `37267d2`); git submodule and vendored collector sources removed.
 - **Epoch collector:** #147 (short adaptive logs) is merged: `cyclic_garbage` peak RSS 22.6 -> 4.1 MiB.
   `epoch` is the default collector (Polar Quest, #161); the old default is now `perceus`.
   GC benchmark re-run: #148 (open). Faster GC benchmark runs (build cache, parallel builds, opt-in skip of slow
@@ -186,3 +186,12 @@ In-progress items are marked as such; numbers are only those already committed o
   `@SymbolName` / `COpaquePointer` for stock Kotlin/Native. Opt-in `--strings`, `--structs`, `--callbacks`
   cover `const char *`, struct views / by-value through a C shim, and synchronous callbacks; both generators
   emit the same text. Default output without those flags is unchanged.
+- **ARC mode** (`--memory=arc`, `compiler/docs/arc.md`): reference counting with no collector, as a mode next to
+  `--gc=...` (unchanged, still the default). Own runtime in Zig (`compiler/runtime/arc`, `libzkarc.a`) behind a
+  versioned C ABI (`zkarc.h`): `WeakReference<T>`, `StableRef<T>`, thread-safe strong and weak handles, objects
+  confined to the owner thread. Cycles are never collected: `--arc-cycles=warn|error|allow` reports classes that
+  can form one, `--leak-check` what is left. `--arc-opt` is a separate IR pass that removes cancelling
+  retain/release pairs, also across basic blocks (236 of 4,727 retains on the test corpus). Tests: `compiler/tests/arc/run.sh` (all 334
+  golden and leak tests pass under ARC with the same output; 13 that build cycles on purpose leak and are listed).
+  Measured against `rc` and `epoch`: `bench/results/arc/`. Not done: Kotlin threads, moving a
+  count in `ArcOpt` (it only cancels pairs).

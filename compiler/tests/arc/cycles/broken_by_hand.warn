@@ -1,0 +1,2 @@
+broken_by_hand.kt: warning: lambda, Button can form a reference cycle (links: lambda.$outer, Button.onClick). --memory=arc never frees a cycle: hold one link in a WeakReference or set it to null when done (--arc-cycles=allow hides this)
+broken_by_hand.kt: warning: Loop can form a reference cycle (links: Loop.me). --memory=arc never frees a cycle: hold one link in a WeakReference or set it to null when done (--arc-cycles=allow hides this)

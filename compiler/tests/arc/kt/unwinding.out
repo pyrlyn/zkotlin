@@ -1,0 +1,10 @@
+caught boom a, freed
+finally freed
+after try: freed
+rethrow: boom deep uses=61 alive
+loops kept: 14
+closure: 1 2 alive
+closure list: 9
+closure dropped: freed
+weak self: owner 0 then gone
+repeated: 2500

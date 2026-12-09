@@ -1,0 +1,3 @@
+leak-check: class Button live=1
+leak-check: class lambda live=1
+leak-check: object live=2

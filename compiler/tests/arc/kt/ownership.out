@@ -1,0 +1,15 @@
+weak of a dead local: freed
+returned local: alive returned
+returned local after last use: freed
+self-assign: alive 3
+self-assign after last use: freed
+aliases: alive 4
+aliases after last use: freed
+field holds: alive
+field overwritten: freed
+field self-assign: 7
+graph: alive alive 0
+graph released: freed freed
+early return: freed freed
+borrowed parameter: alive:8
+repeated calls freed: 20000
