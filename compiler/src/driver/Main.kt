@@ -322,7 +322,8 @@ private fun compile(args: Array<String>) {
     if (arc && !reportArcCycles(input, o.arcCycles ?: "warn")) { exit(1); return }
     val ir = if (arc && o.arcOpt != "off") {
         val (optimized, st) = arcOptimize(lowered)
-        if (o.arcOpt == "report") fprintf(stderr, "arc-opt: removed %d retain/release pairs (%d retains, %d releases before)\n", st.pairs, st.retains, st.releases)
+        if (o.arcOpt == "report") fprintf(stderr, "arc-opt: removed %d retains and %d releases, %d of the retains across basic blocks (%d retains, %d releases before)\n",
+            st.removedRetains, st.removedReleases, st.acrossBlocks, st.retains, st.releases)
         optimized
     } else lowered
     if (onlyIr) { writeFile(output, ir); return }
