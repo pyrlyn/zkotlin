@@ -1,0 +1,1 @@
+parent_child.kt: warning: Child, Parent can form a reference cycle (links: Parent.children). --memory=arc never frees a cycle: hold one link in a WeakReference or set it to null when done (--arc-cycles=allow hides this)

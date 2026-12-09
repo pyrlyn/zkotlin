@@ -9,6 +9,7 @@ internal fun NativeBackend.releaseFn(t: Ty): String? = when (t) {
     is Ty.MapTy -> "@rt_map_release"
     is Ty.Iface, is Ty.NBox -> "@rt_release_dyn"
     Ty.SB -> "@rt_sb_release"
+    Ty.Weak -> "@rt_weak_release"
     Ty.Str -> "@rt_str_release"
     is Ty.Arr -> "@rt_arr_release"
     else -> null
@@ -16,6 +17,7 @@ internal fun NativeBackend.releaseFn(t: Ty): String? = when (t) {
 
 internal fun NativeBackend.retain(v: String, t: Ty) = emit("call void @${when {
     t.hasPrefixRc -> "rt_hdr_retain"
+    t == Ty.Weak -> "rt_weak_retain"
     !deferredRc -> "rt_retain"
     t is Ty.Cls && t.name !in poly -> if (t.name in cyclic) "rt_gc_log_inc" else "rt_retain"
     t is Ty.Cls || t is Ty.Iface -> "rt_retain_dyn"   // class instance of unknown dynamic class

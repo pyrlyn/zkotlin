@@ -12,7 +12,8 @@
         "ensure_pkg.sh",
     },
     .dependencies = .{
-        // pyrlyn/zgc#41 exact candidate (2093b2e) for WASM size/performance validation.
+        // pyrlyn/zgc#41 (2093b2e): the renamed zgc package, ahead of the 48-bit page bitmap (zgc#26).
+        // See PROVENANCE.md. Wasm module budgets in compiler/tests/wasm/size-budget.txt match this pin.
         .zgc = .{
             .url = "git+https://github.com/pyrlyn/zgc#2093b2ef79b09a7bb5e6e4bd41247602877233d8",
             .hash = "zgc-0.1.0-qQGyHu3fBwCK6hwwnBtrTIn5_saXnY5Ksi_rHUNV-zx-",

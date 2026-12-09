@@ -1,0 +1,4 @@
+leak-check: class Parent live=1
+leak-check: class Child live=3
+leak-check: object live=4
+leak-check: ArrayList live=1

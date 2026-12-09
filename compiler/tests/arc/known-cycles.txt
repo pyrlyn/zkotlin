@@ -1,0 +1,17 @@
+# Existing tests whose programs build reference cycles and drop them. --memory=arc has no cycle collector, so
+# these leak under it by design (the tracing collectors free them). compiler/tests/arc/run.sh requires each one
+# to still leak and still be reported at compile time, and every other test to end with nothing live.
+# <directory under compiler/>/<test name>
+tests/builder_inference_local_class_self
+tests/cycles_through_arrays
+tests/cycles_through_lists
+tests/cycles_through_maps
+tests/delegation_by
+tests/leaks_lambdas_coroutines
+tests/leaks_return_paths
+tests/top_level_backing_field
+tests/leaks/borrowed_field_locals
+tests/leaks/cycles
+tests/leaks/dlist
+tests/leaks/lambdas
+tests/leaks/regions_cyclic
