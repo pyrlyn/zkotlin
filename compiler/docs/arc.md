@@ -6,7 +6,8 @@ An object is destroyed by the release that drops its last strong reference, on t
 
 The collector modes (`--gc=epoch`, `perceus`, `incremental`, `compact`, `rc`) are unchanged and remain the
 default. ARC is a separate mode with its own runtime; it does not go through the pyrlyn/zgc collectors, and
-nothing Kotlin-specific was added to them.
+nothing Kotlin-specific was added to them. How this mode relates to Apple's ARC, to Kotlin/JVM, to
+Kotlin/Native, and to those collectors is in [Comparison with Apple ARC](#comparison-with-apple-arc).
 
 ## Why a separate mode
 
@@ -333,4 +334,184 @@ size, build time, run time, peak RSS, and the per-operation latencies and releas
 What these support: ARC costs the same as `--gc=rc` in time and size (the program's counting code is the same;
 the differences between the two are within the noise of this machine), and less than `epoch` in binary size and
 in tail latency on this workload. What they do not support: any claim on cyclic data, where ARC leaks and
-`epoch` does not (`cycles`), or on other machines and operating systems, which were not measured.
+`epoch` does not (`cycles`), or on other machines and operating systems, which were not measured. They are also
+not a measurement of Swift, Objective-C, HotSpot, or Kotlin/Native. That comparison is qualitative and is the
+next section.
+
+## Comparison with Apple ARC
+
+Apple's ARC and zkotlin's `--memory=arc` are the same idea: the compiler inserts the retains and the releases,
+and an object dies when its strong count hits zero. The implementations diverge on atomics, on threads, on
+weak and unowned references, and on cycles. Kotlin/JVM and current Kotlin/Native do not count references at
+all. They trace. This section describes those mechanisms. It adds no timings. The only numbers in this file
+are the zkotlin-versus-zkotlin results above.
+
+### How reference counting works
+
+**Swift.** A class instance has three counts, stored as described in the Swift runtime (`RefCount.h`):
+
+| Count | Role |
+| --- | --- |
+| Strong | Keeps the object alive. At zero, `deinit` runs. |
+| Unowned | Outstanding `unowned` references. The allocation is freed when this count hits zero, which is after `deinit`. |
+| Weak | Outstanding `weak` references. They do not keep the object alive. They keep a side table until they are gone. |
+
+Strong and unowned counts share one atomic word in the object header. The first `weak` reference allocates a
+side-table entry and the object never goes back to the inline word. A `weak` variable points at that entry, so
+a load after destruction reads `nil` instead of a reused address. An `unowned` load after `deinit` has started
+traps (`swift_abortRetainUnowned`). `unowned(unsafe)` does not check and does not zero. The compiler inserts
+`swift_retain` / `swift_release` and deletes pairs it can prove cancel, the same kind of cleanup `ArcOpt` does
+for this compiler.
+
+Every retain and release of a Swift class instance is an atomic update of that word, or of the side table once
+one exists. Class instances may be used from any thread, so the count has to be atomic even when a particular
+object never actually crosses threads. Cores that retain the same object serialize on one cache line. This file
+does not quote a cycle cost for that update.
+
+**Objective-C ARC.** The compiler inserts `objc_retain`, `objc_release`, and `objc_autorelease`. The runtime
+count is atomic for the same reason. `weak` is zeroing and goes through the runtime's side table.
+`__unsafe_unretained` is a raw pointer: it does not retain, it does not zero, and it does not trap. Objective-C
+has no checked `unowned`. A `nonatomic` property skips the lock around the setter; the retain and the release
+inside it are still the atomic runtime calls. A strong cycle is a leak. There is no cycle collector.
+
+**zkotlin `--memory=arc`.** The ownership rules above are the compiler's half of the same design (borrowed
+parameters, release at last use, moves, a retain on a store). The runtime half is smaller, because the Kotlin
+subset this compiler implements has one owner thread:
+
+- The strong count in the object header is an ordinary 32-bit word. Only the owner thread updates it. It is
+  not an atomic.
+- Atomics appear only on the control block, and only after the first `WeakReference` or `StableRef`. That
+  block holds the strong-handle count and the weak count. Objects that never take either pay no extra
+  allocation and no atomic.
+- There is no `unowned` and no `unowned(unsafe)`. The non-owning reference is `WeakReference<T>`, and it
+  zeroes.
+- A cycle of strong references leaks. The compiler reports classes that can form one (`--arc-cycles`). The
+  programmer breaks it with a `WeakReference` or by storing `null`. Apple's other tool for this, `unowned`,
+  is not in this mode.
+
+**zkotlin's collectors, which are the default.** `--memory=arc` is off unless the command line asks for it.
+`bin/zkotlinc` with no memory flag links a pyrlyn/zgc collector (`native/gc/PROVENANCE.md`). The names and
+what they actually do:
+
+| `--gc` | What the mutator does | When memory comes back | Cycles |
+| --- | --- | --- | --- |
+| `epoch` (native default; alias `default`) | Possibly-cyclic objects: append `rt_gc_log_inc` / `rt_gc_log_dec`. The header count is not updated on that path. Acyclic objects: inline `rt_retain` / release. Field stores into a traced object are release stores plus `rt_gc_write_barrier`. | A background collector applies the log and frees at a zero count, or after it validates a garbage cycle. | Collected on that background thread. |
+| `perceus` | Inline reference counting. | The release that hits zero frees the object. A synchronous cycle collector (trial deletion) reclaims garbage cycles. | Collected on the mutator. |
+| `incremental` | Inline reference counting. | The release that hits zero frees the object. Cycle collection runs in budgeted steps. | Collected in those steps. |
+| `compact` | Inline reference counting. Zig runtime only. | The release that hits zero frees the object. A small synchronous cycle collector reclaims garbage cycles. | Collected on the mutator. |
+| `rc` | Inline reference counting. | The release that hits zero frees the object. | Leak. No weak references. |
+
+`epoch` needs a thread. `--target=wasm` therefore defaults to `perceus`, and `--target=js` rejects `epoch`
+(default `compact`, or `rc` when the program allocates nothing the compiler treats as cyclic). The JVM target
+links `perceus` as C. Boehm (bdwgc) is not one of these names. The old `--gc=boehm` (reference counting plus
+bdwgc for cycles) survives only as a benchmark baseline under `bench/gc/third_party/boehm`.
+
+### Deterministic deallocation and `deinit`
+
+**Swift.** `deinit` runs on the thread that dropped the last strong reference, inside that release, before the
+caller continues. Weak loads then return `nil`. With no outstanding `unowned` reference the allocation is
+freed at the end of `deinit`. While any `unowned` reference remains, the allocation stays so that a later
+`unowned` load traps instead of observing a new object at the same address, and it is freed when that count
+hits zero. The side table stays until the last weak reference is gone. A local's release is where the compiler
+ends that strong reference. `withExtendedLifetime` is the tool that forces a later point.
+
+**Objective-C.** `dealloc` runs inside the `objc_release` that hits zero, on that thread. An autoreleased
+object skips that moment: the release runs when the enclosing autorelease pool pops, on the thread that pops
+it. A returned object often takes that path (`objc_autoreleaseReturnValue`), so `dealloc` follows the pool,
+which on an AppKit or UIKit thread is typically the run loop, later than the source line that last mentioned
+the object. The delay is fixed by the pool, not by a heap heuristic.
+
+**zkotlin `--memory=arc`.** There is no `deinit` hook. Destruction is the release of the fields and the free
+of the block, and it happens inside the release that drops the last strong reference, on the owner thread,
+before that release returns. A deep graph is walked iteratively and still finishes inside that outermost
+release. Weak references are cleared before fields are released. The allocation does not linger for an unowned
+count, because there is no unowned count. The control block lingers until the last weak reference or handle
+record is gone, so a weak load reads `null` even if the address has been reused.
+
+Two delays are part of the mode, and both are spelled out above rather than chosen by a collector:
+
+- The last strong handle is released on a thread that is not the owner. The object is queued and destroyed on
+  the owner thread at the next `arcDrain()`, at the next handle or weak reference created there, or at exit.
+- Top-level properties are released at exit only under `--leak-check`. After an uncaught exception the objects
+  of the unwound frames are still live at exit.
+
+There is no autorelease pool. A returned value is an owned +1.
+
+**Kotlin/JVM.** An object becomes garbage when a collection proves it is unreachable from the roots, which is
+after the last use and at a time the program does not choose. `finalize` is not a destructor schedule.
+`Cleaner` runs after the collector, on the cleaner's thread. Deterministic cleanup is `use` / `close`.
+
+**Kotlin/Native today.** The memory manager in current Kotlin/Native, including 2.4.21 (the version this
+repository uses to build `zkotlinc`), is a tracing collector. An object is reclaimed when a collection finds
+it unreachable, not when the last local ends. Weak references are cleared as part of that collection.
+`kotlin.native.internal.GC.collect()` runs a collection and waits for it; it does not run a per-object
+destructor at a source location. The previous manager counted references and was removed in Kotlin 1.9.20.
+The tracing manager has been the default since Kotlin 1.7.20.
+
+**zkotlin's collectors.** Under `epoch`, the mutator's release of a possibly-cyclic object appends a log
+entry. The object is freed later, when the background collector applies a decrement that brings the count to
+zero, or when that collector validates a garbage cycle the object belongs to. Under `perceus`, `incremental`,
+`compact`, and `rc`, an acyclic object's storage is freed inside the release that hits zero, as in
+`--memory=arc`. A cycle survives that release. `perceus` and `compact` then look for it synchronously,
+`incremental` in budgeted steps, `epoch` on its background thread. `rc` leaves it.
+
+### Kotlin's tracing collectors, and what zkotlin runs
+
+**Kotlin/JVM** uses the host JVM's collector. Kotlin does not ship one. On HotSpot, the usual JVM:
+
+| Collector | Shape |
+| --- | --- |
+| G1 | The default since JDK 9. Generational. Concurrent marking, stop-the-world evacuation of regions. |
+| Parallel | Throughput collector. The mutator is stopped for the collection. |
+| Serial | Single-threaded stop-the-world collector. |
+| ZGC | Concurrent, low-pause. Generational mode is the default mode of ZGC since JDK 21. G1 remains the JVM's default collector. |
+| Shenandoah | Concurrent, low-pause, in the OpenJDK builds that include it. |
+
+All of these trace from roots. A cycle is ordinary garbage. None of them updates a count at a store.
+
+**Kotlin/Native** (the [memory-manager documentation](https://kotlinlang.org/docs/native-memory-manager.html),
+matching the 2.4 line) keeps one shared heap, and any thread may use an object. The collector is a concurrent
+mark-and-sweep and does not split the heap into generations. Since Kotlin 2.4.0 the default algorithm is CMS
+(concurrent mark). `kotlin.native.binary.gc` also selects `pmcs` (parallel mark, concurrent sweep), `stwms`
+(stop-the-world mark-and-sweep), and `noop`. Marking runs on the GC thread, on the mutator threads, and on
+optional marker threads. By default the mark phase runs while application threads continue. This is the
+collector behind a program compiled by upstream `kotlinc-native`. It is not the collector behind a program
+compiled by `zkotlinc`.
+
+**What `zkotlinc` does today:**
+
+- A native binary links the pinned pyrlyn/zgc collector. The default is `epoch` (deferred reference counting
+  plus a background cycle collector), not a tracing mark-and-sweep and not `--memory=arc`.
+- `--target=wasm` links `perceus`. Objects live in the module's linear memory. The engine's collector is not
+  involved.
+- `--target=js` links `compact` or `rc`, lowered to JavaScript with the rest of the program, and manages an
+  `ArrayBuffer` heap. That is the Zig collector, not the JS engine's collector. `epoch` is rejected because it
+  needs a thread.
+- `--target=jvm` links `perceus` compiled as C. Pointers are `long`s into native memory, accessed through
+  `Unsafe` ([jvm.md](../../docs/jvm.md)). HotSpot's collector traces the JVM objects the backend allocates. It
+  does not trace the Kotlin objects in that native heap; `perceus` does.
+- `--target=dotnet` (the experimental scalar slice) links no collector and no C runtime
+  ([dotnet-memory.md](dotnet-memory.md)).
+- `--memory=arc` links `compiler/runtime/arc` and no zgc collector. Native only.
+
+### Where each approach wins
+
+No benchmark in this repository runs Swift, Objective-C, HotSpot, and Kotlin/Native against `zkotlinc`. The
+table is the consequence of the mechanisms above. The one measured comparison is
+[Measurements](#measurements): `--memory=arc`, `--gc=rc`, and `--gc=epoch` on one Apple M3 Max.
+
+| | Apple ARC (Swift / ObjC) | Kotlin/JVM tracing | Kotlin/Native tracing | zkotlin `--memory=arc` | zkotlin `epoch` (native default) |
+| --- | --- | --- | --- | --- | --- |
+| Latency | No collection pause. Each retain and release is an atomic update, and destroying a large graph runs on the releasing thread before `deinit` returns. ObjC autorelease moves `dealloc` to the pool drain. | The mutator stops for evacuation (G1, Parallel, Serial) or for a short coordination point (ZGC, Shenandoah). No per-store atomic count. | CMS mark runs alongside the mutator by default; a safepoint remains. The heap is not generational, so a collection considers the whole heap. | No collector thread. The header update is a plain decrement on the owner thread. A large drop finishes inside the release, on that thread. Atomics are paid only for handles and weak references. | The mutator appends a log for cyclic objects and keeps running. The free happens on the collector thread. The log and the collector are their own cost. |
+| Throughput | A retain and a release on every reference that escapes, including stores. Cheap when pointer traffic is low and the live set is large, because nothing scans that set. | A collection scans what is still reachable. Generational collectors (G1, and ZGC's generational mode) spend that scan on the objects that survived, which suits a high rate of short-lived garbage. | The same tracing tradeoff, without a young generation: long-lived data is visited by the mark. | The counting code is the same as `--gc=rc`. On the published `latency` and `bigheap` runs, arc and rc are close to each other and ahead of `epoch` on that one machine. | Inline counting for acyclic objects, a log plus a background cycle collector for the rest. The mutator does not walk a garbage cycle to free it. |
+| Footprint | A count word in every object, plus a side table once any `weak` reference exists. A leaked cycle stays for the process lifetime. Immediate free returns acyclic garbage at the release, so the high-water mark tracks the live data. | No per-object count traffic. Mark metadata and spare heap so allocation can run ahead of the next collection. Cycles are reclaimed. | Same tracing overhead. One space, so there is no separate nursery to keep small. | A count word in every object. A control block only if the object is weakly referenced or handed out with `StableRef`. Cycles leak; the `cycles` row above is that leak against `epoch` on one program (arc 155.9 MiB, rc 140.2 MiB, epoch 29.6 MiB). | Cyclic garbage can be reclaimed, and it stays allocated until the collector runs, so the high-water mark includes that lag. Acyclic objects return their memory at the release. |
+| Cycles | Leak. Broken with `weak` or `unowned` (Swift) or with `weak` / `__unsafe_unretained` (ObjC). | Reclaimed. A cycle is unreachable, so it is garbage. | Reclaimed the same way. | Leak. Reported at compile time. Broken with `WeakReference` or `null`. There is no `unowned`. | Reclaimed by the background cycle collector. `perceus` and `compact` do it synchronously, `incremental` in steps, `rc` not at all. |
+| Swift / ObjC interop | This is the native protocol of both languages. A Swift reference and an Objective-C reference cooperate through retains, releases, and the autorelease bridge. | A JNI or JNA boundary. The JVM collector does not share a retain count with ARC. | Exported classes are visible to ObjC. The exporter keeps the Kotlin object reachable while ObjC holds the wrapper, and the tracing collector frees it later. There is no shared Apple retain count. | No Swift or ObjC importer. C keeps an object with `StableRef` / `zk_arc_handle`, an explicit counted handle that any thread may retain and release. It is not an `objc` pointer. | No Swift or ObjC importer. C is given a raw pointer and no lifetime contract. |
+| Predictability | Destruction order is the order of the releases the compiler emitted, on the thread that ran them, with autorelease as the deliberate deferral. The same program and the same pool produce the same order. | Reclamation follows a heap heuristic. `System.gc()` is a request. Cleanup that must run at a known point is `use` / `close`. | Reclamation follows memory pressure or a timer, or `GC.collect()`. Weak references clear during that collection, not at the last use. | Destruction order is the order of releases, on the owner thread, inside the release. The same program, input, and flags give the same sequence, apart from the cross-thread handle queue and the exit cases documented above. | A logged release does not free. The collector's schedule sits between the last use and the free. |
+
+Apple's atomic count is the price of sharing a class instance across threads without a collector. zkotlin's
+ARC mode refuses that sharing: the object stays on the owner thread, and only a handle crosses, so the common
+retain is not atomic. The tracing collectors (HotSpot, Kotlin/Native) go the other way. Any thread may hold
+the object, and the cost moves from each store to the collections. `epoch` is the default here because it
+keeps reference counting for the acyclic case and still reclaims cycles, off the mutator's release. It does
+not give Swift's `deinit` timing, and `--memory=arc` does not give Kotlin/Native's cycle collection.
