@@ -108,7 +108,7 @@ internal fun NativeBackend.genArcBuiltin(n: String, e: CallE): Val {
     if (!arcMode) fail("WeakReference and StableRef need --memory=arc")
     fun arg(): Val = genExpr(e.args.singleOrNull() ?: fail("$n expects one argument"))
     fun typeArg(): Ty = resolve(e.typeArgs.singleOrNull() ?: fail("$n needs one type argument")).also {
-        if (it !is Ty.Cls && it !is Ty.Iface) fail("$n<$it> is not supported: only class instances can be referenced this way")
+        if (it !is Ty.Cls && it !is Ty.Iface) fail("WeakReference and StableRef hold class instances only, not $it")
     }
     return when (n) {
         "arcWeakOf" -> {
