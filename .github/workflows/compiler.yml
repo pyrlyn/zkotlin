@@ -3,6 +3,9 @@
 # (compiler/test.sh); the JVM build in mutation/jvm.
 name: compiler
 on:
+  # Re-request this workflow on a branch when a hosted macOS job is dropped for capacity
+  # (gh workflow run compiler.yml --ref <branch>). pull_request and push are unchanged.
+  workflow_dispatch:
   pull_request:
     paths: ["compiler/**", "native/gc/**", "bench/gc", "bench/wasm/**", "bin/zkotlinc", "bin/newkotlinc", "mutation/**", ".github/workflows/compiler.yml"]
   push:
