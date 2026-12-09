@@ -277,7 +277,7 @@ collectors need), LLVM `opt` and `clang` as for every native build, and the pyrl
 | Target | Runtime archive | Program |
 | --- | --- | --- |
 | macOS arm64 | Built and tested (16 tests, also under ThreadSanitizer) | Full suite run locally (`compiler/tests/arc/run.sh`) |
-| Linux arm64 | Cross-compiled; the tests ran in a Linux arm64 container | Five fixtures cross-linked with `zig cc` and run in the container; the driver itself was not run there |
+| Linux arm64 | Built and tested on the platform (16 tests, also under ThreadSanitizer) | Full suite with a cross-built compiler: CI job `linux-arm64` and `compiler/tests/linux-arm64/run.sh` (77 checks: everything but the macOS `leaks` tool) |
 | Linux x86_64 | Cross-compiled (glibc and musl) | Covered by CI (`compiler/test.sh` on `ubuntu-26.04`) |
 | macOS x86_64, Windows x86_64 and arm64 | Cross-compiled only | Not run: the compiler does not target them |
 
