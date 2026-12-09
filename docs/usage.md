@@ -23,7 +23,7 @@ pinned by the repo's `mise.toml` unless `NK_OPT` is set. `bin/newkotlinc` is a d
 | `--cflags "<flags>"` | Optimization flags for clang, split on whitespace (no shell quoting: each word is one argument). Default: `-O3 -flto`. |
 | `--opt <path>` | LLVM `opt` run on the IR before linking; see [toolchain.md](toolchain.md) for how it is found. |
 | `--no-opt` | Skip the `opt` step. |
-| `--leak-check` | Count live runtime objects and report at exit; the program exits 3 on a leak. |
+| `--leak-check` | Count live runtime objects and report at exit; the program exits 3 on a leak. With `--memory=arc` the report names the classes of the live objects. |
 | `--alloc <a>` | `mimalloc` (default), `malloc` or `pool`. |
 | `--gc <name>`, `--gc=<name>` | Collector: `epoch` / `perceus` / `incremental` / `compact` / `rc` (default `$ZGC` or `epoch`; for `--target=js`: `rc` when the program allocates no possibly cyclic object, else `compact`; js has no threads for `epoch`). Caps from `native/gc/c/<name>/`; `compact` exists only in Zig (`--gc-runtime=zig`). |
 | `--memory <gc\|arc>`, `--memory=<m>` | Memory management. `gc` (default): the collector chosen by `--gc`. `arc`: automatic reference counting with its own runtime, no collector; native target only, `--gc` and `--gc-runtime` do not apply, `--alloc` is `mimalloc` or `malloc`. See [arc.md](../compiler/docs/arc.md). |

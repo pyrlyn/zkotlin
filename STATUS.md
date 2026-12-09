@@ -191,7 +191,7 @@ In-progress items are marked as such; numbers are only those already committed o
   versioned C ABI (`zkarc.h`): `WeakReference<T>`, `StableRef<T>`, thread-safe strong and weak handles, objects
   confined to the owner thread. Cycles are never collected: `--arc-cycles=warn|error|allow` reports classes that
   can form one, `--leak-check` what is left. `--arc-opt` is a separate IR pass that removes cancelling
-  retain/release pairs (216 of 4,727 retains on the test corpus). Tests: `compiler/tests/arc/run.sh` (all 334
+  retain/release pairs, also across basic blocks (236 of 4,727 retains on the test corpus). Tests: `compiler/tests/arc/run.sh` (all 334
   golden and leak tests pass under ARC with the same output; 13 that build cycles on purpose leak and are listed).
-  Measured against `rc` and `epoch`: `bench/results/arc/`. Not done: Kotlin threads, class names in the
-  `--leak-check` report, cross-block pairs in `ArcOpt`, Kotlin/Native's `StableRef.create` spelling.
+  Measured against `rc` and `epoch`: `bench/results/arc/`. Not done: Kotlin threads, moving a
+  count in `ArcOpt` (it only cancels pairs).

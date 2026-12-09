@@ -116,7 +116,7 @@ thread. An object is destroyed by the release that drops its last reference. The
   `error` or `allow`); break them with `WeakReference<T>`. `--leak-check` reports what is still live at exit.
 - `StableRef<T>` hands an object to C for as long as C holds it; `zkarc.h` is the C side (handles and weak handles,
   safe to retain and release from any thread).
-- `--arc-opt=off` turns off the pass that removes redundant retain/release pairs; `--arc-opt=report` prints its count.
+- `--arc-opt=off` turns off the pass that removes redundant retain/release pairs; `--arc-opt=report` prints its counts.
 
 ```kotlin
 class Node(val name: String) {

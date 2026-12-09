@@ -77,21 +77,38 @@ compile time.
 ### The optimization pass
 
 Lowering already avoids most counting (borrowed parameters, moves at last use). `ArcOpt` removes what is left
-and provable inside one basic block: `retain(x) ... release(x)` with nothing in between that can release a
-reference or read a count. Between the two, `x` is held twice, so dropping both changes no count at any
-instruction that can observe one. The window is closed by any call other than a retain (a call may release
-anything), by a release of another value (it may destroy an object that holds `x`), and by any `i64` load or
-store (it may touch a count word). `x` is matched by value: two loads of a local slot whose address never
-escapes, with no store between them, are the same reference.
+and provable: `retain(x) ... release(x)` with nothing in between that can release a reference or read a count.
+Between the two, `x` is held twice, so dropping both changes no count at any instruction that can observe one.
+The window is closed by any call other than a retain (a call may release anything), by a release of another
+value (it may destroy an object that holds `x`), and by any `i64` load or store (it may touch a count word).
 
-It is checked three ways: `compiler/tests/arc/opt` pins the exact number of pairs removed and contains pairs that
-must stay (a call in between drops the only other reference; the AddressSanitizer run would see the
-use-after-free); every Kotlin fixture runs with the pass on and off and must print the same; and the whole
-golden suite runs with it on.
+The retain and the release may be in different basic blocks. The pass runs two forward analyses over the
+function's blocks, both of the kind "true on every path into the block":
 
-Measured on the 335 programs in `compiler/tests`, `compiler/tests/leaks` and `bench/kotlin`: 216 of 4,727
-retains removed (4.6%), in 38 programs. The pass is small because the lowering leaves little to remove; LLVM
-cannot remove these itself, since only the language knows a held count is not zero.
+1. What each local slot whose address never escapes holds. A load of a slot with known content is that value
+   under another name, and so is a `phi` whose incoming values are all one value: `x` is matched by value.
+2. Which retains are open (executed, window not closed). A release of the same value closes the newest one.
+
+A retain is removed only if every path from it reaches such a release with the retain still open. A retain that
+is open where a window ends (a call, a `ret`, an edge into a block that another path enters without it) stays,
+and so do its releases, which then close the windows of other retains; the analysis repeats until nothing more
+is lost that way. `if (c) retain(x) else retain(x)` followed by one release is handled by treating the retains
+of the branches as one group. A function whose block layout the pass does not recognise is optimized one block
+at a time.
+
+Not removed: a retain that is released on some paths and kept on others (that needs moving a count, not
+cancelling one), and anything across a call.
+
+It is checked three ways: `compiler/tests/arc/opt` pins the exact numbers removed, within a block and across
+blocks, and contains pairs that must stay (a call in between drops the only other reference, on one path only in
+`blocks.kt`; the AddressSanitizer run would see the use-after-free); every Kotlin fixture runs with the pass on
+and off and must print the same; and the whole golden suite runs with it on.
+
+Measured on the 335 programs in `compiler/tests`, `compiler/tests/leaks` and `bench/kotlin`: 236 of 4,727
+retains removed (5.0%), in 42 programs; 19 of them have their release in another block, in 4 programs. Working
+across blocks therefore adds little (216 were removed inside single blocks): the pass is small because the
+lowering leaves little to remove. LLVM cannot remove these itself, since only the language knows a held count is
+not zero.
 
 ## Object layout and the control block
 
@@ -141,7 +158,19 @@ proof for arbitrary programs: a cycle through `Any`-typed storage that the analy
 would be missed.
 
 At run time `--leak-check` counts every live object at exit and exits 3 if any is left, so a cycle is visible as
-live objects, not hidden: `compiler/tests/arc/cycles/*.leak` pin those counts for five small cases.
+live objects, not hidden. Under `--memory=arc` the report also names the classes of those objects (a closure is
+`lambda`), and control blocks that were never released:
+
+```
+leak-check: class Parent live=1
+leak-check: class Child live=3
+leak-check: weak reference or handle live=1
+leak-check: object allocated=4 peak=4 live=4
+leak-check: FAIL
+```
+
+A `--leak-check` build pays for this with two words in front of every object (a list of the live ones); other
+builds are unchanged. `compiler/tests/arc/cycles/*.leak` pin the report for five small cases.
 
 13 existing tests build cycles on purpose and leak under ARC by design; they are listed in
 `compiler/tests/arc/known-cycles.txt`. The other 321 end with nothing live.
@@ -184,10 +213,13 @@ include path of every `--link <file>.c`.
 | `zk_arc_weak_retain`, `zk_arc_weak_release` | any | +1 / -1 on a weak handle. |
 | `zk_arc_drain` | owner | Destroys objects whose last handle was released elsewhere. |
 | `zk_arc_stats` | any | Counters: control blocks, weak clears, deferred destructions. |
+| `zk_arc_leak_classes` | owner | `--leak-check` builds: the program's class names, for the exit report (the generated `main` calls it). |
 
-From Kotlin, `stableRefOf(x)` returns a `StableRef<T>`; `asCPointer()` is the `zk_arc_handle *` to give to C,
-`StableRef<T>(pointer).get()` turns it back, and `dispose()` releases the reference `stableRefOf` created. This
-is what stored and asynchronous C callbacks with a `user_data` argument need (`compiler/tests/arc/abi`):
+From Kotlin, `StableRef.create(x)` returns a `StableRef<T>`; `asCPointer()` is the `zk_arc_handle *` to give to
+C, `pointer.asStableRef<T>().get()` turns it back, and `dispose()` releases the reference `create` made, as in
+Kotlin/Native. (`stableRefOf(x)` and `StableRef<T>(pointer)` are the same two operations.) The type argument of
+`asStableRef` is always written out: the subset does not infer it from the expected type. This is what stored
+and asynchronous C callbacks with a `user_data` argument need (`compiler/tests/arc/abi`):
 
 ```kotlin
 external fun reg_add(fn: CPointer, user: CPointer): Int
@@ -195,13 +227,13 @@ external fun reg_add(fn: CPointer, user: CPointer): Int
 class Handler(val name: String) { var total = 0 }
 
 fun onEvent(user: CPointer, value: Int): Int {
-    val h = StableRef<Handler>(user).get()
+    val h = user.asStableRef<Handler>().get()
     h.total += value
     return h.total
 }
 
 fun register(name: String): Int {
-    val ref = stableRefOf(Handler(name))
+    val ref = StableRef.create(Handler(name))
     val slot = reg_add(staticCFunction(::onEvent), ref.asCPointer())   // C retains its own handle
     ref.dispose()
     return slot
@@ -244,7 +276,7 @@ collectors need), LLVM `opt` and `clang` as for every native build, and the pyrl
 
 | Target | Runtime archive | Program |
 | --- | --- | --- |
-| macOS arm64 | Built and tested (15 tests, also under ThreadSanitizer) | Full suite run locally (`compiler/tests/arc/run.sh`) |
+| macOS arm64 | Built and tested (16 tests, also under ThreadSanitizer) | Full suite run locally (`compiler/tests/arc/run.sh`) |
 | Linux arm64 | Cross-compiled; the tests ran in a Linux arm64 container | Five fixtures cross-linked with `zig cc` and run in the container; the driver itself was not run there |
 | Linux x86_64 | Cross-compiled (glibc and musl) | Covered by CI (`compiler/test.sh` on `ubuntu-26.04`) |
 | macOS x86_64, Windows x86_64 and arm64 | Cross-compiled only | Not run: the compiler does not target them |
@@ -257,12 +289,11 @@ collectors need), LLVM `opt` and `clang` as for every native build, and the pyrl
   them is the program's job. Cycles inside the coroutine library classes are among them
   (`leaks_lambdas_coroutines`).
 - **No Kotlin threads.** Concurrency is available only to C code, through handles.
-- **`--leak-check` names kinds, not classes** (`object live=4`). The compile-time warning names the classes.
 - **The cycle diagnostic is conservative**: it reports classes that can form a cycle, including lists and trees
   that never do.
-- **`StableRef`'s shape differs from Kotlin/Native's**: `stableRefOf(x)` and `StableRef<T>(pointer)` instead of
-  `StableRef.create(x)` and `asStableRef<T>()`.
-- **ArcOpt works inside one basic block.** A retain and its release in different blocks are left alone.
+- **`asStableRef<T>()` needs its type argument**; Kotlin/Native can infer it from the expected type.
+- **ArcOpt cancels counts, it does not move them.** A retain that is released on some paths only stays, and no
+  pair is removed across a call.
 
 ## Tests
 
