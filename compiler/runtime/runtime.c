@@ -44,6 +44,8 @@ __attribute__((destructor)) static void rt_leak_report(void) {
     if (bad) _exit(3);
 }
 void rt_leak_obj(int64_t d) { LK(LK_OBJ, d); }
+/* --memory=arc: its runtime names the classes of the live objects ahead of the report above. */
+void rt_leak_line(const char *what, const char *name, int64_t live) { fprintf(stderr, "leak-check: %s%s live=%lld\n", what, name, (long long)live); }
 #else
 #define LK(k, d) ((void)0)
 #endif

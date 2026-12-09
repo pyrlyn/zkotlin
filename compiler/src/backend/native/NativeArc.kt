@@ -17,6 +17,12 @@ class ArcCycle(val classes: List<String>, val fields: List<String>, val line: In
 /** The possible cycles of the last program compiled under [arcMode]. */
 var arcCycles: List<ArcCycle> = emptyList()
 
+/** `--memory=arc --leak-check`: the program registers its class names, so the exit report can name live objects. */
+var arcLeakNames = false
+
+/** Classes that got a vtable, in the order they were generated. */
+internal val arcVtClasses = ArrayList<String>()
+
 /**
  * Release of a class instance under ARC. The count is the low 32 bits of the header; bit 32 says the object has a
  * control block (a weak reference or a handle exists). The decremented word is always stored: an object kept alive
@@ -54,6 +60,7 @@ declare ptr @zk_arc_weak_get(ptr)
 declare ptr @zk_arc_weak_retain(ptr)
 declare void @zk_arc_weak_release(ptr)
 declare void @zk_arc_init()
+declare void @zk_arc_leak_classes(ptr, i64)
 declare ptr @zk_arc_handle_new(ptr)
 declare ptr @zk_arc_handle_get(ptr)
 declare void @zk_arc_handle_release(ptr)
@@ -155,8 +162,8 @@ internal fun NativeBackend.genArcBuiltin(n: String, e: CallE): Val {
     }
 }
 
-/** A closure class is shown as "lambda": its generated name means nothing to the reader. */
-private fun arcShown(cls: String) = if (cls.startsWith("\$Lam")) "lambda" else cls
+/** A closure class is shown as "lambda", a bound reference as "callable reference": their generated names mean nothing to the reader. */
+private fun arcShown(cls: String) = if (cls.startsWith("\$Lam")) "lambda" else if (cls.startsWith("\$PRef") || cls.startsWith("\$FRef")) "callable reference" else cls
 
 /**
  * The possible cycles among the [cyclic] classes: classes that reach each other form one cycle. [edges] maps a class
@@ -177,4 +184,27 @@ internal fun arcCycleReport(cyclic: Set<String>, edges: Map<String, List<Triple<
         out.add(ArcCycle(group.map { arcShown(it) }.distinct(), fields, 0, named.isNotEmpty() && named.all { it.substringBefore('$') in lib }))
     }
     return out
+}
+
+/**
+ * The table `zk_arc_leak_classes` takes: one (vtable, name) pair per class. Names are shared, so every closure
+ * class points at one "lambda" and the runtime adds their counts up.
+ */
+internal fun arcLeakTable(): String {
+    val sb = StringBuilder()
+    val names = LinkedHashMap<String, String>()
+    for (c in arcVtClasses) names.getOrPut(arcShown(c)) {
+        val text = arcShown(c)
+        val enc = text.encodeToByteArray().joinToString("") { b ->
+            val v = b.toInt() and 0xFF
+            if (v in 0x30..0x39 || v in 0x41..0x5A || v in 0x61..0x7A) v.toChar().toString() else "\\" + v.toString(16).uppercase().padStart(2, '0')
+        }
+        val g = "@zk.cn.${names.size}"
+        sb.append("$g = private unnamed_addr constant [${text.encodeToByteArray().size + 1} x i8] c\"$enc\\00\"\n")
+        g
+    }
+    sb.append("@zk.leak.classes = internal constant [${arcVtClasses.size} x { ptr, ptr }] [")
+    sb.append(arcVtClasses.joinToString(", ") { "{ ptr, ptr } { ptr @vt.$it, ptr ${names[arcShown(it)]} }" })
+    sb.append("]\n")
+    return sb.toString()
 }

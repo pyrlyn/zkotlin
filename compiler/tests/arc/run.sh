@@ -112,6 +112,13 @@ if want driver; then
   printf 'fun main() {\n    val w = WeakReference("text")\n    println(w.get())\n}\n' > "$out/weak_string.kt"
   t=$out/weak_string.kt
   usage "weak reference to a string" "hold class instances only, not String" --memory=arc
+  # A handle that is never disposed keeps its object: --leak-check names the class and the handle.
+  printf 'class Session(val id: Int)\nfun main() {\n    val p = StableRef.create(Session(1)).asCPointer()\n    println(p.asStableRef<Session>().get().id)\n}\n' > "$out/handle_leak.kt"
+  if arc_build "$out/handle_leak" "$out/handle_leak.kt" --leak-check; then
+    "$out/handle_leak" >/dev/null 2>"$out/handle_leak.rerr"; rc=$?
+    if [ $rc -eq 3 ] && grep -qx 'leak-check: class Session live=1' "$out/handle_leak.rerr" && grep -qx 'leak-check: weak reference or handle live=1' "$out/handle_leak.rerr"; then echo "PASS driver leaked handle is named"
+    else bad "driver leaked handle is named (rc=$rc)"; cat "$out/handle_leak.rerr"; fi
+  else bad "driver leaked handle: compile"; cat "$out/handle_leak.err"; fi
 fi
 
 if want sanitize; then

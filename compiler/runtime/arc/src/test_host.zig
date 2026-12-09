@@ -4,6 +4,18 @@ const std = @import("std");
 /// Objects allocated minus freed (rt_alloc / rt_free), plus control blocks reported by rt_gc_collect.
 pub var live: i64 = 0;
 
+pub const leakcheck = true;
+
+/// The class lines of the last report: name and live count.
+pub var lines: [8]struct { name: [*:0]const u8, live: u64 } = undefined;
+pub var line_count: usize = 0;
+
+pub fn leakLine(what: [*:0]const u8, name: [*:0]const u8, count: u64) void {
+    _ = what;
+    if (line_count < lines.len) lines[line_count] = .{ .name = name, .live = count };
+    line_count += 1;
+}
+
 pub fn panic(msg: [*:0]const u8) noreturn {
     std.debug.panic("{s}", .{std.mem.span(msg)});
 }

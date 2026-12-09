@@ -336,3 +336,28 @@ test "handle retain/release from many threads" {
     try testing.expectEqual(@as(i64, 0), liveAtExit());
     try testing.expectEqual(@as(u64, 0), stats().control_blocks_live);
 }
+
+test "leak report names the classes of live objects" {
+    const other_vt: arc.VTab = .{ .rel = nodeRel, .trav = null, .relo = null, .freemem = null, .cyclic = null };
+    const table = [_]arc.ClassName{
+        .{ .vtable = &node_vt, .name = "Node" },
+        .{ .vtable = &other_vt, .name = "Other" },
+    };
+    arc.zk_arc_leak_classes(&table, table.len);
+    const a = newNode(null);
+    const b = newNode(null);
+    const c = newNode(null);
+    c.vt = &other_vt;
+    arc.zk_arc_release(b);
+    host.line_count = 0;
+    arc.leakReport();
+    try testing.expectEqual(@as(usize, 2), host.line_count);
+    try testing.expectEqualStrings("Node", std.mem.span(host.lines[0].name));
+    try testing.expectEqual(@as(u64, 1), host.lines[0].live);
+    try testing.expectEqualStrings("Other", std.mem.span(host.lines[1].name));
+    arc.zk_arc_release(a);
+    arc.zk_arc_release(c);
+    host.line_count = 0;
+    arc.leakReport();
+    try testing.expectEqual(@as(usize, 0), host.line_count);
+}

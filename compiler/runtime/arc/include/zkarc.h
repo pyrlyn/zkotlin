@@ -86,6 +86,9 @@ void zk_arc_stats(zk_arc_stats_t *out);
 /* [owner] Called when the strong count of an object with a record reaches zero: 1 = destroy it now, 0 = a
  * strong handle keeps it alive. */
 int32_t zk_arc_on_zero(void *obj);
+/* [owner] --leak-check builds: the program's classes, so that the exit report can name what is still alive. */
+typedef struct { const void *vtable; const char *name; } zk_arc_class_name;
+void zk_arc_leak_classes(const zk_arc_class_name *table, uintptr_t n);
 
 #ifdef __cplusplus
 }

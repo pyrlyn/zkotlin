@@ -249,6 +249,7 @@ private fun compile(args: Array<String>) {
     } else if (o.arcCycles != null) usageExit("--arc-cycles needs --memory=arc")
     else if (o.arcOpt != null) usageExit("--arc-opt needs --memory=arc")
     arcMode = arc
+    arcLeakNames = arc && o.leakCheck
     var gc = if (arc) ARC_NAME else o.gc ?: envGc()
     // --gc-runtime given on the command line (bin/zkotlinc always exports ZKOTLIN_GC_RUNTIME)
     val gcRuntimeSet = o.gcRuntime != null

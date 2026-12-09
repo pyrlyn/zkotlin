@@ -379,16 +379,78 @@ pub export fn zk_arc_stats(out: *Stats) void {
 
 var leak_reported: i64 = 0;
 
+// ---- --leak-check: which classes are still alive ---------------------------------------------------------
+// runtime.c counts live objects by kind. With no collector, a cycle is the usual reason for a non-zero count,
+// and the class is what the reader needs, so a --leak-check build links every object into a list (two words in
+// front of it, owner thread only) and names the classes of what is left at exit.
+const Live = extern struct { prev: ?*Live, next: ?*Live };
+var live_objects: ?*Live = null;
+
+/// One vtable and the class name to print for it; several vtables may share a name (every closure is "lambda").
+pub const ClassName = extern struct { vtable: ?*const anyopaque, name: [*:0]const u8 };
+var class_names: [*]const ClassName = undefined;
+var class_count: usize = 0;
+
+extern fn atexit(f: *const fn () callconv(.c) void) c_int;
+
+/// Generated `main` of a --leak-check build: registers the program's classes. The report runs at exit, before
+/// runtime.c's own (handlers registered during `main` run before the ones of load time).
+pub export fn zk_arc_leak_classes(table: [*]const ClassName, n: usize) void {
+    class_names = table;
+    class_count = n;
+    if (host.leakcheck) _ = atexit(leakReport);
+}
+
+pub fn leakReport() callconv(.c) void {
+    const counts: [*]u64 = @ptrCast(@alignCast(host.calloc((class_count + 1) * @sizeOf(u64))));
+    defer host.free(counts);
+    var hit: usize = 0; // most objects in a row share a class
+    var l = live_objects;
+    while (l) |live| : (l = live.next) {
+        const vt: *const anyopaque = vtab(@ptrCast(@as([*]Live, @ptrCast(live)) + 1));
+        if (hit >= class_count or class_names[hit].vtable != vt) {
+            hit = 0;
+            while (hit < class_count and class_names[hit].vtable != vt) hit += 1;
+        }
+        counts[hit] += 1;
+    }
+    var i: usize = 0;
+    while (i < class_count) : (i += 1) {
+        if (counts[i] == 0) continue;
+        var j = i + 1;
+        while (j < class_count) : (j += 1) {
+            if (class_names[j].name == class_names[i].name) {
+                counts[i] += counts[j];
+                counts[j] = 0;
+            }
+        }
+        host.leakLine("class ", class_names[i].name, counts[i]);
+    }
+    if (counts[class_count] != 0) host.leakLine("class ", "(not registered)", counts[class_count]);
+    const records = stat_live.load(.monotonic);
+    if (records != 0) host.leakLine("", "weak reference or handle", records);
+}
+
 // ---- kxgc.h: the memory manager interface runtime.c and generated code link against ---------------------
 pub export fn rt_alloc(size: i64) ?*anyopaque {
     host.leak(1);
-    return host.malloc(@intCast(size));
+    const n: usize = @intCast(size);
+    if (!host.leakcheck) return host.malloc(n);
+    const l: *Live = @ptrCast(@alignCast(host.malloc(n + @sizeOf(Live))));
+    l.* = .{ .prev = null, .next = live_objects };
+    if (live_objects) |head| head.prev = l;
+    live_objects = l;
+    return @ptrCast(@as([*]Live, @ptrCast(l)) + 1);
 }
 
 pub export fn rt_free(p: ?*anyopaque, size: i64) void {
     _ = size;
     host.leak(-1);
-    host.free(p);
+    if (!host.leakcheck) return host.free(p);
+    const l: *Live = &(@as([*]Live, @ptrCast(@alignCast(p.?))) - 1)[0];
+    if (l.prev) |prev| prev.next = l.next else live_objects = l.next;
+    if (l.next) |next| next.prev = l.prev;
+    host.free(l);
 }
 
 // ARC has one region: generated code never asks for the tracing one, runtime.c may.
