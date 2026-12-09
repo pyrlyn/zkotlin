@@ -68,6 +68,11 @@ println(weak.get() == null)      // true: the object is already destroyed
 Name the object after the point where it has to be alive (`println(node.id)`) to keep it until then.
 
 Stack allocation of non-escaping objects and in-place reuse of a unique object (FBIP) work as in the other modes.
+Neither can be seen through a weak reference: taking one makes the object escape, so it is not a stack object,
+and the reuse check reads the whole header word, so an object with a control block is released normally (its
+weak references are cleared) and the new object gets fresh memory (`compiler/tests/arc/kt/weak_reuse.kt`).
+`WeakReference` and `StableRef` take class instances only; strings, arrays and collections are rejected at
+compile time.
 
 ### The optimization pass
 

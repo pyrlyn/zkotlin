@@ -108,6 +108,10 @@ if want driver; then
   usage "bad --arc-cycles" "--arc-cycles must be" --memory=arc --arc-cycles=maybe
   usage "bad --arc-opt" "--arc-opt must be" --memory=arc --arc-opt=fast
   usage "weak reference without arc" "need --memory=arc"
+  # Strings and arrays keep their count in front of the data, not in an object header: no control block for them.
+  printf 'fun main() {\n    val w = WeakReference("text")\n    println(w.get())\n}\n' > "$out/weak_string.kt"
+  t=$out/weak_string.kt
+  usage "weak reference to a string" "hold class instances only, not String" --memory=arc
 fi
 
 if want sanitize; then
