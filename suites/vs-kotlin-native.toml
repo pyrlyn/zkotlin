@@ -1,0 +1,109 @@
+# ZKotlin vs stock Kotlin/Native 2.5.0 on the same 17 Kotlin sources (bench/vs_kn).
+# Run the compiled binaries only; compile time stays on the existing harness
+# (and is not a fair comparison when Kotlin/Native runs under Rosetta 2).
+#
+# Build the binaries with bench/vs_kn/run.py into a work dir, then point
+# ZBMK_BIN_DIR at that directory (files named zkotlin.<case>, kotlin-native.<case>,
+# and zkotlin-perceus.<case> for the three perceus workloads).
+name = "vs-kotlin-native"
+description = "ZKotlin vs Kotlin/Native 2.5.0, run time of the compiled binaries"
+profile = "server"
+
+[defaults]
+warmups = 1
+runs = 5
+timeout_ms = 180000
+
+[[runtimes]]
+name = "zkotlin"
+kind = "cli"
+command = ["../scripts/zbmk_kotlin_run.py", "zkotlin", "{args}"]
+version_args = []
+
+[[runtimes]]
+name = "kotlin-native"
+kind = "cli"
+command = ["../scripts/zbmk_kotlin_run.py", "kotlin-native", "{args}"]
+version_args = []
+
+[[runtimes]]
+name = "zkotlin-perceus"
+kind = "cli"
+command = ["../scripts/zbmk_kotlin_run.py", "zkotlin-perceus", "{args}"]
+version_args = []
+
+# Default collector (epoch). zkotlin-perceus is not listed, so it is not run here.
+[[benchmarks]]
+name = "alloc"
+args = ["alloc"]
+
+[[benchmarks]]
+name = "closures"
+args = ["closures"]
+
+[[benchmarks]]
+name = "dispatch"
+args = ["dispatch"]
+
+[[benchmarks]]
+name = "file"
+args = ["file"]
+
+[[benchmarks]]
+name = "free"
+args = ["free"]
+
+[[benchmarks]]
+name = "hashmap"
+args = ["hashmap"]
+
+[[benchmarks]]
+name = "matmul"
+args = ["matmul"]
+
+[[benchmarks]]
+name = "nbody"
+args = ["nbody"]
+
+[[benchmarks]]
+name = "recursion"
+args = ["recursion"]
+
+[[benchmarks]]
+name = "refpass"
+args = ["refpass"]
+
+[[benchmarks]]
+name = "sort"
+args = ["sort"]
+
+[[benchmarks]]
+name = "strings"
+args = ["strings"]
+
+[[benchmarks]]
+name = "sum"
+args = ["sum"]
+
+[[benchmarks]]
+name = "trees"
+args = ["trees"]
+
+
+# Default epoch crashed on these three on the measurement VM; compare perceus instead.
+[[benchmarks]]
+name = "bigheap"
+args = ["bigheap"]
+runtimes = ["zkotlin-perceus", "kotlin-native"]
+
+[[benchmarks]]
+name = "cycles"
+args = ["cycles"]
+runtimes = ["zkotlin-perceus", "kotlin-native"]
+
+[[benchmarks]]
+name = "lru"
+args = ["lru"]
+runtimes = ["zkotlin-perceus", "kotlin-native"]
+
+

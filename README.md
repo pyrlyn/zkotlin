@@ -24,7 +24,7 @@ The final charts are [`overview`](docs/benchmarks/charts/overview.svg), [`run-ti
 
 ![Stripped binary size, ZKotlin vs Kotlin/Native 2.5.0](docs/benchmarks/charts/binary-size.svg)
 
-Machine-readable data: [`docs/benchmarks/results.json`](docs/benchmarks/results.json), [`docs/benchmarks/summary.csv`](docs/benchmarks/summary.csv) (median, min, max, run count, units). The harness is [`bench/vs_kn/`](bench/vs_kn/).
+Machine-readable data: [`docs/benchmarks/results.json`](docs/benchmarks/results.json), [`docs/benchmarks/summary.csv`](docs/benchmarks/summary.csv) (median, min, max, run count, units). The harness is [`bench/vs_kn/`](bench/vs_kn/). The same compiled binaries can also be run with [zbmk](https://github.com/pyrlyn/zbmk) and drawn with [pyrlyn-charts](https://github.com/pyrlyn/benchcharts); see [docs/benchmarks/ZBMK.md](docs/benchmarks/ZBMK.md).
 
 ### Run time and peak memory
 
