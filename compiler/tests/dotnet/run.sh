@@ -109,7 +109,7 @@ done
 contract="$tmp/contract/compiler"
 mkdir -p "$contract/tests/dotnet/memory" "$contract/runtime/dotnet/memory"
 cp "$root/compiler/tests/dotnet/memory/"{Program.cs,Benchmark.cs,FormatOracle.cs,MemoryTests.csproj,NuGet.Config} "$contract/tests/dotnet/memory/"
-cp "$root/compiler/runtime/dotnet/memory/"{LogicalMemory.cs,LogicalStrings.cs,LogicalFormatting.cs,LogicalLists.cs} "$contract/runtime/dotnet/memory/"
+cp "$root/compiler/runtime/dotnet/memory/"{LogicalMemory.cs,LogicalStrings.cs,LogicalFormatting.cs,LogicalLists.cs,LogicalExceptions.cs} "$contract/runtime/dotnet/memory/"
 dotnet build "$contract/tests/dotnet/memory/MemoryTests.csproj" --configuration Release --disable-build-servers --nologo -o "$tmp/memory-test"
 dotnet "$tmp/memory-test/MemoryTests.dll"
 # Differential byte-for-byte check of native vs managed float formatting.
@@ -130,6 +130,32 @@ if (ulimit -c 0; dotnet "$tmp/divzero.dll") >"$tmp/divzero.out" 2>"$tmp/divzero.
 fi
 test ! -s "$tmp/divzero.out"
 grep -q 'System.ArithmeticException: / by zero' "$tmp/divzero.err"
+# Terminal frontend errors map to genuine CLR exception types. Source-level
+# catch/finally dispatch remains a separate CLR05 tranche.
+terminal_error() {
+    local fixture="$1" expected="$2"
+    "$nkc" --target dotnet "$tmp/$fixture.kt" -o "$tmp/$fixture.dll"
+    if (ulimit -c 0; dotnet "$tmp/$fixture.dll") > "$tmp/$fixture.out" 2> "$tmp/$fixture.err"; then
+        echo "$fixture unexpectedly returned" >&2; exit 1
+    fi
+    test ! -s "$tmp/$fixture.out"
+    grep -Fq "$expected" "$tmp/$fixture.err"
+}
+cat > "$tmp/known-throw.kt" <<'EOF'
+fun detail(n: Int): String = "bad=" + n
+fun main() { throw IllegalArgumentException(detail(7)) }
+EOF
+terminal_error known-throw 'System.ArgumentException: bad=7'
+cat > "$tmp/panic.kt" <<'EOF'
+fun detail(n: Int): String = "failed=" + n
+fun main() { error(detail(8)) }
+EOF
+terminal_error panic 'System.InvalidOperationException: failed=8'
+cat > "$tmp/null-ref.kt" <<'EOF'
+fun value(): String? = null
+fun main() { println(value()!!.length) }
+EOF
+terminal_error null-ref 'System.NullReferenceException:'
 printf 'external fun unsupportedNative(): Int\nfun main() { println(unsupportedNative()) }\n' > "$tmp/unsupported.kt"
 if "$nkc" --target dotnet "$tmp/unsupported.kt" -o "$tmp/bad.dll" >"$tmp/bad.out" 2>"$tmp/bad.err"; then
     echo "unsupported native call accepted" >&2; exit 1
