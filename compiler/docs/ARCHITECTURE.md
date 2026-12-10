@@ -133,6 +133,7 @@ are matched. See [ffi.md](ffi.md) for kxbindgen (`--strings` follows a typedef o
      COMPILER_CRASH must not grow (counts printed at the end, stored in `manifest.json`; newly passing upstream tests
      are copied into `compiler/tests/upstream/{box,native}` - commit them with the manifest);
    - `cd bench && ./nkbench.sh <name>` -> within noise of main (one result file per benchmark in `bench/results/nk/<case>.json`).
+     The published Kotlin/Native comparison can also be rerun with zbmk: [`docs/benchmarks/ZBMK.md`](../../docs/benchmarks/ZBMK.md).
 6. One feature per PR, branched from fresh `main`; PR body: `Closes #N`, tests newly passing, new totals.
 
 ## Ranking what to do next
