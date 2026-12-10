@@ -32,6 +32,17 @@ class CilBackend(ir: String) {
         VoidT -> "void"
         else -> fail("unsupported scalar type $t")
     }
+    // Explicit frontend exception names only. Full source catch dispatch is
+    // separate; these are terminal boundary projections onto managed errors.
+    private val knownExceptions = setOf(
+        "java.lang.Throwable", "kotlin.Throwable", "java.lang.Exception", "java.lang.RuntimeException", "java.lang.Error",
+        "java.lang.AssertionError", "java.lang.IllegalStateException", "java.lang.IllegalArgumentException",
+        "java.lang.UnsupportedOperationException", "java.lang.ArithmeticException", "java.lang.IndexOutOfBoundsException",
+        "java.lang.ArrayIndexOutOfBoundsException", "kotlin.ArrayIndexOutOfBoundsException",
+        "java.lang.NullPointerException", "java.lang.ClassCastException", "java.lang.NumberFormatException",
+        "java.lang.ConcurrentModificationException", "java.util.NoSuchElementException",
+        "java.lang.UninitializedPropertyAccessException", "kotlin.UninitializedPropertyAccessException", "kotlin.NotImplementedError"
+    )
     private fun bits(t: LType): Int = (t as? IntT)?.bits ?: fail("expected integer, got $t")
     private fun same(a: LType, b: LType) = a.toString() == b.toString()
     private fun fn(name: String): LFunc = module.funcs[name]?.takeUnless { it.isDecl }
@@ -101,7 +112,9 @@ class CilBackend(ir: String) {
                 for ((k, v) in i.ops.withIndex()) {
                     // Static text printing and the known panic literal do not
                     // require a logical address; other uses visit their globals.
-                    if (callee == "rt_panic" || callee == "rt_print_str" && literalText(v) != null) continue
+                    if (callee == "rt_panic" && literalText(v) in listOf("ArithmeticException: / by zero", "NullPointerException") ||
+                        callee == "rt_print_str" && literalText(v) != null ||
+                        callee == "rt_throw" && k == 0 && literalText(v) in knownExceptions) continue
                     val address = i.op == "load" && k == 0 || i.op == "store" && k == 1
                     val global = (v.v as? GlobalRef)?.name?.let { module.globals[it] }
                     val accessType = if (i.op == "load") i.ty else i.ops.firstOrNull()?.t
@@ -563,11 +576,12 @@ class CilBackend(ir: String) {
             mem("memstack"); save(i)
         }
         private fun branch(name: String, i: Inst): Int = labels[name] ?: err(i, "unknown branch target $name")
-        private fun literal(v: TV, i: Inst): String =
-            literalText(v) ?: err(i, "unsupported static literal representation")
-        private fun printLiteral(text: String) {
+        private fun loadLiteral(text: String) {
             val hex = text.encodeToByteArray().joinToString("") { (it.toInt() and 255).toString(16).padStart(2, '0') }
             emit("ldstr ${hex.ifEmpty { "-" }}")
+        }
+        private fun printLiteral(text: String) {
+            loadLiteral(text)
             emit("printstr")
         }
         private fun mem(op: String) { usesMemory = true; emit(op) }
@@ -741,19 +755,24 @@ class CilBackend(ir: String) {
                     i.ops.forEach { load(it, i) }; mem("memfree")
                 }
                 "rt_throw" -> {
-                    // String prelude substring has a known unhandled bounds
-                    // error path even when the valid path is executed. Do not
-                    // enable arbitrary Kotlin throw/catch here (CLR05).
-                    if (i.ty !== VoidT || i.ops.size != 2 || i.ops.any { it.t !== PtrT } ||
-                        literalText(i.ops[0]) != "java.lang.IndexOutOfBoundsException")
+                    if (i.ty !== VoidT || i.ops.size != 2 || i.ops.any { it.t !== PtrT })
                         err(i, "unsupported throw signature/class")
-                    load(i.ops[1], i); mem("memthrowbounds")
+                    val cls = literalText(i.ops[0])
+                    if (cls == null || cls !in knownExceptions) err(i, "unsupported throw signature/class")
+                    loadLiteral(cls)
+                    load(i.ops[1], i); mem("memthrowknown")
                 }
                 "rt_panic" -> {
-                    if (i.ops.size != 1 || i.ty !== VoidT || i.ops[0].t !== PtrT ||
-                        literal(i.ops[0], i) != "ArithmeticException: / by zero") err(i, "unsupported panic")
-                    emit("divzero")
+                    if (i.ops.size != 1 || i.ty !== VoidT || i.ops[0].t !== PtrT) err(i, "unsupported panic")
+                    when (literalText(i.ops[0])) {
+                        "ArithmeticException: / by zero" -> emit("divzero")
+                        "NullPointerException" -> {
+                            loadLiteral("java.lang.NullPointerException"); emit("ldnull"); mem("memthrowknown")
+                        }
+                        else -> runtime(i, "mempanic", VoidT, PtrT)
+                    }
                 }
+                "rt_bad_step" -> runtime(i, "membadstep", VoidT, IntT(64))
                 else -> {
                     if (name.startsWith("llvm.fptosi.sat.") || name.startsWith("llvm.fptoui.sat.")) {
                         saturate(i, name)
@@ -907,7 +926,7 @@ class CilBackend(ir: String) {
                 }
                 "unreachable" -> {
                     val previous = block.insts.getOrNull(block.insts.indexOf(i) - 1)
-                    if (previous?.op != "call" || (previous.callee as? GlobalRef)?.name !in listOf("rt_panic", "rt_oob", "rt_throw"))
+                    if (previous?.op != "call" || (previous.callee as? GlobalRef)?.name !in listOf("rt_panic", "rt_oob", "rt_throw", "rt_bad_step"))
                         err(i, "unsupported unreachable")
                     // Recognized arithmetic/bounds guards emit a terminating managed throw.
                 }

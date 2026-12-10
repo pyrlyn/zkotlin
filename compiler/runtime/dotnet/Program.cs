@@ -54,7 +54,9 @@ static class CilAssembler
         ["memsbdone"] = new("BuilderDone", "ptr", "ptr"),
         ["memsbrelease"] = new("BuilderRelease", "void", "ptr"),
         ["memprintstr"] = new("PrintString", "void", "ptr"),
-        ["memthrowbounds"] = new("ThrowStringBounds", "void", "ptr"),
+        ["memthrowknown"] = new("ThrowKnown", "void", "str", "ptr"),
+        ["mempanic"] = new("Panic", "void", "ptr"),
+        ["membadstep"] = new("BadStep", "void", "i8"),
         ["memprintchar"] = new("PrintChar", "void", "i4"),
         ["memprintbool"] = new("PrintBool", "void", "i4"),
         ["memprintu64"] = new("PrintUInt", "void", "i8"),
@@ -340,7 +342,7 @@ static class CilAssembler
                             il.Call(call);
                             // ArrayBounds always throws. Make the terminating
                             // edge explicit to the CLI verifier, too.
-                            if (w[0] is "memarrayoob" or "memthrowbounds") { il.OpCode(ILOpCode.Ldnull); il.OpCode(ILOpCode.Throw); }
+                            if (w[0] is "memarrayoob" or "memthrowknown" or "mempanic" or "membadstep") { il.OpCode(ILOpCode.Ldnull); il.OpCode(ILOpCode.Throw); }
                         } else il.OpCode(opcodes[w[0]]);
                         break;
                 }
