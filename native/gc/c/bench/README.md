@@ -7,14 +7,14 @@ Run `mise install` in the repo and in `bench/gc/third_party/boehm` first (bdwgc 
   5 runs, mean of the middle 3) once per GC; prints a table, best value per row in bold.
 - `./micro.sh [gc ...]`: GC-only microbenchmarks in `micro/` (allocation throughput, many short-lived
   objects, cyclic garbage, pauses with a large live cyclic heap): time, peak RSS (`/usr/bin/time -l`) and
-  the GC's own statistics (`KX_GC_STATS=1`: collections, total and max pause), one table per metric.
+  the GC's own statistics (`ZGC_STATS=1`: collections, total and max pause), one table per metric.
 - `./table.py label=file ...`: the table builder used by both (also for before/after runs of `nkbench.sh`).
 
 ### Run time
 
 Where the ~1 h of a full `micro.sh default incremental epoch boehm` + `compare.sh` (same four) goes
 (2026-11-03 run): `micro.sh` ~50 min, `compare.sh` ~5 min. Every micro (case, GC) pair runs 8 times
-(warm-up, 5 timed, peak RSS, `KX_GC_STATS`), so `wide_graph_churn` alone is (100 s default + 194 s
+(warm-up, 5 timed, peak RSS, `ZGC_STATS`), so `wide_graph_churn` alone is (100 s default + 194 s
 incremental) x 8 ≈ 39 min, and `huge_live_churn` default/incremental (~18 s) x 8 x 2 ≈ 5 min. Compiling is
 ~0.6 s per binary; `compare.sh` used to rebuild all 17 cases per GC in every round (204 serial builds ≈ 2 min).
 

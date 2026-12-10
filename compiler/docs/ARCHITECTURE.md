@@ -5,7 +5,7 @@ given instead of line numbers (they drift). GC internals are documented separate
 [`compiler/gc/docs/architecture.md`](../gc/docs/architecture.md).
 The ARC mode (`--memory=arc`: reference counting without a collector, weak references, the handle ABI) is
 documented in [`arc.md`](arc.md), including the comparison with Apple ARC, Kotlin/JVM, Kotlin/Native, and the
-`--gc` collectors.
+`--gc` collectors. Collector status for Polar Quest is in [`docs/PLAN.md`](../../docs/PLAN.md).
 
 ## Pipeline
 
@@ -91,7 +91,7 @@ while emitting IR.
 | exceptions | `genTry`, `throwValue`, `unwind` (no C++ EH; status checked after calls in `afterCall`) |
 | return type inference | `inferReturnTypes` (expression bodies); failure -> "needs an explicit return type" |
 | stdlib methods | built-in methods on String/List/Map/arrays are hand-written cases in `method`, `listLambda`, `genNamedCall`; or Kotlin code in `Prelude.kt` (preferred for new API when performance is not critical) |
-| runtime | `runtime/runtime.c` (`rt_*`: strings, lists, maps, printing); memory manager behind `compiler/gc/kxgc.h` |
+| runtime | `runtime/runtime.c` (`rt_*`: strings, lists, maps, printing); memory manager behind `compiler/gc/zgc.h` |
 
 ## Strings, shifts, and literals
 
@@ -134,6 +134,7 @@ are matched. See [ffi.md](ffi.md) for kxbindgen (`--strings` follows a typedef o
      COMPILER_CRASH must not grow (counts printed at the end, stored in `manifest.json`; newly passing upstream tests
      are copied into `compiler/tests/upstream/{box,native}` - commit them with the manifest);
    - `cd bench && ./nkbench.sh <name>` -> within noise of main (one result file per benchmark in `bench/results/nk/<case>.json`).
+     The published Kotlin/Native comparison can also be rerun with zbmk: [`docs/benchmarks/ZBMK.md`](../../docs/benchmarks/ZBMK.md).
 6. One feature per PR, branched from fresh `main`; PR body: `Closes #N`, tests newly passing, new totals.
 
 ## Ranking what to do next

@@ -225,8 +225,6 @@ public sealed partial class LogicalMemory
         RawOutput.Flush();
     }
     public void PrintString(long pointer) => WriteOutput(pointer == 0 ? "null"u8 : CString(pointer));
-    public void ThrowStringBounds(long message) =>
-        throw new IndexOutOfRangeException(message == 0 ? "" : Encoding.UTF8.GetString(CString(message)));
     public static void PrintChar(int value)
     {
         Span<byte> bytes = stackalloc byte[3];
@@ -264,7 +262,6 @@ public static partial class Memory
     public static long BuilderDone(long builder) => State.BuilderDone(builder);
     public static void BuilderRelease(long builder) => State.BuilderRelease(builder);
     public static void PrintString(long pointer) => State.PrintString(pointer);
-    public static void ThrowStringBounds(long message) => State.ThrowStringBounds(message);
     public static void PrintChar(int value) => LogicalMemory.PrintChar(value);
     public static void PrintBool(int value) => LogicalMemory.PrintBool(value);
     public static void PrintUInt(long value) => LogicalMemory.PrintUInt(value);

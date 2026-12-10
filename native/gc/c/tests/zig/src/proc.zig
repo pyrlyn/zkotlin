@@ -21,7 +21,7 @@ const WNOHANG: c_int = 1;
 const SIGKILL: c_int = 9;
 /// Status run() returns when the command hit Cmd.timeout_s (as timeout(1) reports it).
 pub const TIMEOUT: u8 = 124;
-/// Timeout for commands that do not set their own (the runner sets it from KX_GC_TEST_TIMEOUT); 0 = none.
+/// Timeout for commands that do not set their own (the runner sets it from ZGC_TEST_TIMEOUT); 0 = none.
 pub var default_timeout_s: u32 = 0;
 extern "c" fn read(fd: c_int, buf: [*]u8, n: usize) isize;
 extern "c" fn write(fd: c_int, buf: [*]const u8, n: usize) isize;

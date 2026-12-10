@@ -24,7 +24,7 @@ The final charts are [`overview`](docs/benchmarks/charts/overview.svg), [`run-ti
 
 ![Stripped binary size, ZKotlin vs Kotlin/Native 2.5.0](docs/benchmarks/charts/binary-size.svg)
 
-Machine-readable data: [`docs/benchmarks/results.json`](docs/benchmarks/results.json), [`docs/benchmarks/summary.csv`](docs/benchmarks/summary.csv) (median, min, max, run count, units). The harness is [`bench/vs_kn/`](bench/vs_kn/).
+Machine-readable data: [`docs/benchmarks/results.json`](docs/benchmarks/results.json), [`docs/benchmarks/summary.csv`](docs/benchmarks/summary.csv) (median, min, max, run count, units). The harness is [`bench/vs_kn/`](bench/vs_kn/). The same compiled binaries can also be run with [zbmk](https://github.com/pyrlyn/zbmk) and drawn with [pyrlyn-charts](https://github.com/pyrlyn/benchcharts); see [docs/benchmarks/ZBMK.md](docs/benchmarks/ZBMK.md).
 
 ### Run time and peak memory
 
@@ -79,7 +79,7 @@ Stripped default-`epoch` ZKotlin binaries are 135 464–135 592 bytes versus 372
 
 - On every workload the default collector finished, ZKotlin was as fast as or faster than Kotlin/Native 2.5.0, with the largest gaps on `matmul` (0.12×), `closures` (0.16×) and `alloc` (0.26×). `recursion` and `refpass` are essentially tied (0.98× and 0.97×).
 - Peak memory is also lower or almost even (geometric mean 0.47×). The closest are `file` (0.98×) and `sort` (0.95×); `closures` and `nbody` use about one fifth of Kotlin/Native's peak.
-- The default `epoch` collector is not usable on this Linux aarch64 kernel for heaps that land outside its page bitmap (`bigheap`, `cycles`, `lru`). That is the same class of bug as [zgc #26](https://github.com/pyrlyn/zgc/pull/26); this repo still pins zgc `5180e36`, which predates that fix. `--gc perceus` runs those three: faster than Kotlin/Native on `lru` (0.45×) but slower on `bigheap` (1.29×) and `cycles` (1.34×), and it used more peak RSS than Kotlin/Native on `lru` (1.68×).
+- The default `epoch` collector is not usable on this Linux aarch64 kernel for heaps that land outside its page bitmap (`bigheap`, `cycles`, `lru`). That is the bug [zgc #26](https://github.com/pyrlyn/zgc/pull/26) fixed; this measurement used zgc `5180e36`, which predates the fix. The pin has since moved to a zgc commit that includes it ([native/gc/PROVENANCE.md](native/gc/PROVENANCE.md)); these numbers were not re-measured. `--gc perceus` runs those three: faster than Kotlin/Native on `lru` (0.45×) but slower on `bigheap` (1.29×) and `cycles` (1.34×), and it used more peak RSS than Kotlin/Native on `lru` (1.68×).
 
 ### Caveats
 
@@ -93,6 +93,9 @@ Stripped default-`epoch` ZKotlin binaries are 135 464–135 592 bytes versus 372
 
 Kotlin/Native `kotlinc-native` 2.4.21 on PATH, Xcode command line tools, `brew install mimalloc`, and `mise install`
 in the repo root (LLVM `opt` and matching `clang` from `mise.toml`).
+
+Linux x86_64 and Linux arm64 are supported too (arm64 with a cross-built compiler, and for now with
+`--memory=arc` only); the exact toolchain of every platform is in [docs/toolchain.md](docs/toolchain.md#platforms).
 
 ## Quick start
 
@@ -138,7 +141,7 @@ Rules, the C ABI, threads, platforms and limits: [compiler/docs/arc.md](compiler
 - [Benchmarks](#benchmarks): ZKotlin vs Kotlin/Native 2.5.0 (this README). How to rerun the suite: [docs/benchmarks.md](docs/benchmarks.md).
 - [Architecture](compiler/docs/ARCHITECTURE.md): pipeline, key files, how to add a feature (start here to contribute).
 - [GC](native/gc/README.md), [STATUS.md](STATUS.md), [bench/table.md](bench/table.md), feature roadmap [#22](https://github.com/pyrlyn/zkotlin/issues/22).
-- GC is a pinned [pyrlyn/zgc](https://github.com/pyrlyn/zgc) package (`kxgc` in [`native/gc/build.zig.zon`](native/gc/build.zig.zon), zgc#14 squash-merge `5180e36`; default `--gc-runtime=zig`). No git submodule and no vendored collector sources. See [`native/gc/README.md`](native/gc/README.md).
+- GC is a pinned [pyrlyn/zgc](https://github.com/pyrlyn/zgc) package (`zgc` in [`native/gc/build.zig.zon`](native/gc/build.zig.zon), zgc#41 `2093b2e`, which includes the Linux aarch64 address fix; default `--gc-runtime=zig`). No git submodule and no vendored collector sources. See [`native/gc/README.md`](native/gc/README.md).
 
 ## License
 

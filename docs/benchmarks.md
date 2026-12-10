@@ -38,3 +38,5 @@ Results kept in the repo:
 - `bench/results/alloc/sys-je-mi-2026-10-28.txt`: allocator comparison (system / jemalloc / mimalloc).
 - `bench/results/alloc/mimalloc-default.txt`, `results/nk/baseline-main-session.txt`: mimalloc-default run with
   K/N and the main baseline in the same session.
+
+The same compiled binaries can also be run with zbmk; see [ZBMK.md](benchmarks/ZBMK.md).

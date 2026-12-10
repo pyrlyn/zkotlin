@@ -57,10 +57,10 @@ fn noteBinary(path: []const u8) void {
 fn compileC(args: []const []const u8, err: []const u8) bool {
     return p.run(.{ .argv = cat(&.{ &.{cc}, covFlags(), args }), .stderr = .{ .file = err } }) == 0;
 }
-/// Per-command timeout (seconds) for every test binary and build step: KX_GC_TEST_TIMEOUT, default 300, 0 disables. A hung test
+/// Per-command timeout (seconds) for every test binary and build step: ZGC_TEST_TIMEOUT, default 300, 0 disables. A hung test
 /// (e.g. a mutant that deadlocks) is killed, reported as TIMEOUT and counts as a failure.
 fn testTimeout() u32 {
-    const v = p.env("KX_GC_TEST_TIMEOUT") orelse return 300;
+    const v = p.env("ZGC_TEST_TIMEOUT") orelse return 300;
     return std.fmt.parseInt(u32, v, 10) catch 300;
 }
 fn runTo(exe: []const u8, args: []const []const u8, env: []const []const u8, log: p.Sink, err: p.Sink) u8 {
@@ -88,8 +88,8 @@ fn repoRoot() []const u8 {
     const cwd = std.c.getcwd(&buf, buf.len) orelse @panic("getcwd");
     var dir: []const u8 = p.gpa.dupe(u8, std.mem.sliceTo(@as([*:0]u8, @ptrCast(cwd)), 0)) catch @panic("oom");
     while (true) {
-        if (p.exists(p.fmt("{s}/native/gc/c/kxgc.h", .{dir}))) return dir;
-        if (p.exists(p.fmt("{s}/compiler/gc/kxgc.h", .{dir}))) return dir; // legacy layout
+        if (p.exists(p.fmt("{s}/native/gc/c/zgc.h", .{dir}))) return dir;
+        if (p.exists(p.fmt("{s}/compiler/gc/zgc.h", .{dir}))) return dir; // legacy layout
         const slash = std.mem.lastIndexOfScalar(u8, dir, '/') orelse @panic("not inside the ZKotlin repository");
         if (slash == 0) @panic("not inside the ZKotlin repository");
         dir = dir[0..slash];
@@ -160,8 +160,8 @@ pub fn main(init: std.process.Init.Minimal) void {
             extra = p.words(r.text);
         }
         var def: std.ArrayList([]const u8) = .empty;
-        if (has(caps, "cycles")) def.append(p.gpa, "-DKX_CAP_CYCLES") catch unreachable;
-        if (has(caps, "precise")) def.append(p.gpa, "-DKX_CAP_PRECISE") catch unreachable;
+        if (has(caps, "cycles")) def.append(p.gpa, "-DZGC_CAP_CYCLES") catch unreachable;
+        if (has(caps, "precise")) def.append(p.gpa, "-DZGC_CAP_PRECISE") catch unreachable;
         // Capabilities reach the Zig unit test as arguments (they were #ifdefs in gc_unit.c).
         var capargs: std.ArrayList([]const u8) = .empty;
         if (has(caps, "cycles")) capargs.append(p.gpa, "cycles") catch unreachable;
@@ -240,7 +240,7 @@ fn finish() noreturn {
 /// claim; they are reported as SKIP. Plain -O1/-O3 builds check the results; the TSan build (-O1,
 /// halt_on_error) additionally fails on any data race or mutex misuse inside the collector.
 fn mtTests(gcs: []const []const u8) void {
-    const env = [_][]const u8{ "KX_GC_EXIT_DRAIN=1", "KX_GC_THREADS=4", "KX_GC_LOG_CAP=256", "KX_GC_MIN_THRESHOLD=16", "KX_GC_MAJOR_RATIO=1" };
+    const env = [_][]const u8{ "ZGC_EXIT_DRAIN=1", "ZGC_THREADS=4", "ZGC_LOG_CAP=256", "ZGC_MIN_THRESHOLD=16", "ZGC_MAJOR_RATIO=1" };
     for (gcs) |g| {
         const caps = p.readFile(p.fmt("native/gc/c/{s}/caps", .{g}));
         if (!has(caps, "deferred")) {
@@ -250,14 +250,14 @@ fn mtTests(gcs: []const []const u8) void {
         const gc_c = p.fmt("native/gc/c/{s}/gc.c", .{g});
         const tsan_env = "TSAN_OPTIONS=halt_on_error=1:exitcode=66:second_deadlock_stack=1";
         // tiny fixed major steps: an incremental major spans many logs and the idle gaps between turns
-        const slow_major = [_][]const u8{ "KX_GC_MAJOR_STEP_US=0", "KX_GC_MAJOR_STEP=64" };
+        const slow_major = [_][]const u8{ "ZGC_MAJOR_STEP_US=0", "ZGC_MAJOR_STEP=64" };
         const variants = [_]struct { name: []const u8, flags: []const []const u8, env: []const []const u8 }{
-            .{ .name = "-O1", .flags = &.{ "-O1", "-DKX_GC_LOCK_CHECK" }, .env = &slow_major },
+            .{ .name = "-O1", .flags = &.{ "-O1", "-DZGC_LOCK_CHECK" }, .env = &slow_major },
             .{ .name = "-O3", .flags = &.{"-O3"}, .env = &.{} },
-            .{ .name = "tsan", .flags = &.{ "-O1", "-fsanitize=thread", "-fno-omit-frame-pointer", "-DRT_PLAIN_MALLOC", "-DKX_GC_LOCK_CHECK" }, .env = &(.{tsan_env} ++ slow_major) },
+            .{ .name = "tsan", .flags = &.{ "-O1", "-fsanitize=thread", "-fno-omit-frame-pointer", "-DRT_PLAIN_MALLOC", "-DZGC_LOCK_CHECK" }, .env = &(.{tsan_env} ++ slow_major) },
             // stop-the-world background majors (collector_main's non-incremental path)
-            .{ .name = "-O1-stw-major", .flags = &.{ "-O1", "-DKX_GC_LOCK_CHECK" }, .env = &.{"KX_GC_INC_MAJOR=0"} },
-            .{ .name = "tsan-stw-major", .flags = &.{ "-O1", "-fsanitize=thread", "-fno-omit-frame-pointer", "-DRT_PLAIN_MALLOC", "-DKX_GC_LOCK_CHECK" }, .env = &.{ tsan_env, "KX_GC_INC_MAJOR=0" } },
+            .{ .name = "-O1-stw-major", .flags = &.{ "-O1", "-DZGC_LOCK_CHECK" }, .env = &.{"ZGC_INC_MAJOR=0"} },
+            .{ .name = "tsan-stw-major", .flags = &.{ "-O1", "-fsanitize=thread", "-fno-omit-frame-pointer", "-DRT_PLAIN_MALLOC", "-DZGC_LOCK_CHECK" }, .env = &.{ tsan_env, "ZGC_INC_MAJOR=0" } },
         };
         for (variants) |v| {
             const exe = p.fmt("{s}/mt-{s}{s}", .{ out, g, v.name });
@@ -279,7 +279,7 @@ fn apiTest(g: []const u8, o: []const u8, def: []const []const u8, extra: []const
     const err = p.fmt("{s}/api-{s}.err", .{ out, g });
     const log = p.fmt("{s}/api-{s}.log", .{ out, g });
     if (compileC(cat(&.{ &.{ o, "-g", "-Inative/gc/c" }, def, extra, &.{ p.fmt("{s}/api_test.o", .{obj_dir}), "compiler/runtime/runtime.c", gc_c, "-o", exe } }), err) and
-        runTo(exe, cat(&.{ &.{g}, capargs }), &.{"KX_GC_EXIT_DRAIN=1"}, .{ .file = log }, .stdout) == 0)
+        runTo(exe, cat(&.{ &.{g}, capargs }), &.{"ZGC_EXIT_DRAIN=1"}, .{ .file = log }, .stdout) == 0)
         p.out("PASS gc-api {s} {s}\n", .{ g, o })
     else {
         p.out("FAIL gc-api {s} {s}\n", .{ g, o });
@@ -362,7 +362,7 @@ fn optNum(v: ?i64) []const u8 {
 
 fn epochTests(gcs: []const []const u8) void {
     if (!contains(gcs, "epoch")) return;
-    // Epoch: a back-pressure wait over the pause target on every hand-off (KX_GC_TARGET_PAUSE_US=1) must not
+    // Epoch: a back-pressure wait over the pause target on every hand-off (ZGC_TARGET_PAUSE_US=1) must not
     // grow the log queue / log pool without bound: adaptive limit <= 16, at most limit + 2 spare logs.
     {
         const exe = p.fmt("{s}/epoch.queue_spike", .{out});
@@ -370,7 +370,7 @@ fn epochTests(gcs: []const []const u8) void {
             noteBinary(exe);
             // dbg=$(... 2>&1 >/dev/null): stderr only.
             const dbgf = p.fmt("{s}.dbg", .{exe});
-            _ = p.run(.{ .argv = &.{exe}, .env = covEnv(&.{ "KX_GC_TARGET_PAUSE_US=1", "KX_GC_DEBUG=1" }), .stdout = .null, .stderr = .{ .file = dbgf } });
+            _ = p.run(.{ .argv = &.{exe}, .env = covEnv(&.{ "ZGC_TARGET_PAUSE_US=1", "ZGC_DEBUG=1" }), .stdout = .null, .stderr = .{ .file = dbgf } });
             const dbg = p.readFile(dbgf);
             const q = p.numAfter(dbg, "qmax=");
             const logs = p.numAfterPair(dbg, "mem MiB slabs=", " logs=");
@@ -383,7 +383,7 @@ fn epochTests(gcs: []const []const u8) void {
             fail = true;
         }
     }
-    // Epoch: KX_GC_BOUNDARY_KEEP=16384 frees most dead objects paced by allocations, not at the boundary;
+    // Epoch: ZGC_BOUNDARY_KEEP=16384 frees most dead objects paced by allocations, not at the boundary;
     // both settings free everything (--leak-check) with the same checksum.
     {
         const t = "native/gc/c/tests/epoch/paced_free.kt";
@@ -393,7 +393,7 @@ fn epochTests(gcs: []const []const u8) void {
         if (nk(&.{ "--gc=epoch", t, "-o", exe }, .null) and nk(&.{ "--gc=epoch", "--leak-check", t, "-o", lc }, .null)) {
             noteBinary(exe);
             noteBinary(lc);
-            const dbg = p.capture(.{ .argv = &.{exe}, .env = covEnv(&.{ "KX_GC_BOUNDARY_KEEP=16384", "KX_GC_DEBUG=1", "KX_GC_EXIT_DRAIN=1" }) }, p.fmt("{s}.dbg", .{exe}), true).text;
+            const dbg = p.capture(.{ .argv = &.{exe}, .env = covEnv(&.{ "ZGC_BOUNDARY_KEEP=16384", "ZGC_DEBUG=1", "ZGC_EXIT_DRAIN=1" }) }, p.fmt("{s}.dbg", .{exe}), true).text;
             const got = p.grepPrefix(dbg, "checksum=");
             const pc = p.numAfter(dbg, "freed paced=");
             const bf = p.numAfterPair(dbg, "freed paced=", " boundary=");
@@ -403,7 +403,7 @@ fn epochTests(gcs: []const []const u8) void {
             }
             for ([_][]const u8{ "16384", "0" }) |keep| {
                 const lcerr = p.fmt("{s}/epoch.paced.lcerr", .{out});
-                const r = p.capture(.{ .argv = &.{lc}, .env = covEnv(&.{p.fmt("KX_GC_BOUNDARY_KEEP={s}", .{keep})}), .stderr = .{ .file = lcerr } }, p.fmt("{s}.stdout", .{lc}), false);
+                const r = p.capture(.{ .argv = &.{lc}, .env = covEnv(&.{p.fmt("ZGC_BOUNDARY_KEEP={s}", .{keep})}), .stderr = .{ .file = lcerr } }, p.fmt("{s}.stdout", .{lc}), false);
                 if (r.status == 0 and std.mem.eql(u8, r.text, want) and std.mem.indexOf(u8, p.readFile(lcerr), "leak-check: OK") != null)
                     p.out("PASS gc-epoch paced_free leaks keep={s}\n", .{keep})
                 else {
@@ -416,7 +416,7 @@ fn epochTests(gcs: []const []const u8) void {
             fail = true;
         }
     }
-    // Epoch: freed big blocks are released with madvise (madvised > 0), KX_GC_MADVISE=0 turns it off; both
+    // Epoch: freed big blocks are released with madvise (madvised > 0), ZGC_MADVISE=0 turns it off; both
     // free everything with the same checksum.
     {
         const t = "native/gc/c/tests/epoch/madvise_big.kt";
@@ -427,7 +427,7 @@ fn epochTests(gcs: []const []const u8) void {
             noteBinary(exe);
             noteBinary(lc);
             for ([_][]const u8{ "1", "0" }) |m| {
-                const dbg = p.capture(.{ .argv = &.{exe}, .env = covEnv(&.{ p.fmt("KX_GC_MADVISE={s}", .{m}), "KX_GC_DEBUG=1", "KX_GC_EXIT_DRAIN=1" }) }, p.fmt("{s}.dbg", .{exe}), true).text;
+                const dbg = p.capture(.{ .argv = &.{exe}, .env = covEnv(&.{ p.fmt("ZGC_MADVISE={s}", .{m}), "ZGC_DEBUG=1", "ZGC_EXIT_DRAIN=1" }) }, p.fmt("{s}.dbg", .{exe}), true).text;
                 const got = p.grepPrefix(dbg, "checksum=");
                 const mv = p.numAfter(dbg, "madvised=");
                 var ok = false;
@@ -437,7 +437,7 @@ fn epochTests(gcs: []const []const u8) void {
                     fail = true;
                 }
                 const lcerr = p.fmt("{s}/epoch.madv.lcerr", .{out});
-                const r = p.capture(.{ .argv = &.{lc}, .env = covEnv(&.{p.fmt("KX_GC_MADVISE={s}", .{m})}), .stderr = .{ .file = lcerr } }, p.fmt("{s}.stdout", .{lc}), false);
+                const r = p.capture(.{ .argv = &.{lc}, .env = covEnv(&.{p.fmt("ZGC_MADVISE={s}", .{m})}), .stderr = .{ .file = lcerr } }, p.fmt("{s}.stdout", .{lc}), false);
                 if (r.status == 0 and std.mem.eql(u8, r.text, want) and std.mem.indexOf(u8, p.readFile(lcerr), "leak-check: OK") != null)
                     p.out("PASS gc-epoch madvise_big leaks madvise={s}\n", .{m})
                 else {
@@ -461,7 +461,7 @@ fn incrementalTests(gcs: []const []const u8, O: []const u8) void {
         const err = p.fmt("{s}.err", .{exe});
         if (nkCflags(&.{ "--gc=incremental", "--alloc", "malloc" }, "-O1 -g -fsanitize=address -fno-omit-frame-pointer", &.{ "native/gc/c/tests/incremental/slice_black.kt", "-o", exe })) {
             noteBinary(exe);
-            const r = p.capture(.{ .argv = &.{exe}, .env = covEnv(&.{"KX_GC_BUDGET_US=300"}), .stderr = .{ .file = err } }, p.fmt("{s}.stdout", .{exe}), false);
+            const r = p.capture(.{ .argv = &.{exe}, .env = covEnv(&.{"ZGC_BUDGET_US=300"}), .stderr = .{ .file = err } }, p.fmt("{s}.stdout", .{exe}), false);
             if (r.status == 0 and std.mem.eql(u8, r.text, "53215861")) p.out("PASS gc-incremental slice_black\n", .{}) else {
                 p.out("FAIL gc-incremental slice_black (rc={d})\n", .{r.status});
                 failHead(&.{err}, 20);
@@ -476,7 +476,7 @@ fn incrementalTests(gcs: []const []const u8, O: []const u8) void {
         const exe = p.fmt("{s}/incremental.one_pass", .{out});
         const err = p.fmt("{s}/incremental.one_pass.err", .{out});
         if (compileC(&.{ "-O1", "-g", "-Inative/gc/c", p.fmt("{s}/one_pass.o", .{O}), "compiler/runtime/runtime.c", "native/gc/c/incremental/gc.c", "-o", exe }, err) and
-            runTo(exe, &.{}, &.{"KX_GC_BUDGET_US=0"}, .inherit, .{ .append = err }) == 0)
+            runTo(exe, &.{}, &.{"ZGC_BUDGET_US=0"}, .inherit, .{ .append = err }) == 0)
             p.out("PASS gc-incremental one_pass\n", .{})
         else {
             p.out("FAIL gc-incremental one_pass\n", .{});

@@ -1,14 +1,14 @@
 //! Scoped Zig smoke for the vendored native epoch collector (pyrlyn/zgc@2dea030).
-//! Uses explicit modules: kxgc (ABI), host (runtime-symbol adapter), epoch (collector).
+//! Uses explicit modules: zgc (ABI), host (runtime-symbol adapter), epoch (collector).
 //! Separate process from the C smoke so host exports are not duplicated with runtime.c.
 const std = @import("std");
-const kxgc = @import("kxgc");
+const zgc = @import("zgc");
 const host = @import("host");
 const collector = @import("epoch");
 
 pub fn main() !void {
     _ = host;
-    _ = kxgc;
+    _ = zgc;
     const name = collector.rt_gc_name();
     std.debug.print("zig-smoke gc={s}\n", .{name});
 
@@ -31,7 +31,7 @@ pub fn main() !void {
     // One traced object with a real VTab freemem path (same pointer layout as runtime).
     const Obj = extern struct {
         hdr: u64,
-        vt: *kxgc.VTab,
+        vt: *zgc.VTab,
         val: i64,
     };
     var freed: i64 = 0;
@@ -47,7 +47,7 @@ pub fn main() !void {
         fn f(p: ?*anyopaque) callconv(.c) void {
             const o: *Obj = @ptrCast(@alignCast(p orelse return));
             const c1 = o.hdr -% 1;
-            if (c1 & kxgc.CNT_MASK != 0) {
+            if (c1 & zgc.CNT_MASK != 0) {
                 o.hdr = c1;
                 return;
             }
@@ -56,7 +56,7 @@ pub fn main() !void {
             if (o.vt.freemem) |fm| fm(p);
         }
     }.f;
-    var vt: kxgc.VTab = .{
+    var vt: zgc.VTab = .{
         .rel = rel,
         .trav = null,
         .relo = null,
