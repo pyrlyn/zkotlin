@@ -4,7 +4,8 @@ A short map of `zkotlinc` so a feature can be added without re-reading the whole
 given instead of line numbers (they drift). GC internals are documented separately in
 [`compiler/gc/docs/architecture.md`](../gc/docs/architecture.md).
 The ARC mode (`--memory=arc`: reference counting without a collector, weak references, the handle ABI) is
-documented in [`arc.md`](arc.md). Collector status for Polar Quest is in [`docs/PLAN.md`](../../docs/PLAN.md).
+documented in [`arc.md`](arc.md), including the comparison with Apple ARC, Kotlin/JVM, Kotlin/Native, and the
+`--gc` collectors. Collector status for Polar Quest is in [`docs/PLAN.md`](../../docs/PLAN.md).
 
 ## Pipeline
 

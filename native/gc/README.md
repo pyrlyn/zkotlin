@@ -2,6 +2,8 @@
 
 Collectors come from a pinned [pyrlyn/zgc](https://github.com/pyrlyn/zgc) package
 (`zgc` in [`build.zig.zon`](build.zig.zon)). See [PROVENANCE.md](PROVENANCE.md).
+How they compare with `--memory=arc`, with Apple ARC, and with the collectors in Kotlin/JVM and
+Kotlin/Native is in [`compiler/docs/arc.md`](../../compiler/docs/arc.md#comparison-with-apple-arc).
 
 ```sh
 native/gc/ensure_pkg.sh                 # fetch once, then offline; writes pkg/ + symlinks
