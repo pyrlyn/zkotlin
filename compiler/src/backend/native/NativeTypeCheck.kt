@@ -8,6 +8,7 @@ internal fun NativeBackend.subclassesOf(cls: String): List<String> = classes.val
 
 /** Dynamic type test of a non-null object pointer against class [cls] (compares vtables). */
 internal fun NativeBackend.isInstance(p: String, cls: String): String {
+    if (clrPreludeException(cls)) return clrExceptionIs(p, cls)
     val subs = subclassesOf(cls)
     if (subs.isEmpty()) return "false"
     val vt = emitT("load ptr, ptr ${emitT("getelementptr i8, ptr $p, i64 8")}")
@@ -48,9 +49,12 @@ internal fun NativeBackend.isCheck(v: Val, t: TypeRef): String {
     val isNull = emitT("icmp eq ptr ${v.v}, null")
     condBr(isNull, le, lc)
     startBlock(lc)
-    val vt = emitT("load ptr, ptr ${emitT("getelementptr i8, ptr ${v.v}, i64 8")}")
-    var r: String? = null
-    for (x in subs) { val c = emitT("icmp eq ptr $vt, @vt.$x"); r = if (r == null) c else emitT("or i1 $r, $c") }
+    val r = if (target is Ty.Cls && clrPreludeException(target.name) && subs.all { clrPreludeException(it) }) clrExceptionIs(v.v, target.name) else {
+        val vt = emitT("load ptr, ptr ${emitT("getelementptr i8, ptr ${v.v}, i64 8")}")
+        var acc: String? = null
+        for (x in subs) { val c = emitT("icmp eq ptr $vt, @vt.$x"); acc = if (acc == null) c else emitT("or i1 $acc, $c") }
+        acc!!
+    }
     val fromC = cur
     br(le); startBlock(le)
     return emitT("phi i1 [ ${t.nullable}, %$from ], [ $r, %$fromC ]")

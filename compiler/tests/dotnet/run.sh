@@ -47,6 +47,15 @@ for fixture in strings surrogate format refarrays; do
     dotnet "$tmp/$fixture.dll" > "$tmp/$fixture.out"
     diff -u "$root/compiler/tests/dotnet/$fixture.out" "$tmp/$fixture.out"
 done
+# Source try/catch/finally. Stdout must match the native compiler on the same file.
+"$nkc" --no-opt --gc perceus --gc-runtime c --alloc malloc "$root/compiler/tests/dotnet/exc.kt" -o "$tmp/exc-native"
+"$tmp/exc-native" > "$tmp/exc-native.out"
+diff -u "$root/compiler/tests/dotnet/exc.out" "$tmp/exc-native.out"
+"$nkc" --target dotnet "$root/compiler/tests/dotnet/exc.kt" -o "$tmp/exc.dll"
+dotnet "$tmp/exc.dll" > "$tmp/exc.out"
+diff -u "$root/compiler/tests/dotnet/exc.out" "$tmp/exc.out"
+test "$(head -c2 "$tmp/exc.dll")" = MZ
+test -s "$tmp/exc.runtimeconfig.json"
 # Native Char output preserves the raw three UTF-8 bytes of a surrogate
 # code unit; source String literal encoding separately replaces invalid units.
 cat > "$tmp/rawchar.kt" <<'EOF'
@@ -130,8 +139,9 @@ if (ulimit -c 0; dotnet "$tmp/divzero.dll") >"$tmp/divzero.out" 2>"$tmp/divzero.
 fi
 test ! -s "$tmp/divzero.out"
 grep -q 'System.ArithmeticException: / by zero' "$tmp/divzero.err"
-# Terminal frontend errors map to genuine CLR exception types. Source-level
-# catch/finally dispatch remains a separate CLR05 tranche.
+# Terminal frontend errors (no source try) still map to genuine CLR exception types.
+# A try elsewhere switches the program to the record ABI; an exception that
+# escapes main is thrown at the entry boundary, not left pending.
 terminal_error() {
     local fixture="$1" expected="$2"
     "$nkc" --target dotnet "$tmp/$fixture.kt" -o "$tmp/$fixture.dll"
@@ -156,6 +166,31 @@ fun value(): String? = null
 fun main() { println(value()!!.length) }
 EOF
 terminal_error null-ref 'System.NullReferenceException:'
+cat > "$tmp/escaped.kt" <<'EOF'
+fun boom() { throw IllegalStateException("escaped") }
+fun main() {
+    println("before")
+    try { println("in") } catch (e: Exception) { println("caught") }
+    boom()
+    println("after")
+}
+EOF
+"$nkc" --target dotnet "$tmp/escaped.kt" -o "$tmp/escaped.dll"
+if (ulimit -c 0; dotnet "$tmp/escaped.dll") > "$tmp/escaped.out" 2> "$tmp/escaped.err"; then
+    echo "uncaught exception unexpectedly returned" >&2; exit 1
+fi
+printf 'before\nin\n' > "$tmp/escaped.expected"
+cmp "$tmp/escaped.expected" "$tmp/escaped.out"
+grep -q 'System.InvalidOperationException: escaped' "$tmp/escaped.err"
+cat > "$tmp/custom.kt" <<'EOF'
+class Mine(message: String?) : Exception(message)
+fun main() { throw Mine("x") }
+EOF
+if "$nkc" --target dotnet "$tmp/custom.kt" -o "$tmp/custom.dll" >"$tmp/custom.out" 2>"$tmp/custom.err"; then
+    echo "custom exception class accepted" >&2; exit 1
+fi
+test ! -e "$tmp/custom.dll"
+grep -q 'not supported on the dotnet target' "$tmp/custom.err"
 printf 'external fun unsupportedNative(): Int\nfun main() { println(unsupportedNative()) }\n' > "$tmp/unsupported.kt"
 if "$nkc" --target dotnet "$tmp/unsupported.kt" -o "$tmp/bad.dll" >"$tmp/bad.out" 2>"$tmp/bad.err"; then
     echo "unsupported native call accepted" >&2; exit 1
@@ -168,4 +203,4 @@ if "$nkc" --target dotnet "$root/compiler/tests/dotnet/scalar.kt" -o "$tmp/exist
 fi
 test "$(cat "$tmp/existing.dll")" = existing
 test ! -e "$tmp/existing.runtimeconfig.json"
-echo "PASS .NET CLR PE, primitive arrays and unsupported native call"
+echo "PASS .NET CLR PE, primitive arrays, exceptions and unsupported native call"

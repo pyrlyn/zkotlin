@@ -32,8 +32,8 @@ class CilBackend(ir: String) {
         VoidT -> "void"
         else -> fail("unsupported scalar type $t")
     }
-    // Explicit frontend exception names only. Full source catch dispatch is
-    // separate; these are terminal boundary projections onto managed errors.
+    // Names accepted by the terminal rt_throw projection. Caught exceptions use
+    // the record ABI and rt_exc_throw, which maps the same names.
     private val knownExceptions = setOf(
         "java.lang.Throwable", "kotlin.Throwable", "java.lang.Exception", "java.lang.RuntimeException", "java.lang.Error",
         "java.lang.AssertionError", "java.lang.IllegalStateException", "java.lang.IllegalArgumentException",
@@ -93,6 +93,7 @@ class CilBackend(ir: String) {
     private fun classifyGlobals() {
         val seen = HashSet<String>()
         val todo = arrayListOf("k.init.globals", "k.main")
+        if (module.funcs["k.uncaught"]?.isDecl == false) todo.add("k.uncaught")
         fun visit(v: LValue) {
             when (v) {
                 is GlobalRef -> if (module.globals.containsKey(v.name)) logicalGlobals.add(v.name)
@@ -108,7 +109,7 @@ class CilBackend(ir: String) {
             val f = module.funcs[name] ?: continue
             for (b in f.blocks) for (i in b.insts) {
                 val callee = (i.callee as? GlobalRef)?.name
-                if (callee != null && callee.startsWith("k.")) todo.add(callee)
+                if (callee != null && (callee.startsWith("k.") || callee.startsWith("ctor."))) todo.add(callee)
                 for ((k, v) in i.ops.withIndex()) {
                     // Static text printing and the known panic literal do not
                     // require a logical address; other uses visit their globals.
@@ -332,13 +333,16 @@ class CilBackend(ir: String) {
     }
 
     fun generate(): String {
-        for (name in listOf("k.init.globals", "k.main")) {
+        val roots = arrayListOf("k.init.globals", "k.main")
+        if (module.funcs["k.uncaught"]?.isDecl == false) roots.add(0, "k.uncaught")
+        for (name in roots) {
             val f = fn(name)
             if (f.ret !== VoidT || f.params.isNotEmpty()) fail("unsupported entry signature @$name")
             id(name)
         }
         // The CLR entry calls the same initializer then source-level main as the native entry.
-        // Rust-style argv/leak-check/native cleanup is not part of the scalar CLR ABI.
+        // When the program can catch, k.uncaught runs after initialization and after main and
+        // turns a pending record into a real CLR exception. Argv/leak-check stay out of this ABI.
         classifyGlobals()
         var n = 0
         while (n < methods.size) {
@@ -371,7 +375,9 @@ class CilBackend(ir: String) {
                 }
             }
             appendLine("call ${id("k.init.globals")}")
+            if (module.funcs["k.uncaught"]?.isDecl == false) appendLine("call ${id("k.uncaught")}")
             appendLine("call ${id("k.main")}")
+            if (module.funcs["k.uncaught"]?.isDecl == false) appendLine("call ${id("k.uncaught")}")
             appendLine("ret")
             appendLine("end")
             append(lowered.joinToString(""))
@@ -576,6 +582,21 @@ class CilBackend(ir: String) {
             mem("memstack"); save(i)
         }
         private fun branch(name: String, i: Inst): Int = labels[name] ?: err(i, "unknown branch target $name")
+        private fun reachableNames(): Set<String> {
+            val seen = HashSet<String>()
+            val todo = ArrayList<String>()
+            val entry = f.blocks.firstOrNull()?.name ?: return emptySet()
+            todo.add(entry)
+            val byName = f.blocks.associateBy { it.name }
+            var n = 0
+            while (n < todo.size) {
+                val name = todo[n++]
+                if (!seen.add(name)) continue
+                val term = byName[name]?.insts?.lastOrNull() ?: continue
+                for (target in term.labels + term.cases.map { it.second }) todo.add(target)
+            }
+            return seen
+        }
         private fun loadLiteral(text: String) {
             val hex = text.encodeToByteArray().joinToString("") { (it.toInt() and 255).toString(16).padStart(2, '0') }
             emit("ldstr ${hex.ifEmpty { "-" }}")
@@ -754,6 +775,15 @@ class CilBackend(ir: String) {
                         err(i, "bad free signature")
                     i.ops.forEach { load(it, i) }; mem("memfree")
                 }
+                "rt_exc_new" -> {
+                    if (i.ty !== PtrT || i.ops.size != 3 || !same(i.ops[0].t, IntT(64)) || i.ops[1].t !== PtrT || i.ops[2].t !== PtrT)
+                        err(i, "bad exception record signature")
+                    i.ops.forEach { load(it, i) }; mem("memexcnew")
+                }
+                "rt_exc_retain" -> runtime(i, "memexcretain", VoidT, PtrT)
+                "rt_exc_release" -> runtime(i, "memexcrelease", VoidT, PtrT)
+                "rt_exc_is" -> runtime(i, "memexcis", IntT(1), IntT(64), IntT(64))
+                "rt_exc_throw" -> runtime(i, "memexcthrow", VoidT, PtrT)
                 "rt_throw" -> {
                     if (i.ty !== VoidT || i.ops.size != 2 || i.ops.any { it.t !== PtrT })
                         err(i, "unsupported throw signature/class")
@@ -779,7 +809,8 @@ class CilBackend(ir: String) {
                         return
                     }
                     val callee = fn(name)
-                    if (!name.startsWith("k.") || callee.varargs || callee.params.size != i.ops.size ||
+                    val definedCtor = name.startsWith("ctor.") && !callee.isDecl
+                    if ((!name.startsWith("k.") && !definedCtor) || callee.varargs || callee.params.size != i.ops.size ||
                         !same(callee.ret, i.ty) || !callee.params.zip(i.ops).all { same(it.first, it.second.t) })
                         err(i, "unsupported call @$name")
                     i.ops.forEach { load(it, i) }
@@ -926,7 +957,7 @@ class CilBackend(ir: String) {
                 }
                 "unreachable" -> {
                     val previous = block.insts.getOrNull(block.insts.indexOf(i) - 1)
-                    if (previous?.op != "call" || (previous.callee as? GlobalRef)?.name !in listOf("rt_panic", "rt_oob", "rt_throw", "rt_bad_step"))
+                    if (previous?.op != "call" || (previous.callee as? GlobalRef)?.name !in listOf("rt_panic", "rt_oob", "rt_throw", "rt_bad_step", "rt_exc_throw"))
                         err(i, "unsupported unreachable")
                     // Recognized arithmetic/bounds guards emit a terminating managed throw.
                 }
@@ -987,6 +1018,7 @@ class CilBackend(ir: String) {
                     preds.getValue(target).add(block.name)
                 }
             }
+            val live = reachableNames()
             for ((b, block) in f.blocks.withIndex()) {
                 val phis = block.insts.takeWhile { it.op == "phi" }
                 if (block.insts.drop(phis.size).any { it.op == "phi" }) fail("misplaced phi @${f.name}:${block.name}")
@@ -995,6 +1027,9 @@ class CilBackend(ir: String) {
                     if (b == 0 || actual.isEmpty() || actual.size != actual.toSet().size || actual.toSet() != preds.getValue(block.name))
                         err(phi, "phi inputs do not match predecessors")
                 }
+                // A block nothing can reach is a frontend join left after every path returned or threw.
+                // Reachable blocks, including ones that throw, are still lowered.
+                if (block.name !in live) continue
                 emit("label $b")
                 for (i in block.insts) located(i) { generateInst(i, block) }
             }
