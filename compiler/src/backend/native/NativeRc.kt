@@ -4,7 +4,11 @@ package zkotlin
 // Members of [NativeBackend], split out by concern (extension functions on the backend instance).
 
 internal fun NativeBackend.releaseFn(t: Ty): String? = when (t) {
-    is Ty.Cls -> if (t.name in poly) "@rt_release_dyn" else "@rel.${t.name}"
+    is Ty.Cls -> when {
+        clrPreludeException(t.name) -> "@rt_exc_release"
+        t.name in poly -> "@rt_release_dyn"
+        else -> "@rel.${t.name}"
+    }
     is Ty.ListTy -> "@rt_list_release"
     is Ty.MapTy -> "@rt_map_release"
     is Ty.Iface, is Ty.NBox -> "@rt_release_dyn"
@@ -16,6 +20,7 @@ internal fun NativeBackend.releaseFn(t: Ty): String? = when (t) {
 }
 
 internal fun NativeBackend.retain(v: String, t: Ty) = emit("call void @${when {
+    t is Ty.Cls && clrPreludeException(t.name) -> "rt_exc_retain"
     t.hasPrefixRc -> "rt_hdr_retain"
     t == Ty.Weak -> "rt_weak_retain"
     !deferredRc -> "rt_retain"

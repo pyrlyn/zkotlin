@@ -193,4 +193,47 @@ m.ReleaseString(invalid);
 Throws<InvalidOperationException>(() => m.BuilderLength(builder), "done consumed builder");
 Check(m.LiveAllocations == 2, "string roots released except globals");
 
+var exc = new LogicalMemory();
+long raw = exc.Allocate(4);
+exc.InitBytes(raw, "686900");
+long ownedMessage = exc.StringFromC(raw);
+exc.Free(raw);
+long argument = exc.ExceptionNew(LogicalMemory.ExcIllegalArgument, ownedMessage, 0);
+exc.ReleaseString(ownedMessage);
+Check(exc.ReadI64(exc.Offset(argument, LogicalMemory.ExcClass)) == LogicalMemory.ExcIllegalArgument, "exception class id");
+Check(exc.StringEquals(exc.ReadPointer(exc.Offset(argument, LogicalMemory.ExcMessage)), ownedMessage) == 1, "borrowed message");
+Throws<InvalidOperationException>(() => exc.WriteI64(exc.Offset(argument, LogicalMemory.ExcMessage), 0), "immutable message");
+Check(LogicalMemory.ExceptionIsA(LogicalMemory.ExcIllegalArgument, LogicalMemory.ExcRuntime), "argument is runtime");
+Check(LogicalMemory.ExceptionIsA(LogicalMemory.ExcNumberFormat, LogicalMemory.ExcIllegalArgument), "format is argument");
+Check(LogicalMemory.ExceptionIsA(LogicalMemory.ExcArrayIndex, LogicalMemory.ExcIndex), "array index is index");
+Check(!LogicalMemory.ExceptionIsA(LogicalMemory.ExcAssertion, LogicalMemory.ExcException), "error is not exception");
+Check(!LogicalMemory.ExceptionIsA(0, LogicalMemory.ExcThrowable), "unknown id is not throwable");
+Throws<InvalidOperationException>(() => exc.ExceptionNew(0, 0, 0), "unknown class");
+long shared = exc.ExceptionNew(LogicalMemory.ExcIllegalState, 0, 0);
+long left = exc.ExceptionNew(LogicalMemory.ExcThrowable, 0, shared);
+long right = exc.ExceptionNew(LogicalMemory.ExcThrowable, 0, shared);
+exc.ExceptionRelease(shared);
+exc.ExceptionRelease(left);
+Check(exc.ReadI64(exc.Offset(shared, LogicalMemory.ExcRc)) == 1, "shared cause survives one owner");
+exc.ExceptionRelease(right);
+Throws<InvalidOperationException>(() => exc.ReadI64(shared), "shared cause released with last owner");
+int liveBeforeThrow = exc.LiveAllocations;
+try { exc.ThrowException(argument); throw new Exception("throw returned"); }
+catch (ArgumentException thrown) { Check(thrown.Message == "hi", "throw copies message then consumes the record"); }
+catch (Exception thrown) { throw new Exception("throw kind " + thrown.GetType().Name + " " + thrown.Message); }
+Check(exc.LiveAllocations == liveBeforeThrow - 2, "throw consumed record and owned message");
+Check(exc.LiveAllocations == 0, "exception roots released");
+
+var chain = new LogicalMemory();
+const int CauseChainLength = 4096;
+long tip = 0;
+for (int link = 0; link < CauseChainLength; link++)
+{
+    long next = chain.ExceptionNew(LogicalMemory.ExcException, 0, tip);
+    if (tip != 0) chain.ExceptionRelease(tip);
+    tip = next;
+}
+chain.ExceptionRelease(tip);
+Check(chain.LiveAllocations == 0, "iterative cause cleanup");
+
 Console.WriteLine("PASS managed logical-memory ABI");

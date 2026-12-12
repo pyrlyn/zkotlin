@@ -434,17 +434,21 @@ class NativeBackend(internal val prog: Program, internal val genericClasses: Map
         probeGlobals()
         computeCyclic()
         computeBridges()
+        if (compilationContext.clrExceptions) for (c in prog.classes) if (c.name !in ClrExc.ids && "Throwable" in classes.getValue(c.name).ancestors)
+            fail("custom exception class ${c.name} is not supported on the dotnet target")
         for (c in classes.values) genClass(c)
         for ((k, sup) in bridged) genBridge(k.substringBefore('.'), k.substringAfter('.'), sup)
         val main = sigs["main"] ?: throw CompileError("no main function")
         genGlobals()
         for (f in prog.funs) if (f.typeParams.isEmpty()) skipWhileCollecting { genFun(f, null) }
         // Throwable's message/cause are plain fields: an overriding getter would not be dispatched to.
+        if (excMode && compilationContext.clrExceptions) globals.append(ClrExc.DECLS)
         if (excMode) for (c in prog.classes) if (c.name !in PRELUDE_EXCEPTIONS && "Throwable" in classes.getValue(c.name).ancestors)
             c.methods.firstOrNull { it.name == "\$prop\$message" || it.name == "\$prop\$cause" }?.let { fail("overriding Throwable.${it.name.removePrefix("\$prop\$")} in ${c.name} is not supported") }
         for (c in prog.classes) for (m in c.methods) if ((m.body != null || m.exprBody != null) && m.typeParams.isEmpty()) skipWhileCollecting { genFun(m, classes.getValue(c.name)) }
-        for (c in prog.classes) if (c.hasCtorBody || c.name in poly) genInit(c, classes.getValue(c.name))
-        for (c in prog.classes) if (c.hasCtorBody) genCtor(c, classes.getValue(c.name))
+        for (c in prog.classes) if ((c.hasCtorBody || c.name in poly) && !clrPreludeException(c.name)) genInit(c, classes.getValue(c.name))
+        for (c in prog.classes) if (c.hasCtorBody && !clrPreludeException(c.name)) genCtor(c, classes.getValue(c.name))
+        if (compilationContext.clrExceptions) for (c in prog.classes) if (c.name in ClrExc.ids) genClrExceptionCtor(c, classes.getValue(c.name))
         while (pending.isNotEmpty()) {
             val sym = pending.removeAt(pending.size - 1)
             val (f, env, sig) = instances.getValue(sym)
@@ -562,7 +566,21 @@ class NativeBackend(internal val prog: Program, internal val genericClasses: Map
         funcs.append(allocas).append(body).append("}\n\n")
     }
 
+    /** Prelude exceptions on the dotnet target are [ClrExc] records, not native vtable classes. */
+    internal fun clrPreludeException(name: String) = compilationContext.clrExceptions && name in ClrExc.ids
+
+    internal fun genClrExceptionCtor(c: ClassD, ci: ClassInfo) {
+        if (c.ctorParams.none { it.name == "message" }) fail("dotnet exception ${ci.name} is missing its message parameter")
+        val id = clrExceptionId(ci.name)
+        val ps = c.ctorParams.map { "${resolve(it.type).llvm} %a.${it.name}" }
+        val cause = if (c.ctorParams.any { it.name == "cause" }) "%a.cause" else "null"
+        funcs.append("define internal ptr @ctor.${ci.name}(${ps.joinToString(", ")}) nounwind {\nentry:\n")
+        funcs.append("  %p = call ptr @rt_exc_new(i64 $id, ptr %a.message, ptr $cause)\n")
+        funcs.append("  ret ptr %p\n}\n\n")
+    }
+
     internal fun genClass(c: ClassInfo) {
+        if (clrPreludeException(c.name)) return
         globals.append("${c.llType} = type { i64, ptr${c.fields.joinToString("") { ", " + it.second.llvm }} }\n")
         // vtable: [release, trace children, release untraced fields, free memory, is-cyclic, interface methods...]
         // --target=js: every collector there (compact, incremental, perceus) traces and relo-releases cyclic objects
@@ -1981,6 +1999,13 @@ class NativeBackend(internal val prog: Program, internal val genericClasses: Map
 
     /** @k.uncaught: reports a pending exception like the JVM ("Exception in thread "main" <class>: <message>") and exits. */
     internal fun genUncaught() {
+        if (compilationContext.clrExceptions) {
+            // Drop the pending root before the real CLR throw so logical cleanup does not
+            // observe it, then let the runtime copy message/cause and release the record.
+            funcs.append("define internal void @k.uncaught() {\nentry:\n  %e = load ptr, ptr @rt_exc\n  %z = icmp eq ptr %e, null\n  br i1 %z, label %none, label %some\n")
+            funcs.append("none:\n  ret void\nsome:\n  store ptr null, ptr @rt_exc\n  call void @rt_exc_throw(ptr %e)\n  unreachable\n}\n\n")
+            return
+        }
         val f = StringBuilder("define internal void @k.uncaught() {\nentry:\n  %e = load ptr, ptr @rt_exc\n  %z = icmp eq ptr %e, null\n  br i1 %z, label %none, label %some\n")
         f.append("none:\n  ret void\nsome:\n  %mp = getelementptr i8, ptr %e, i64 ${8 + llvmTarget.ptrBytes}\n  %m = load ptr, ptr %mp\n  %vt = getelementptr i8, ptr %e, i64 8\n  %v = load ptr, ptr %vt\n")
         val subs = subclassesOf("Throwable")
@@ -2294,6 +2319,11 @@ class NativeBackend(internal val prog: Program, internal val genericClasses: Map
         val res = when (val t = r.t) {
             is Ty.Cls -> {
                 val ci = classes.getValue(t.name)
+                if (clrPreludeException(t.name) && (n == "message" || n == "cause")) {
+                    val off = if (n == "message") ClrExc.OFF_MESSAGE else ClrExc.OFF_CAUSE
+                    val ft = ci.fields[ci.index(n).takeIf { it >= 0 } ?: fail("no field $n in ${t.name}")].second
+                    Val(emitT("load ${ft.llvm}, ptr ${emitT("getelementptr i8, ptr ${r.v}, i64 $off")}"), ft)
+                } else {
                 val idx = ci.index(n).takeIf { it >= 0 } ?: fail("no field $n in ${t.name}")
                 val ft = ci.fields[idx].second
                 val fv = Val(emitT("load ${ft.llvm}, ptr ${emitT("getelementptr ${ci.llType}, ptr ${r.v}, i32 0, i32 ${idx + 2}")}${tbField(ft.llvm)}"), ft)
@@ -2310,6 +2340,7 @@ class NativeBackend(internal val prog: Program, internal val genericClasses: Map
                     startBlock(ok)
                 }
                 fv
+                }
             }
             is Ty.ListTy -> if (n == "size") Val(emitT("trunc i64 ${emitT("call i64 @rt_list_size(ptr ${r.v})")} to i32"), Ty.I32) else fail("unknown property $n")
             is Ty.Arr -> if (n == "size") Val(emitT("trunc i64 ${emitT("load i64, ptr ${r.v}${tbLen()}")} to i32"), Ty.I32) else fail("unknown property $n")
@@ -3048,7 +3079,7 @@ class NativeBackend(internal val prog: Program, internal val genericClasses: Map
         }
         classes[n]?.let { ci ->
             val cd = classDecls.getValue(n)
-            if (cd.hasCtorBody) {
+            if (cd.hasCtorBody || clrPreludeException(n)) {
                 val all = excArgs(n, allArgs(e))
                 if (all.size != cd.ctorParams.size) fail("constructor $n expects ${cd.ctorParams.size} arguments")
                 // The class's own (concrete) parameter types, as its constructor was defined: outside any instance bindings.

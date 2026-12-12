@@ -38,6 +38,11 @@ class CompilationContext {
     var sourceDir: String = DEBUG_DEFAULT_DIR
     /** When true, NativeBackend emits line-tables-only `!DILocation` (CLI `--emit-llvm` / `-S`). */
     var emitDebugInfo: Boolean = false
+    /**
+     * Dotnet standard-exception records ([ClrExc]) instead of native vtable objects.
+     * Default false, so [compileToIr] keeps the native ABI unless the caller opts in.
+     */
+    var clrExceptions: Boolean = false
 }
 
 internal var compilationContext = CompilationContext()

@@ -65,13 +65,15 @@ a public pathname that may have been replaced. `-S` still emits the shared LLVM 
   allocas use checked rooted frame allocations and a private CLI finally region
   for normal return/exception cleanup (not general Kotlin EH). Undefined externals, writes to
   constants, arbitrary integer/pointer casts, atomic and volatile
-  accesses, reference arrays, general exceptions, closures, managed object
+  accesses, closures, managed object
   graph, native FFI and other runtime functions are **not** yet supported.
+  Prelude exception records are supported; custom exception classes are not.
 - CLR04 first slice supports all frontend primitive array kinds on the same checked logical
   memory ABI: the native-compatible refcount/length/elements header, alias retain/release,
   zero-length/zero-fill, indexing/iteration/assignment and bounds guards. Invalid source array
   indices throw a managed IndexOutOfRangeException with index and length, and negative sizes
-  throw ArgumentException; general Kotlin catch semantics are CLR05.
+  throw ArgumentException. A program that contains `try` catches those failures
+  instead; see CLR05.
 - CLR04 string slice follows the native frontend's UTF-8 C-string representation, not
   stock Kotlin's UTF-16 length/indexing. Supports static/owned strings, null, retain/release,
   byte length/index, native hash/comparison, substring, interpolation/concat and StringBuilder
@@ -91,12 +93,25 @@ a public pathname that may have been replaced. `-S` still emits the shared LLVM 
   empty arrays, vararg/spread, mutation and aliasing match stock JVM and native on the
   differential fixture. Bounds are real managed failures. Other element release callbacks,
   generic object graphs and general collections are not part of this slice.
-- CLR05 first slice projects explicit standard terminal exception names onto corresponding
-  managed BCL types, preserving NUL-terminated message bytes as CLR UTF-8 text. Arithmetic
-  and null compiler-guard markers retain their managed error types; dynamic terminal panic
-  becomes InvalidOperationException. This does not enable Kotlin source catch/finally yet,
-  and unsupported exception class constants fail closed. Java/Kotlin class names and CLR
-  default null-message wording are not interchangeable.
+- CLR05 keeps the terminal projection for programs that do not contain `try`: explicit
+  standard exception names, arithmetic and null guards, and dynamic panic still become
+  BCL exceptions and end the process. A program that contains `try` opts into checked
+  exception records automatically. There is no separate flag and no way to turn the
+  records on for another target. `--target dotnet` is the switch; other targets ignore
+  the record ABI and keep native vtable objects.
+- Each prelude exception is four little-endian 64-bit words: refcount, class id, owned
+  message handle, owned cause handle. `throw` stores the record in `@rt_exc`. `catch`
+  selects with a class-id walk, not a CLI catch handler, so a host failure (out of memory,
+  a bad logical pointer) is not source-catchable. `finally`, and `return` / `break` /
+  `continue` that leave a `try`, run the frontend's cleanup CFG. Private CLI finally
+  regions stay limited to logical stack frames.
+- After global initialization and after `main`, the entry calls `k.uncaught` when that
+  function exists. It clears `@rt_exc` and only then performs the real CLR throw, copying
+  the message first and releasing the record and its cause chain. Message and cause fields
+  are immutable. Custom `Throwable` subclasses fail closed at compile time. Uncaught BCL
+  type names differ from the Kotlin names (`IllegalStateException` becomes
+  `InvalidOperationException`). A null message stays a null CLR message, not the wording
+  the CLR would invent for `new Exception()`.
  See the [managed memory ABI design](dotnet-memory.md).
   The translation rejects any unsupported reachable instruction or incompatible operand instead of
   silently emitting invalid code. Source-to-CIL debug mapping and wider standard-library formatting
@@ -110,8 +125,10 @@ regression tests still gate integration.
 ## Validation
 
 `compiler/tests/dotnet/run.sh` compiles Kotlin fixtures through the actual driver, launches the
-managed DLL with dotnet, checks scalar, CFG, numeric, scalar globals, explicit heap, pointer globals, all primitive array kinds, strings/Unicode/raw bytes, floating formatting, reference arrays/varargs and arithmetic-zero cases, validates independent sidecar publication and clean-directory execution, and requires unsupported
-native calls to fail without a DLL/sidecar. The Linux compiler CI lane installs .NET 10 and runs the tests
+managed DLL with dotnet, checks scalar, CFG, numeric, scalar globals, explicit heap, pointer globals, all primitive array kinds, strings/Unicode/raw bytes, floating formatting, reference arrays/varargs, arithmetic-zero cases and source try/catch/finally, validates independent sidecar publication and clean-directory execution, and requires unsupported
+native calls and custom exception classes to fail without a DLL/sidecar. The success fixture
+is also compiled with the native backend (`--alloc malloc`) and the two stdouts must match.
+The Linux compiler CI lane installs .NET 10 and runs the tests
 without skipping unavailable CLR execution. The JVM testing lane separately uses .NET 10 to
 execute raw LLVM cyclic-phi, sparse-switch/select and floating predicate fixtures as real managed PE.
 Full native/JS/JVM/Wasm/upstream regressions remain required before merge.
@@ -132,7 +149,7 @@ The integrated K/N CLI and all four compiler CI jobs were later verified on the 
 [#268](https://github.com/pyrlyn/zkotlin/pull/268) ([CI](https://github.com/pyrlyn/zkotlin/actions/runs/47163223546));
 CLR01 was merged and #254 closed. CLR02 was also merged in [#269](https://github.com/pyrlyn/zkotlin/pull/269)
 ([CI](https://github.com/pyrlyn/zkotlin/actions/runs/47228340189)); #255 is closed. CLR03 was merged
-in [#270](https://github.com/pyrlyn/zkotlin/pull/270) ([CI](https://github.com/pyrlyn/zkotlin/actions/runs/47267788670)); #256 closed. CLR04 is tracked in #257.
+in [#270](https://github.com/pyrlyn/zkotlin/pull/270) ([CI](https://github.com/pyrlyn/zkotlin/actions/runs/47267788670)); #256 closed. CLR04 was merged in [#271](https://github.com/pyrlyn/zkotlin/pull/271); #257 is closed. CLR05 (#258) is implemented on its branch and stays open until that pull request is merged. The CLR05 checkbox in #253 is updated on merge.
 
 ## Stages
 

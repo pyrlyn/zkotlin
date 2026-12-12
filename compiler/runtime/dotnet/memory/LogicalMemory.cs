@@ -8,7 +8,7 @@ namespace ZKotlin.Runtime;
 
 public sealed partial class LogicalMemory
 {
-    enum AllocationKind { Heap, Stack, Global, PrimitiveArray, String, Builder, ScalarList, StringList }
+    enum AllocationKind { Heap, Stack, Global, PrimitiveArray, String, Builder, ScalarList, StringList, Exception }
     sealed class Allocation(byte[] bytes, AllocationKind kind)
     {
         public byte[] Bytes { get; } = bytes;
@@ -175,6 +175,9 @@ public sealed partial class LogicalMemory
         var allocation = Find(pointer);
         if (write && allocation.ReadOnly) throw new InvalidOperationException("cannot write to a read-only logical global");
         long index = Index(pointer);
+        // Refcount updates are the only store into an exception record. Class, message and cause stay immutable.
+        if (write && allocation.Kind == AllocationKind.Exception && !(index == ExcRc && size == ExcWord))
+            throw new InvalidOperationException("exception class, message and cause are immutable");
         if (size < 0 || index > allocation.Bytes.Length || size > allocation.Bytes.Length - index)
             throw new IndexOutOfRangeException("logical memory read/write outside allocation");
         return allocation.Bytes.AsSpan((int)index, (int)size);

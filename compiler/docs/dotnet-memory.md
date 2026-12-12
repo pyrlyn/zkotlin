@@ -75,10 +75,11 @@ host ABI. Keep the existing native/JVM/JS/Wasm lanes unchanged.
   execution, deterministic reference oracle and metadata validation.
 - Run actual frontend driver and raw IR on Linux CI and full existing
   compiler regression lanes. Keep unsupported managed-reference Kotlin
-  operations fail-closed with function/IR location. CLR04 strings/arrays,
-  CLR05 general exception handling, and later object graph/GC semantics
-  remain separate issues. Close CLR03 only after the agreed memory
-  representation is implemented, measured, verified, and merged.
+  operations fail-closed with function/IR location. CLR04 strings/arrays
+  and the CLR05 exception records (see below) are later slices on this
+  ABI. Object graph/GC semantics remain a separate issue. Close CLR03 only
+  after the agreed memory representation is implemented, measured, verified,
+  and merged.
 
 
 ## Heap prototype deployment
@@ -131,13 +132,34 @@ normal returns save their result and leave a private CLI try/finally region.
 The finally handler drops all frame roots in LIFO order, including on managed
 exceptions. A returned or otherwise escaped stack handle becomes stale;
 dereference fails rather than aliasing a later frame. Nested calls preserve
-their caller's allocations. This private lifetime region is not general
-Kotlin catch/throw/EH translation; that is CLR05.
+their caller's allocations. This private lifetime region is only the logical
+frame. Kotlin `try`/`catch`/`finally` is the exception-record ABI below, not a
+CLI catch of these frame failures.
 
 Verified raw CLR tests include recursive/dynamic stack allocation, stale
 returned pointer rejection, real PEReader metadata confirming two finally
 regions, and reflection invocation that catches the actual nested exception
 then independently observes zero live frame/allocation roots.
+
+## Exception records
+
+Prelude exceptions on the dotnet target are an allocation kind of their own,
+four little-endian 64-bit words: refcount, class id, message handle, cause
+handle. The handles are the same payload pointers the string ABI uses (byte
+offset 8 of the string allocation), or zero. Construction retains both handles.
+Release walks the cause chain in a loop: a count above one is decremented and
+the walk stops; a count of one frees the record, releases the message, and
+continues with the cause. A field read borrows the handle and does not retain
+it. The class, message and cause words reject later stores. The refcount word
+stays writable.
+
+`ThrowException` copies the message bytes into a managed string, releases the
+record, then throws the BCL type for that class id. Nothing in this path
+installs a CLI catch, and a failure inside the logical memory checks is not
+written to `@rt_exc`. Ids and offsets are shared with
+`compiler/src/backend/native/ClrExceptionAbi.kt`. The standalone contract test
+in `compiler/tests/dotnet/memory` covers retain, a shared cause, an iterative
+chain, hierarchy, immutability and a consuming throw.
 
 ## Measured heap selection
 
@@ -245,4 +267,4 @@ bytes and embedded NUL. The independent stock JVM comparison applies to
 the primitive arrays and valid Unicode hash, not the intentionally different
 UTF-8 indexing/substring/NUL behavior. The known unhandled substring
 bounds path maps to a managed IndexOutOfRangeException with the existing
-message; arbitrary Kotlin throw/catch remains CLR05.
+message. Source `try`/`catch` uses the exception records below.

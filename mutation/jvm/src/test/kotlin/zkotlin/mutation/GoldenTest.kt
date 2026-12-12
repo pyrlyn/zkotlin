@@ -6,6 +6,8 @@ import zkotlin.hostTriple
 import zkotlin.hostTripleFor
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertFalse
+import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Assertions.fail
 import org.junit.jupiter.api.Assumptions.assumeTrue
 import org.junit.jupiter.params.ParameterizedTest
@@ -68,6 +70,16 @@ class GoldenTest {
         // A failed compilation must also drop its partially populated context.
         try { compileToIr("fun main() { missing() }") } catch (e: zkotlin.CompileError) { }
         for (i in sources.indices) assertEquals(expected[i], compileToIr(sources[i]), "IR changed after failure: $i")
+    }
+
+    @Test
+    fun clrExceptionAbiDoesNotLeakIntoNativeIr() {
+        val src = "fun main() {\n    try { throw IllegalStateException(\"x\") } catch (e: Exception) { println(e.message) }\n}\n"
+        val native = compileToIr(src)
+        assertFalse(native.contains("@rt_exc_new"), "native IR must keep vtable exceptions")
+        val clr = compileToIr(src, clrExceptions = true)
+        assertTrue(clr.contains("@rt_exc_new"), "dotnet IR must use exception records")
+        assertEquals(native, compileToIr(src), "CLR exception ABI leaked into a later native compile")
     }
 
     private fun runNative(name: String, ir: String): String {
