@@ -161,6 +161,30 @@ written to `@rt_exc`. Ids and offsets are shared with
 in `compiler/tests/dotnet/memory` covers retain, a shared cause, an iterative
 chain, hierarchy, immutability and a consuming throw.
 
+## Class records
+
+A class, object, companion, data class or enum on the dotnet target is a logical
+allocation of refcount, class id, then fields. The id is an integer at byte offset 8,
+the same slot the native ABI uses for a vtable pointer. Ids start at 64 so they do not
+overlap prelude exception ids. Field offsets follow the 64-bit LLVM struct rules the
+lowerer already uses for `getelementptr`. Release decrements the refcount and, at zero,
+releases reference fields and frees the record. A second reference uses the plain
+retain on the base pointer (index 0). Strings and arrays keep the header retain
+at offset 8 and are not heap records. A value whose static type is a superclass
+or an interface releases through an id compare that calls the concrete release. The same
+compare selects a virtual or interface method and then calls it directly.
+
+Two class allocations have different handles. `===` compares those handles.
+The PE lists the class names as empty public types so
+`System.Reflection.Metadata` can see them. Those types have no fields, no methods and
+no PInvoke; the handles never become CLI object references.
+
+Enable this by compiling with `--target dotnet`. Other targets do not set the flag, so
+their IR keeps vtables. There is no way to request the record ABI from a native, JS, JVM
+or Wasm compilation. Cycles are not collected. `Color.values()` and `Color.entries` are
+rejected because they need a list of objects. Test with `compiler/tests/dotnet/run.sh`
+(the `cls.kt` fixture and the metadata reader under `compiler/tests/dotnet/meta`).
+
 ## Measured heap selection
 
 The production implementation remains per-object managed byte arrays. A

@@ -11,13 +11,14 @@ private const val SUSPEND_MAIN_NAME = "kxSuspendMain"
  * merge the prelude and `Any` support, then generate code. The rewrites work on tokens, so string literals and
  * comments that merely contain `suspend fun main()` or `X.serializer()` are left alone.
  */
-fun compileToIr(src: String, sourceFile: String = DEBUG_DEFAULT_FILE, sourceDir: String = DEBUG_DEFAULT_DIR, emitDebugInfo: Boolean = false, clrExceptions: Boolean = false): String {
+fun compileToIr(src: String, sourceFile: String = DEBUG_DEFAULT_FILE, sourceDir: String = DEBUG_DEFAULT_DIR, emitDebugInfo: Boolean = false, clrExceptions: Boolean = false, clrObjects: Boolean = false): String {
     val previous = compilationContext
     compilationContext = CompilationContext()
     compilationContext.sourceFile = sourceFile
     compilationContext.sourceDir = sourceDir
     compilationContext.emitDebugInfo = emitDebugInfo
     compilationContext.clrExceptions = clrExceptions
+    compilationContext.clrObjects = clrObjects
     // stripCombinedBindings is a source-load rewrite only (//@zk prefix, kn-block drop); prelude still uses Lexer directly.
     return try { compileInContext(stripCombinedBindings(src)) } finally { compilationContext = previous }
 }

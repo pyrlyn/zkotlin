@@ -10,7 +10,7 @@ using System.Text;
 static class CilAssembler
 {
     record Method(int Id, string Name, string Ret, string[] Args, string[] Locals, List<string[]> Code);
-    record Module(bool UsesMemory, List<string> Fields, List<Method> Methods);
+    record Module(bool UsesMemory, List<string> Klasses, List<string> Fields, List<Method> Methods);
     record RuntimeCall(string Name, string Ret, params string[] Args);
     static readonly Dictionary<string, RuntimeCall> MemoryCalls = new() {
         ["memalloc"] = new("Allocate", "ptr", "i8"),
@@ -61,6 +61,7 @@ static class CilAssembler
         ["memexcis"] = new("ExceptionIs", "i4", "i8", "i8"),
         ["memexcthrow"] = new("ThrowException", "void", "ptr"),
         ["mempanic"] = new("Panic", "void", "ptr"),
+        ["mempanictext"] = new("PanicText", "void", "str"),
         ["membadstep"] = new("BadStep", "void", "i8"),
         ["memprintchar"] = new("PrintChar", "void", "i4"),
         ["memprintbool"] = new("PrintBool", "void", "i4"),
@@ -117,6 +118,7 @@ static class CilAssembler
         var lines = File.ReadAllLines(path);
         if (lines.Length == 0 || lines[0] != "zkotlin-cil-v1") throw new InvalidDataException("bad IR version");
         bool memory = false;
+        var klasses = new List<string>();
         var fields = new List<string>();
         var methods = new List<Method>();
         Method? cur = null;
@@ -124,9 +126,13 @@ static class CilAssembler
             var w = line.Split(' ', StringSplitOptions.RemoveEmptyEntries);
             if (w.Length == 0) continue;
             if (w[0] == "memory") {
-                if (memory || fields.Count != 0 || methods.Count != 0 || cur != null || w.Length != 1)
+                if (memory || klasses.Count != 0 || fields.Count != 0 || methods.Count != 0 || cur != null || w.Length != 1)
                     throw new InvalidDataException("bad memory header");
                 memory = true;
+            } else if (w[0] == "klass") {
+                if (fields.Count != 0 || methods.Count != 0 || cur != null || w.Length != 2)
+                    throw new InvalidDataException("bad klass header");
+                klasses.Add(w[1]);
             } else if (w[0] == "field") {
                 if (cur != null || methods.Count != 0 || w.Length != 3 || N(w[1]) != fields.Count)
                     throw new InvalidDataException("bad field header");
@@ -142,7 +148,7 @@ static class CilAssembler
         }
         if (cur != null || methods.Count == 0 || methods[0].Ret != "void" || methods[0].Args.Length != 0)
             throw new InvalidDataException("bad entry point");
-        return new Module(memory, fields, methods);
+        return new Module(memory, klasses, fields, methods);
     }
     // The lowering deliberately has an empty evaluation stack at every label and
     // transfer. Validate this invariant and track the true maximum per method.
@@ -347,7 +353,7 @@ static class CilAssembler
                             il.Call(call);
                             // ArrayBounds always throws. Make the terminating
                             // edge explicit to the CLI verifier, too.
-                            if (w[0] is "memarrayoob" or "memthrowknown" or "mempanic" or "membadstep" or "memexcthrow") { il.OpCode(ILOpCode.Ldnull); il.OpCode(ILOpCode.Throw); }
+                            if (w[0] is "memarrayoob" or "memthrowknown" or "mempanic" or "mempanictext" or "membadstep" or "memexcthrow") { il.OpCode(ILOpCode.Ldnull); il.OpCode(ILOpCode.Throw); }
                         } else il.OpCode(opcodes[w[0]]);
                         break;
                 }
@@ -366,6 +372,11 @@ static class CilAssembler
         }
         md.AddTypeDefinition(TypeAttributes.NotPublic, default, md.GetOrAddString("<Module>"), default,
             MetadataTokens.FieldDefinitionHandle(1), MetadataTokens.MethodDefinitionHandle(1));
+        // Empty public types name the Kotlin classes. They share Program's field and method start, so the
+        // range before Program is empty: the values themselves stay logical handles, not CLI fields.
+        foreach (var name in module.Klasses)
+            md.AddTypeDefinition(TypeAttributes.Public | TypeAttributes.Abstract | TypeAttributes.Sealed,
+                default, md.GetOrAddString(name), obj, MetadataTokens.FieldDefinitionHandle(1), MetadataTokens.MethodDefinitionHandle(1));
         md.AddTypeDefinition(TypeAttributes.Public | TypeAttributes.Abstract | TypeAttributes.Sealed | TypeAttributes.BeforeFieldInit,
             default, md.GetOrAddString("Program"), obj, MetadataTokens.FieldDefinitionHandle(1), MetadataTokens.MethodDefinitionHandle(1));
         var pe = new ManagedPEBuilder(new PEHeaderBuilder(imageCharacteristics: Characteristics.ExecutableImage | Characteristics.Dll),

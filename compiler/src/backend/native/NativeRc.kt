@@ -6,12 +6,13 @@ package zkotlin
 internal fun NativeBackend.releaseFn(t: Ty): String? = when (t) {
     is Ty.Cls -> when {
         clrPreludeException(t.name) -> "@rt_exc_release"
+        compilationContext.clrObjects && t.name in poly -> "@reld.${t.name}"
         t.name in poly -> "@rt_release_dyn"
         else -> "@rel.${t.name}"
     }
     is Ty.ListTy -> "@rt_list_release"
     is Ty.MapTy -> "@rt_map_release"
-    is Ty.Iface, is Ty.NBox -> "@rt_release_dyn"
+    is Ty.Iface, is Ty.NBox -> if (compilationContext.clrObjects) "@reld.Any" else "@rt_release_dyn"
     Ty.SB -> "@rt_sb_release"
     Ty.Weak -> "@rt_weak_release"
     Ty.Str -> "@rt_str_release"
