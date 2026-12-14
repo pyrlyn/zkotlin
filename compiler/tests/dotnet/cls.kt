@@ -6,6 +6,14 @@ class Dog(tag: Int) : Animal(tag) {
     override fun sound(): Int = tag + 1
 }
 
+fun soundOf(animal: Animal) = animal.sound()
+
+interface Factory { fun make(): Any }
+class Maker : Factory { override fun make(): Int = 42 }
+fun from(f: Factory): Int = f.make() as Int
+
+class Program(val inner: Box, val ok: Boolean, val ratio: Double, val text: String)
+
 interface Greeter {
     fun hi(): Int = 3
 }
@@ -44,7 +52,13 @@ value class Id(val n: Int)
 fun main() {
     val dog = Dog(10)
     val animal: Animal = dog
-    println(animal.sound())
+    println(soundOf(animal))
+    println(from(Maker()))
+    val record = Program(Box(9), true, 2.5, "abc")
+    println(record.inner.n)
+    println(record.ok)
+    println(record.ratio)
+    println(record.text)
     println(Animal(3).sound())
     println(speak(Quiet()))
     val box = Box(5)

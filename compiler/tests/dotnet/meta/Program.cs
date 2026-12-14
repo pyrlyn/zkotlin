@@ -15,9 +15,14 @@ static class MetaTypes
         using var stream = System.IO.File.OpenRead(args[0]);
         using var pe = new PEReader(stream);
         var reader = pe.GetMetadataReader();
+        var entry = Assembly.LoadFile(System.IO.Path.GetFullPath(args[0])).EntryPoint;
+        if (entry == null || !entry.IsStatic || entry.Name != "Main" ||
+            entry.ReturnType != typeof(void) || entry.GetParameters().Length != 0) return 1;
+        var names = new System.Collections.Generic.HashSet<string>();
         foreach (var handle in reader.MethodDefinitions)
         {
             var method = reader.GetMethodDefinition(handle);
+            Console.WriteLine($"method {reader.GetString(method.Name)} {Convert.ToHexString(reader.GetBlobBytes(method.Signature))}");
             if ((method.Attributes & MethodAttributes.PinvokeImpl) != 0)
             {
                 Console.Error.WriteLine("pinvoke");
@@ -28,7 +33,12 @@ static class MetaTypes
         {
             var type = reader.GetTypeDefinition(handle);
             var name = reader.GetString(type.Name);
-            if (name is "<Module>" or "Program") continue;
+            if (!names.Add(name)) {
+                Console.Error.WriteLine("duplicate type " + name);
+                return 1;
+            }
+            if (name == "<Module>" || name == entry.DeclaringType!.Name) continue;
+            if ((type.Attributes & TypeAttributes.VisibilityMask) != TypeAttributes.Public) return 1;
             if (type.GetFields().Any() || type.GetMethods().Any())
             {
                 Console.Error.WriteLine("members " + name);

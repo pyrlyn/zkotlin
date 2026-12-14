@@ -422,6 +422,8 @@ class NativeBackend(internal val prog: Program, internal val genericClasses: Map
             sigs[f.name] = FunSig(f.name, f.params.map { resolve(it.type) }, ret, f.isSuspend)
             mainParams = false
         }
+        // Type inference also generates virtual calls and needs the final class ids.
+        if (compilationContext.clrObjects) assignClrIds()
         // Explicitly typed top-level properties (incl. enum entries) are visible to class property inference.
         for (g in prog.globals) if (g.type != null && g.name !in globalVars) { line = g.line; globalVars[g.name] = Local("@g.${g.name}", resolve(g.type), g.isVar) }
         for (c in classOrder) {
@@ -437,7 +439,6 @@ class NativeBackend(internal val prog: Program, internal val genericClasses: Map
         computeBridges()
         if (compilationContext.clrExceptions) for (c in prog.classes) if (c.name !in ClrExc.ids && "Throwable" in classes.getValue(c.name).ancestors)
             fail("custom exception class ${c.name} is not supported on the dotnet target")
-        if (compilationContext.clrObjects) assignClrIds()
         for (c in classes.values) genClass(c)
         if (compilationContext.clrObjects) genClrReleases()
         for ((k, sup) in bridged) genBridge(k.substringBefore('.'), k.substringAfter('.'), sup)
@@ -536,6 +537,11 @@ class NativeBackend(internal val prog: Program, internal val genericClasses: Map
             for (a in c.ancestors) methodSigs["$a.$m"]?.let { sup -> if (reprDiffers(sup.ret, ms.ret))
                 fail("override ${c.name}.$m returns ${ms.ret} where ${sup.ret} is expected (bridges between classes are not supported)") }
             val isups = c.supers.mapNotNull { ifaces[it]?.methods?.get(m) }
+            // An inferred base signature may have been missing when we visited the subclass.
+            // The CLR dispatch table has one slot per name, even for unrelated pointer types.
+            if (compilationContext.clrObjects && (isups.any { it.params != ms.params } ||
+                c.ancestors.any { a -> methodSigs["$a.$m"]?.let { it.params != ms.params } == true }))
+                fail("overloads are not supported: ${c.name}.$m")
             if (isups.none { reprDiffers(it.ret, ms.ret) }) continue
             // All interfaces share one slot per method name: a bridge only works when they agree on the signature.
             if (isups.any { it.ret != isups[0].ret || it.params != isups[0].params })
@@ -4412,11 +4418,11 @@ class NativeBackend(internal val prog: Program, internal val genericClasses: Map
         val id = emitT("load i64, ptr ${emitT("getelementptr i8, ptr ${recv.v}, i64 ${ClrObj.OFF_ID}")}")
         val join = label("disp.end")
         val incoming = ArrayList<Pair<String, String>>()
-        for ((cid, impl) in targets) {
+        for ((cid, callee) in targets) {
             val yes = label("disp.hit"); val no = label("disp.miss")
             condBr(emitT("icmp eq i64 $id, $cid"), yes, no)
             startBlock(yes)
-            val call = "call ${sig.ret.llvm} @m.$impl.$n(ptr ${recv.v}${args.joinToString("") { ", ${it.t.llvm} ${it.v}" }})"
+            val call = "call ${sig.ret.llvm} @$callee(ptr ${recv.v}${args.joinToString("") { ", ${it.t.llvm} ${it.v}" }})"
             if (sig.ret == Ty.Unit || sig.ret == Ty.Nothing) {
                 emit(call)
                 if (!term) br(join)
@@ -4464,7 +4470,7 @@ class NativeBackend(internal val prog: Program, internal val genericClasses: Map
         val args = methodArgs(sig, e, r)
         if (ci.name in poly && compilationContext.clrObjects) {
             if (sig.suspend) fail("suspend method ${ci.name}.$n is not supported on the dotnet target")
-            val targets = subclassesOf(ci.name).mapNotNull { sub -> classes[sub]?.impl?.get(n)?.let { clrObjectId(sub) to it } }
+            val targets = subclassesOf(ci.name).mapNotNull { sub -> classes[sub]?.impl?.get(n)?.let { clrObjectId(sub) to "m.$it.$n" } }
             return clrDispatch(r, sig, n, args, targets)
         }
         if (ci.name in poly) {
@@ -4489,7 +4495,10 @@ class NativeBackend(internal val prog: Program, internal val genericClasses: Map
         if (compilationContext.clrObjects) {
             if (sig.suspend) fail("suspend method ${ii.name}.$n is not supported on the dotnet target")
             val targets = classes.values.mapNotNull { c ->
-                if (ii.name !in c.supers) null else c.impl[n]?.let { clrObjectId(c.name) to it }
+                if (ii.name !in c.supers) null else c.impl[n]?.let { impl ->
+                    val key = "${c.name}.$n"
+                    clrObjectId(c.name) to if (key in bridged) "br.$key" else "m.$impl.$n"
+                }
             }.sortedBy { it.first }
             return clrDispatch(r, sig, n, args, targets)
         }

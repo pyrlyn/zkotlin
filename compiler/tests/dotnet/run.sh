@@ -62,9 +62,12 @@ diff -u "$root/compiler/tests/dotnet/cls.out" "$tmp/cls-native.out"
 dotnet "$tmp/cls.dll" > "$tmp/cls.out"
 diff -u "$root/compiler/tests/dotnet/cls.out" "$tmp/cls.out"
 test "$(head -c2 "$tmp/cls.dll")" = MZ
-dotnet build "$root/compiler/tests/dotnet/meta/MetaTypes.csproj" --configuration Release --disable-build-servers --nologo -o "$tmp/meta"
+dotnet build "$root/compiler/tests/dotnet/meta/MetaTypes.csproj" --configuration Release --disable-build-servers --nologo --artifacts-path "$tmp/artifacts" -o "$tmp/meta"
 dotnet "$tmp/meta/MetaTypes.dll" "$tmp/cls.dll" > "$tmp/cls.types"
-for name in Animal Dog Quiet Box Counter Host 'Host$Companion' Pt Color Boot Id; do
+"$nkc" --target dotnet "$root/compiler/tests/dotnet/cls.kt" -o "$tmp/repeat.dll"
+dotnet "$tmp/meta/MetaTypes.dll" "$tmp/repeat.dll" > "$tmp/repeat.types"
+diff -u "$tmp/cls.types" "$tmp/repeat.types"
+for name in Animal Dog Maker Program Quiet Box Counter Host 'Host$Companion' Pt Color Boot Id; do
     grep -qx "$name" "$tmp/cls.types" || { echo "missing metadata type $name" >&2; exit 1; }
 done
 test "$(head -c2 "$tmp/exc.dll")" = MZ
@@ -204,6 +207,27 @@ if "$nkc" --target dotnet "$tmp/custom.kt" -o "$tmp/custom.dll" >"$tmp/custom.ou
 fi
 test ! -e "$tmp/custom.dll"
 grep -q 'not supported on the dotnet target' "$tmp/custom.err"
+# Member overloads share a slot by name. Never dispatch to a different
+# Kotlin signature just because both parameters lower to a pointer.
+cat > "$tmp/class-overload.kt" <<'EOF'
+open class Base { open fun f(s: String) = 1 }
+class Sub : Base() { fun f(s: Sub): Int = 2 }
+fun call(b: Base): Int = b.f("a")
+fun main() { println(call(Sub())) }
+EOF
+cat > "$tmp/interface-overload.kt" <<'EOF'
+interface I { fun f(s: String): Int = 1 }
+class Sub : I { fun f(s: Sub): Int = 2 }
+fun call(b: I): Int = b.f("a")
+fun main() { println(call(Sub())) }
+EOF
+for fixture in class-overload interface-overload; do
+    if "$nkc" --target dotnet "$tmp/$fixture.kt" -o "$tmp/$fixture.dll" >"$tmp/$fixture.out" 2>"$tmp/$fixture.err"; then
+        echo "$fixture accepted" >&2; exit 1
+    fi
+    test ! -e "$tmp/$fixture.dll" && test ! -e "$tmp/$fixture.runtimeconfig.json"
+    grep -q 'overloads are not supported: Sub.f' "$tmp/$fixture.err"
+done
 cat > "$tmp/enum-values.kt" <<'EOF'
 enum class Color { RED }
 fun main() { println(Color.values().size) }
