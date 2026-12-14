@@ -121,7 +121,15 @@ jobs:
           java-version: "21"
       - uses: actions/setup-dotnet@v5
         with:
-          dotnet-version: "11.0.x"
+          # SDK 11 builds the tools. Offline net10.0 restore and execution need the 10.x packs and runtime.
+          dotnet-version: |
+            10.0.x
+            11.0.x
+      - name: Verify SDK selection and offline CLR restore
+        run: &check-dotnet |
+          dotnet --version | grep -E '^11\.0\.'
+          dotnet --list-runtimes | grep -E '^Microsoft\.NETCore\.App 10\.0\.'
+          dotnet restore compiler/runtime/dotnet/CilAssembler.csproj --configfile compiler/runtime/dotnet/NuGet.Config
       # ubuntu-26.04 images ship clang/opt 20–22. Picking the newest opt (LLVM 22)
       # leaves it ahead of clang / toolchain/cc (LLVM 21), which cannot read newer IR.
       # Pair NK_OPT to the same LLVM major as NK_CC, as the macOS job already does.
@@ -243,7 +251,12 @@ jobs:
           java-version: "21"
       - uses: actions/setup-dotnet@v5
         with:
-          dotnet-version: "11.0.x"
+          # SDK 11 builds the tools. Offline net10.0 restore and execution need the 10.x packs and runtime.
+          dotnet-version: |
+            10.0.x
+            11.0.x
+      - name: Verify SDK selection and offline CLR restore
+        run: *check-dotnet
       - uses: gradle/actions/setup-gradle@v6
       # The JVM build compiles compiler/src (minus driver/); run raw IR and actual CLR tests, too.
       - name: Build, order independence and raw CLR IR tests
