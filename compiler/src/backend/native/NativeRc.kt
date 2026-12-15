@@ -56,11 +56,12 @@ internal fun NativeBackend.tracedList(t: Ty) = (t is Ty.ListTy && isTraced(t.ele
 internal fun NativeBackend.heldColl(t: Ty) = if (tracedList(t)) (if (t is Ty.MapTy) "map" else "list") else null
 
 /** Deferred RC: runtime entry point for a traced list or map field ("list" / "map"), else null. */
-internal fun NativeBackend.ownedColl(t: Ty) = if (deferredRc) heldColl(t) else null
+internal fun NativeBackend.ownedColl(t: Ty) = if (deferredRc && !compilationContext.clrObjects) heldColl(t) else null
 
 /** Call that records traced object [obj] as a holder of collection [v] stored in a field of type [t]. */
 internal fun NativeBackend.holdCall(t: Ty, v: String, obj: String) =
-    heldColl(t)?.let { "call void @rt_${it}_${if (deferredRc) "own" else "hold"}(ptr $v, ptr $obj)" }
+    if (compilationContext.clrObjects) null
+    else heldColl(t)?.let { "call void @rt_${it}_${if (deferredRc) "own" else "hold"}(ptr $v, ptr $obj)" }
 
 /**
  * The is-cyclic vtable slot of cyclic class [c]. Non-null marks the class cyclic. Native and wasm: when every traced

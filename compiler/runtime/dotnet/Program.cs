@@ -30,6 +30,8 @@ static class CilAssembler
         ["memretainplain"] = new("RetainPlain", "void", "ptr"),
         ["mempackstring"] = new("PackString", "i8", "ptr"),
         ["memunpackstring"] = new("UnpackString", "ptr", "i8"),
+        ["mempackref"] = new("PackReference", "i8", "ptr"),
+        ["memunpackref"] = new("UnpackReference", "ptr", "i8"),
         ["memlistnewscalar"] = new("ListNewScalar", "ptr"),
         ["memlistnewstring"] = new("ListNewString", "ptr"),
         ["memlistaddscalar"] = new("ListAddScalar", "void", "ptr", "i8"),
@@ -40,6 +42,25 @@ static class CilAssembler
         ["memlistsetstring"] = new("ListSetString", "i8", "ptr", "i8", "i8"),
         ["memlistsize"] = new("ListSize", "i8", "ptr"),
         ["memlistrelease"] = new("ListRelease", "void", "ptr"),
+        ["memlistnewobject"] = new("ListNewObject", "ptr"),
+        ["memlistnewlist"] = new("ListNewList", "ptr"),
+        ["memlistnewmap"] = new("ListNewMap", "ptr"),
+        ["memlistremoveat"] = new("ListRemoveAt", "i8", "ptr", "i8"),
+        ["memmapnew"] = new("MapNew", "ptr"),
+        ["memsmapnew"] = new("MapNewString", "ptr"),
+        ["memmapvalues"] = new("MapSetValues", "ptr", "ptr", "i4"),
+        ["memmapput"] = new("MapPut", "void", "ptr", "i8", "i8"),
+        ["memmapget"] = new("MapGet", "i8", "ptr", "i8"),
+        ["memmapgetor"] = new("MapGetOr", "i8", "ptr", "i8", "i8"),
+        ["memmapcontains"] = new("MapContains", "i4", "ptr", "i8"),
+        ["memmapsize"] = new("MapSize", "i8", "ptr"),
+        ["memmapremove"] = new("MapRemove", "i8", "ptr", "i8", "i8"),
+        ["memmapclear"] = new("MapClear", "void", "ptr"),
+        ["memmapend"] = new("MapEnd", "i8", "ptr"),
+        ["memmaplive"] = new("MapLive", "i4", "ptr", "i8"),
+        ["memmapkeyat"] = new("MapKeyAt", "i8", "ptr", "i8"),
+        ["memmapvalat"] = new("MapValAt", "i8", "ptr", "i8"),
+        ["memmaprelease"] = new("MapRelease", "void", "ptr"),
         ["memsbnew"] = new("BuilderNew", "ptr"),
         ["memsbstr"] = new("BuilderString", "void", "ptr", "ptr"),
         ["memsbi64"] = new("BuilderInt", "void", "ptr", "i8"),
@@ -195,6 +216,7 @@ static class CilAssembler
                 case "printi8": Expect("i8"); break;
                 case "printstr": Expect("str"); break;
                 case "newline": break;
+                case "objrel": break;
                 case "add": case "sub": case "mul": case "and": case "or": case "xor":
                 case "add_ovf": case "mul_ovf":
                 case "div": case "div_un": case "rem": case "rem_un":
@@ -283,6 +305,8 @@ static class CilAssembler
                 md.GetOrAddString("g" + index.ToString(CultureInfo.InvariantCulture)), md.GetOrAddBlob(sig));
         }
         var memoryMembers = new Dictionary<string, MemberReferenceHandle>();
+        MemberReferenceHandle objectReleaseCtor = default;
+        MemberReferenceHandle setObjectReleaser = default;
         if (runtime != null) {
             var memAssembly = md.AddAssemblyReference(md.GetOrAddString(runtime), new Version(1,0,0,0),
                 default, default, (AssemblyFlags)0, default);
@@ -291,6 +315,16 @@ static class CilAssembler
                 var call = pair.Value;
                 memoryMembers.Add(pair.Key, md.AddMemberReference(memoryType, md.GetOrAddString(call.Name), Sig(md, call.Ret, call.Args)));
             }
+            // Static method -> ObjectRelease(long). The entry installs it before any object list or map can be released.
+            var releaseType = md.AddTypeReference(memAssembly, md.GetOrAddString("ZKotlin.Runtime"), md.GetOrAddString("ObjectRelease"));
+            var ctorSig = new BlobBuilder();
+            new BlobEncoder(ctorSig).MethodSignature(isInstanceMethod: true).Parameters(2,
+                r => r.Void(), p => { p.AddParameter().Type().Object(); p.AddParameter().Type().IntPtr(); });
+            objectReleaseCtor = md.AddMemberReference(releaseType, md.GetOrAddString(".ctor"), md.GetOrAddBlob(ctorSig));
+            var setSig = new BlobBuilder();
+            new BlobEncoder(setSig).MethodSignature().Parameters(1,
+                r => r.Void(), p => p.AddParameter().Type().Type(releaseType, false));
+            setObjectReleaser = md.AddMemberReference(memoryType, md.GetOrAddString("SetObjectReleaser"), md.GetOrAddBlob(setSig));
         }
         var body = new BlobBuilder(); var writer = new MethodBodyStreamEncoder(body);
         var opcodes = new Dictionary<string, ILOpCode> {
@@ -331,6 +365,16 @@ static class CilAssembler
                     case "call":
                         var id = N(w[1]); if (id < 0 || id >= methods.Count) throw new InvalidDataException("bad method reference");
                         il.Call(MetadataTokens.MethodDefinitionHandle(id + 1)); break;
+                    case "objrel":
+                        if (objectReleaseCtor.IsNil || setObjectReleaser.IsNil) throw new InvalidDataException("object releaser without memory runtime");
+                        int rel = N(w[1]); if (rel < 0 || rel >= methods.Count) throw new InvalidDataException("bad object releaser");
+                        il.OpCode(ILOpCode.Ldnull);
+                        il.OpCode(ILOpCode.Ldftn);
+                        il.Token(MetadataTokens.MethodDefinitionHandle(rel + 1));
+                        il.OpCode(ILOpCode.Newobj);
+                        il.Token(objectReleaseCtor);
+                        il.Call(setObjectReleaser);
+                        break;
                     case "printi8": il.Call(printi8); break;
                     case "printstr": il.Call(printstr); break;
                     case "newline": il.Call(newline); break;
@@ -365,6 +409,7 @@ static class CilAssembler
                 localSig = md.AddStandaloneSignature(md.GetOrAddBlob(b));
             }
             int maxStack = StackDepth(m, methods, fields);
+            foreach (var word in m.Code) if (word[0] == "objrel") { maxStack = Math.Max(maxStack, 2); break; }
             int offset = writer.AddMethodBody(il, maxStack, localSig, MethodBodyAttributes.InitLocals);
             md.AddMethodDefinition(MethodAttributes.Public | MethodAttributes.Static | MethodAttributes.HideBySig,
                 MethodImplAttributes.IL | MethodImplAttributes.Managed, md.GetOrAddString(m.Name), Sig(md, m.Ret, m.Args),

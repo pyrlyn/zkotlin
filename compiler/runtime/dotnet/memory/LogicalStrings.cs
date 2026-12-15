@@ -59,6 +59,19 @@ public sealed partial class LogicalMemory
         else BinaryPrimitives.WriteInt64LittleEndian(a.Bytes, count - 1);
     }
 
+    // Inverse of ReleaseString. Immortal literals stay at their fixed count.
+    public void RetainString(long pointer)
+    {
+        if (pointer == 0) throw new InvalidOperationException("logical string retain of null");
+        var a = Find(pointer);
+        if (Index(pointer) != 8 || !(a.Kind == AllocationKind.String || a.ImmortalString))
+            throw new InvalidOperationException("logical string reference has wrong allocation kind or offset");
+        if (a.ImmortalString) return;
+        long count = BinaryPrimitives.ReadInt64LittleEndian(a.Bytes);
+        if (count <= 0) throw new InvalidOperationException("invalid logical string refcount");
+        BinaryPrimitives.WriteInt64LittleEndian(a.Bytes, checked(count + 1));
+    }
+
     public long StringLength(long pointer) => CString(pointer).Length;
 
     public int StringEquals(long a, long b) =>
@@ -151,7 +164,8 @@ public sealed partial class LogicalMemory
         var a = Find(pointer);
         // Class records are heap allocations whose refcount lives at the base pointer.
         // Lists and builders keep the same plain retain; strings and arrays use the header at offset 8.
-        if (Index(pointer) != 0 || a.Kind is not (AllocationKind.Builder or AllocationKind.ScalarList or AllocationKind.StringList or AllocationKind.Heap))
+        if (Index(pointer) != 0 || a.Kind is not (AllocationKind.Builder or AllocationKind.ScalarList or AllocationKind.StringList
+            or AllocationKind.ObjectList or AllocationKind.ListList or AllocationKind.MapList or AllocationKind.Map or AllocationKind.Heap))
             throw new InvalidOperationException("invalid logical plain reference");
         long count = BinaryPrimitives.ReadInt64LittleEndian(a.Bytes);
         if (count <= 0) throw new InvalidOperationException("invalid logical plain refcount");

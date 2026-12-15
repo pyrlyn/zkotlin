@@ -1553,9 +1553,10 @@ class NativeBackend(internal val prog: Program, internal val genericClasses: Map
                 if (ft.isRef) {
                     v = consume(v)
                     val old = emitT("load ptr, ptr $ptr${tbField("ptr")}")
-                    val hc = if (ci.name in cyclic) heldColl(ft) else null
+                    // The CLR list and map release their elements themselves. There is no cycle collector on this target.
+                    val hc = if (ci.name in cyclic && !compilationContext.clrObjects) heldColl(ft) else null
                     hc?.let { emit(holdCall(ft, v.v, r.v)!!) }
-                    if (deferredRc && ci.name in cyclic) {
+                    if (deferredRc && ci.name in cyclic && !compilationContext.clrObjects) {
                         emit("store atomic ptr ${v.v}, ptr $ptr release, align 8")
                         emit("call void @rt_gc_write_barrier(ptr ${r.v})")
                     } else emit("store ptr ${v.v}, ptr $ptr${tbField("ptr")}")

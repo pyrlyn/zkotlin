@@ -87,6 +87,17 @@ for name in 'Box$Int' 'Box$String' 'Adder$Sam' Holder Host '$Ref$Int' '$Ref$Stri
     grep -qx "$name" "$tmp/gen.types" || { echo "missing metadata type $name" >&2; exit 1; }
 done
 grep -q '^\$Lam' "$tmp/gen.types" || { echo "missing closure metadata type" >&2; exit 1; }
+# Lists, sets, maps, ranges and enum values/entries. Stdout must match native.
+"$nkc" --no-opt --gc perceus --gc-runtime c --alloc malloc "$root/compiler/tests/dotnet/coll.kt" -o "$tmp/coll-native"
+"$tmp/coll-native" > "$tmp/coll-native.out"
+diff -u "$root/compiler/tests/dotnet/coll.out" "$tmp/coll-native.out"
+"$nkc" --target dotnet "$root/compiler/tests/dotnet/coll.kt" -o "$tmp/coll.dll"
+dotnet "$tmp/coll.dll" > "$tmp/coll.out"
+diff -u "$root/compiler/tests/dotnet/coll.out" "$tmp/coll.out"
+dotnet "$tmp/meta/MetaTypes.dll" "$tmp/coll.dll" > "$tmp/coll.types"
+for name in Dog Kennel Pt Color; do
+    grep -qx "$name" "$tmp/coll.types" || { echo "missing metadata type $name" >&2; exit 1; }
+done
 test "$(head -c2 "$tmp/exc.dll")" = MZ
 test -s "$tmp/exc.runtimeconfig.json"
 # Native Char output preserves the raw three UTF-8 bytes of a surrogate
@@ -151,7 +162,7 @@ done
 contract="$tmp/contract/compiler"
 mkdir -p "$contract/tests/dotnet/memory" "$contract/runtime/dotnet/memory"
 cp "$root/compiler/tests/dotnet/memory/"{Program.cs,Benchmark.cs,FormatOracle.cs,MemoryTests.csproj,NuGet.Config} "$contract/tests/dotnet/memory/"
-cp "$root/compiler/runtime/dotnet/memory/"{LogicalMemory.cs,LogicalStrings.cs,LogicalFormatting.cs,LogicalLists.cs,LogicalExceptions.cs} "$contract/runtime/dotnet/memory/"
+cp "$root/compiler/runtime/dotnet/memory/"{LogicalMemory.cs,LogicalStrings.cs,LogicalFormatting.cs,LogicalLists.cs,LogicalMaps.cs,LogicalExceptions.cs} "$contract/runtime/dotnet/memory/"
 dotnet build "$contract/tests/dotnet/memory/MemoryTests.csproj" --configuration Release --disable-build-servers --nologo -o "$tmp/memory-test"
 dotnet "$tmp/memory-test/MemoryTests.dll"
 # Differential byte-for-byte check of native vs managed float formatting.
@@ -264,15 +275,15 @@ for fixture in missing-interface missing-abstract; do
     test ! -e "$tmp/$fixture.runtimeconfig.json"
     grep -q 'no dotnet implementation of f' "$tmp/$fixture.err"
 done
-cat > "$tmp/enum-values.kt" <<'EOF'
-enum class Color { RED }
-fun main() { println(Color.values().size) }
+cat > "$tmp/missing-key.kt" <<'EOF'
+fun main() { println(mapOf(1 to 2)[9]) }
 EOF
-if "$nkc" --target dotnet "$tmp/enum-values.kt" -o "$tmp/enum-values.dll" >"$tmp/enum-values.out" 2>"$tmp/enum-values.err"; then
-    echo "enum values() accepted" >&2; exit 1
+"$nkc" --target dotnet "$tmp/missing-key.kt" -o "$tmp/missing-key.dll"
+if (ulimit -c 0; dotnet "$tmp/missing-key.dll") >"$tmp/missing-key.out" 2>"$tmp/missing-key.err"; then
+    echo "missing map key returned" >&2; exit 1
 fi
-test ! -e "$tmp/enum-values.dll"
-grep -q 'enum values() is not supported on the dotnet target' "$tmp/enum-values.err"
+test ! -s "$tmp/missing-key.out"
+grep -q 'key 9 not in map' "$tmp/missing-key.err"
 printf 'external fun unsupportedNative(): Int\nfun main() { println(unsupportedNative()) }\n' > "$tmp/unsupported.kt"
 if "$nkc" --target dotnet "$tmp/unsupported.kt" -o "$tmp/bad.dll" >"$tmp/bad.out" 2>"$tmp/bad.err"; then
     echo "unsupported native call accepted" >&2; exit 1
@@ -322,4 +333,4 @@ for rel in "${reduced[@]}"; do
     got="$(tr -d '\r' < "$dir/out")"
     test "$got" = "OK" || { echo "upstream $rel printed [$got]" >&2; exit 1; }
 done
-echo "PASS .NET CLR PE, primitive arrays, exceptions, classes, generics, closures and unsupported native call"
+echo "PASS .NET CLR PE, primitive arrays, exceptions, classes, generics, closures, collections and unsupported native call"
