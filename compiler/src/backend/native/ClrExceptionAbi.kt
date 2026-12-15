@@ -7,7 +7,7 @@ package zkotlin
  *
  * Layout is four little-endian 64-bit words, independent of the host pointer width:
  * refcount, class id, owned message handle, owned cause handle.
- * Custom exception classes stay unsupported until CLR06.
+ * `KxFlowAbort` adds a fifth word, the owned tag. A user-defined Throwable subclass stays rejected.
  */
 internal object ClrExc {
     const val WORD = 8L
@@ -35,6 +35,14 @@ internal object ClrExc {
     const val CONCURRENT = 16L
     const val ASSERTION = 17L
     const val NOT_IMPLEMENTED = 18L
+    // kotlinx.coroutines. These are compiler-known classes, not user Throwable subclasses.
+    const val CANCELLATION = 19L
+    const val TIMEOUT_CANCELLATION = 20L
+    const val FLOW_ABORT = 21L
+    const val CLOSED_RECEIVE = 22L
+    // KxFlowAbort keeps the tag that take/first compare with ===. Other records leave this word unused.
+    const val OFF_OWNER = WORD * 4
+    const val FLOW_BYTES = WORD * 5
 
     val ids = mapOf(
         "Throwable" to THROWABLE,
@@ -55,19 +63,26 @@ internal object ClrExc {
         "ConcurrentModificationException" to CONCURRENT,
         "AssertionError" to ASSERTION,
         "NotImplementedError" to NOT_IMPLEMENTED,
+        "CancellationException" to CANCELLATION,
+        "TimeoutCancellationException" to TIMEOUT_CANCELLATION,
+        "KxFlowAbort" to FLOW_ABORT,
+        "ClosedReceiveChannelException" to CLOSED_RECEIVE,
     )
 
     init {
         // UninitializedPropertyAccessException is declared with the others but is omitted from
         // PRELUDE_EXCEPTIONS (that set only controls omitted constructor arguments).
         check(PRELUDE_EXCEPTIONS.all { it in ids }) { "CLR exception ids must cover the prelude exception set" }
-        check(ids.keys.all { it in PRELUDE_EXCEPTIONS || it == "UninitializedPropertyAccessException" }) {
-            "CLR exception ids must stay within the prelude exception classes"
-        }
+        check(ids.keys.all {
+            it in PRELUDE_EXCEPTIONS || it == "UninitializedPropertyAccessException" ||
+                it == "CancellationException" || it == "TimeoutCancellationException" || it == "KxFlowAbort" ||
+                it == "ClosedReceiveChannelException"
+        }) { "CLR exception ids must stay within the known exception classes" }
     }
 
     const val DECLS = """
 declare ptr @rt_exc_new(i64, ptr, ptr)
+declare ptr @rt_exc_flow(ptr, ptr)
 declare void @rt_exc_retain(ptr)
 declare void @rt_exc_release(ptr)
 declare i1 @rt_exc_is(i64, i64)

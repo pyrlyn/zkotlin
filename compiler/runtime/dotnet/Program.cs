@@ -77,6 +77,7 @@ static class CilAssembler
         ["memprintstr"] = new("PrintString", "void", "ptr"),
         ["memthrowknown"] = new("ThrowKnown", "void", "str", "ptr"),
         ["memexcnew"] = new("ExceptionNew", "ptr", "i8", "ptr", "ptr"),
+        ["memexcflow"] = new("ExceptionFlow", "ptr", "ptr", "ptr"),
         ["memexcretain"] = new("ExceptionRetain", "void", "ptr"),
         ["memexcrelease"] = new("ExceptionRelease", "void", "ptr"),
         ["memexcis"] = new("ExceptionIs", "i4", "i8", "i8"),

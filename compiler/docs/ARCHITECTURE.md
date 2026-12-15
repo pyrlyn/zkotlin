@@ -41,8 +41,9 @@ driver/Process.kt           tools (clang, opt, llvm-link, zig cc, javac, jar, mi
   -> opt (internalize, scalarizer, O3, no vectorizing) -> backend/js: LlParser.kt (LLVM IR text) -> JsGen.kt
   (one JS function per LLVM function, structured control flow, i64 as two int32 words) -> JsBackend.kt
   (runtime/js/runtime.js, only the parts used, + code + data segment) = one .js file for node
---target=dotnet (experimental scalar slice): shared frontend -> unlinked native LLVM program IR -> shared
-  backend/jvm/LlvmIr.kt parser -> backend/dotnet/CilBackend.kt -> CIL instruction stream -> package-free
+--target=dotnet (experimental scalar slice): shared frontend -> unlinked native LLVM program IR ->
+  shared backend/jvm/LlvmIr.kt parser -> backend/dotnet/ClrCoroutines.kt splits presplit LLVM coroutines
+  into heap frames (not CLR tasks) -> backend/dotnet/CilBackend.kt -> CIL instruction stream -> package-free
   runtime/dotnet/CilAssembler (System.Reflection.Metadata; stock .NET SDK 10) -> managed PE DLL + runtimeconfig.
   Native pointers, collector and C runtime are not linked. Prelude exceptions are four-word records. Classes are refcount-and-id records with direct calls chosen by the id. Generic classes, closures and callable references use that same record after the shared frontend monomorphizes them. Lists, sets, maps and ranges use the managed sidecar; object elements are released by the class-id release, not by a native callback. Reachable unsupported instructions fail closed.
   See [CLR roadmap](https://github.com/pyrlyn/zkotlin/issues/253) and [CLR notes](dotnet.md).

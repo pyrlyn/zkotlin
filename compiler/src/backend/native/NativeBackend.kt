@@ -579,6 +579,13 @@ class NativeBackend(internal val prog: Program, internal val genericClasses: Map
     internal fun clrPreludeException(name: String) = compilationContext.clrExceptions && name in ClrExc.ids
 
     internal fun genClrExceptionCtor(c: ClassD, ci: ClassInfo) {
+        if (ci.name == "KxFlowAbort") {
+            // The message is fixed. The tag is the extra word; the runtime retains it.
+            funcs.append("define internal ptr @ctor.KxFlowAbort(ptr %a.owner) nounwind {\nentry:\n")
+            funcs.append("  %p = call ptr @rt_exc_flow(ptr ${cstr("Flow was aborted")}, ptr %a.owner)\n")
+            funcs.append("  ret ptr %p\n}\n\n")
+            return
+        }
         if (c.ctorParams.none { it.name == "message" }) fail("dotnet exception ${ci.name} is missing its message parameter")
         val id = clrExceptionId(ci.name)
         val ps = c.ctorParams.map { "${resolve(it.type).llvm} %a.${it.name}" }
@@ -2383,8 +2390,12 @@ class NativeBackend(internal val prog: Program, internal val genericClasses: Map
         val res = when (val t = r.t) {
             is Ty.Cls -> {
                 val ci = classes.getValue(t.name)
-                if (clrPreludeException(t.name) && (n == "message" || n == "cause")) {
-                    val off = if (n == "message") ClrExc.OFF_MESSAGE else ClrExc.OFF_CAUSE
+                if (clrPreludeException(t.name) && (n == "message" || n == "cause" || n == "owner")) {
+                    val off = when (n) {
+                        "message" -> ClrExc.OFF_MESSAGE
+                        "cause" -> ClrExc.OFF_CAUSE
+                        else -> ClrExc.OFF_OWNER
+                    }
                     val ft = ci.fields[ci.index(n).takeIf { it >= 0 } ?: fail("no field $n in ${t.name}")].second
                     Val(emitT("load ${ft.llvm}, ptr ${emitT("getelementptr i8, ptr ${r.v}, i64 $off")}"), ft)
                 } else {
@@ -2975,6 +2986,38 @@ class NativeBackend(internal val prog: Program, internal val genericClasses: Map
                 val ii = (f.t as? Ty.Iface)?.takeIf { isSuspFnName(it.name) }?.let { ifaces.getValue(it.name) } ?: fail("kxCoStart needs a suspend function value")
                 if (f.owned) fail("kxCoStart needs a stored function value")
                 if (ii.methods.getValue("invoke").params.isNotEmpty()) fail("kxCoStart needs a suspend () -> Unit")
+                if (compilationContext.clrObjects) {
+                    // The record ABI has no vtable. The initial call returns the heap frame and does not run the body.
+                    val targets = classes.values.mapNotNull { c ->
+                        if (ii.name !in c.supers) null else c.impl["invoke"]?.let { impl -> clrObjectId(c.name) to "m.$impl.invoke" }
+                    }.sortedBy { it.first }
+                    if (targets.isEmpty()) {
+                        emit("call void @rt_panic(ptr ${cstr(ClrObj.PANIC_DISPATCH)})")
+                        emit("unreachable"); term = true
+                        startBlock(label("costart.none"))
+                        return Val("0", Ty.I64)
+                    }
+                    val id = emitT("load i64, ptr ${emitT("getelementptr i8, ptr ${f.v}, i64 ${ClrObj.OFF_ID}")}")
+                    val join = label("costart.end")
+                    val incoming = ArrayList<Pair<String, String>>()
+                    for ((cid, callee) in targets) {
+                        val yes = label("costart.hit"); val no = label("costart.miss")
+                        condBr(emitT("icmp eq i64 $id, $cid"), yes, no)
+                        startBlock(yes)
+                        val h = emitT("call ptr @$callee(ptr ${f.v}, ptr null)")
+                        val from = cur
+                        if (!term) { br(join); incoming.add(h to from) }
+                        startBlock(no)
+                    }
+                    emit("call void @rt_panic(ptr ${cstr(ClrObj.PANIC_DISPATCH)})")
+                    emit("unreachable"); term = true
+                    startBlock(join)
+                    val handle = when {
+                        incoming.isEmpty() -> "null"
+                        else -> emitT("phi ptr " + incoming.joinToString(", ") { "[ ${it.first}, %${it.second} ]" })
+                    }
+                    return Val(emitT("ptrtoint ptr $handle to i64"), Ty.I64)
+                }
                 val vt = emitT("load ptr, ptr ${emitT("getelementptr i8, ptr ${f.v}, i64 8")}")
                 val fp = emitT("load ptr, ptr ${emitT("getelementptr ptr, ptr $vt, i64 ${slots.indexOf("invoke") + VT_HEADER}")}")
                 val h = emitT("call ptr $fp(ptr ${f.v}, ptr null)")
@@ -4418,6 +4461,48 @@ class NativeBackend(internal val prog: Program, internal val genericClasses: Map
     }
 
     /**
+     * Suspend call on the dotnet target. Each arm is the same initial-call-plus-resume loop as [awaitCall]:
+     * the callee returns a heap frame, and this coroutine suspends whenever the callee does. This is not a
+     * CLR task. An empty table is discarded with the rest of that pass, matching [clrDispatch].
+     */
+    internal fun clrSuspendDispatch(recv: Val, sig: FunSig, args: List<Val>, targets: List<Pair<Long, String>>): Val {
+        if (targets.isEmpty()) {
+            emit("call void @rt_panic(ptr ${cstr(ClrObj.PANIC_DISPATCH)})")
+            emit("unreachable"); term = true
+            startBlock(label("disp.none"))
+            val defined = if (sig.ret == Ty.Unit || sig.ret == Ty.Nothing) Val("", Ty.Unit) else Val("undef", sig.ret, sig.ret.isRef)
+            args.forEach { releaseIfOwned(it) }
+            afterCall(listOf(recv))
+            return if (sig.ret == Ty.Nothing) neverReturns() else defined
+        }
+        val id = emitT("load i64, ptr ${emitT("getelementptr i8, ptr ${recv.v}, i64 ${ClrObj.OFF_ID}")}")
+        val join = label("disp.end")
+        val incoming = ArrayList<Pair<String, String>>()
+        for ((cid, callee) in targets) {
+            val yes = label("disp.hit"); val no = label("disp.miss")
+            condBr(emitT("icmp eq i64 $id, $cid"), yes, no)
+            startBlock(yes)
+            val call = "call ${sig.ret.llvm} @$callee(ptr ${recv.v}${args.joinToString("") { ", ${it.t.llvm} ${it.v}" }})"
+            val v = awaitCall(call, sig.ret)
+            val from = cur
+            if (sig.ret != Ty.Unit && sig.ret != Ty.Nothing && !term) incoming.add(v.v to from)
+            if (!term) br(join)
+            startBlock(no)
+        }
+        emit("call void @rt_panic(ptr ${cstr(ClrObj.PANIC_DISPATCH)})")
+        emit("unreachable"); term = true
+        startBlock(join)
+        val defined = when {
+            sig.ret == Ty.Unit || sig.ret == Ty.Nothing -> Val("", Ty.Unit)
+            incoming.isEmpty() -> Val("undef", sig.ret, sig.ret.isRef)
+            else -> Val(emitT("phi ${sig.ret.llvm} " + incoming.joinToString(", ") { "[ ${it.first}, %${it.second} ]" }), sig.ret, sig.ret.isRef)
+        }
+        args.forEach { releaseIfOwned(it) }
+        afterCall(listOf(recv))
+        return if (sig.ret == Ty.Nothing) neverReturns() else defined
+    }
+
+    /**
      * Virtual or interface call on the dotnet target: compare the receiver's class id and call the
      * concrete method directly. An unknown id is a compiler bug and aborts through [ClrObj.PANIC_DISPATCH].
      * An empty table is not a compile error: a function type's closures, SAM wrappers and callable
@@ -4488,9 +4573,8 @@ class NativeBackend(internal val prog: Program, internal val genericClasses: Map
         val sig = methodSigs["${ci.name}.$n"] ?: fail("unknown method ${ci.name}.$n()")
         val args = methodArgs(sig, e, r)
         if (ci.name in poly && compilationContext.clrObjects) {
-            if (sig.suspend) fail("suspend method ${ci.name}.$n is not supported on the dotnet target")
             val targets = subclassesOf(ci.name).mapNotNull { sub -> classes[sub]?.impl?.get(n)?.let { clrObjectId(sub) to "m.$it.$n" } }
-            return clrDispatch(r, sig, n, args, targets)
+            return if (sig.suspend) clrSuspendDispatch(r, sig, args, targets) else clrDispatch(r, sig, n, args, targets)
         }
         if (ci.name in poly) {
             val vt = emitT("load ptr, ptr ${emitT("getelementptr i8, ptr ${r.v}, i64 8")}")
@@ -4512,14 +4596,13 @@ class NativeBackend(internal val prog: Program, internal val genericClasses: Map
         val e = idecl?.let { normalize(it.params, e1) } ?: e1
         val args = methodArgs(sig, e, r)
         if (compilationContext.clrObjects) {
-            if (sig.suspend) fail("suspend method ${ii.name}.$n is not supported on the dotnet target")
             val targets = classes.values.mapNotNull { c ->
                 if (ii.name !in c.supers) null else c.impl[n]?.let { impl ->
                     val key = "${c.name}.$n"
                     clrObjectId(c.name) to if (key in bridged) "br.$key" else "m.$impl.$n"
                 }
             }.sortedBy { it.first }
-            return clrDispatch(r, sig, n, args, targets)
+            return if (sig.suspend) clrSuspendDispatch(r, sig, args, targets) else clrDispatch(r, sig, n, args, targets)
         }
         val vt = emitT("load ptr, ptr ${emitT("getelementptr i8, ptr ${r.v}, i64 8")}")
         val fp = emitT("load ptr, ptr ${emitT("getelementptr ptr, ptr $vt, i64 ${slots.indexOf(n) + VT_HEADER}")}")

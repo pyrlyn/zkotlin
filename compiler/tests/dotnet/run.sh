@@ -98,6 +98,19 @@ dotnet "$tmp/meta/MetaTypes.dll" "$tmp/coll.dll" > "$tmp/coll.types"
 for name in Dog Kennel Pt Color; do
     grep -qx "$name" "$tmp/coll.types" || { echo "missing metadata type $name" >&2; exit 1; }
 done
+# Coroutines stay the native single-threaded scheduler. Stdout must match, and the image
+# must not mention a CLR task or a CLR thread.
+"$nkc" --no-opt --gc perceus --gc-runtime c --alloc malloc "$root/compiler/tests/dotnet/coro.kt" -o "$tmp/coro-native"
+"$tmp/coro-native" > "$tmp/coro-native.out"
+diff -u "$root/compiler/tests/dotnet/coro.out" "$tmp/coro-native.out"
+"$nkc" --target dotnet "$root/compiler/tests/dotnet/coro.kt" -o "$tmp/coro.dll"
+dotnet "$tmp/coro.dll" > "$tmp/coro.out"
+diff -u "$root/compiler/tests/dotnet/coro.out" "$tmp/coro.out"
+if grep -a -q -e 'System.Threading.Tasks' -e 'System.Threading.Thread' "$tmp/coro.dll"; then
+    echo "coroutine image references a CLR task or thread" >&2
+    exit 1
+fi
+test "$(head -c2 "$tmp/coro.dll")" = MZ
 test "$(head -c2 "$tmp/exc.dll")" = MZ
 test -s "$tmp/exc.runtimeconfig.json"
 # Native Char output preserves the raw three UTF-8 bytes of a surrogate
@@ -333,4 +346,4 @@ for rel in "${reduced[@]}"; do
     got="$(tr -d '\r' < "$dir/out")"
     test "$got" = "OK" || { echo "upstream $rel printed [$got]" >&2; exit 1; }
 done
-echo "PASS .NET CLR PE, primitive arrays, exceptions, classes, generics, closures, collections and unsupported native call"
+echo "PASS .NET CLR PE, primitive arrays, exceptions, classes, generics, closures, collections, coroutines and unsupported native call"

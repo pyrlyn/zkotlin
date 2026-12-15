@@ -100,7 +100,9 @@ a public pathname that may have been replaced. `-S` still emits the shared LLVM 
   records on for another target. `--target dotnet` is the switch; other targets ignore
   the record ABI and keep native vtable objects.
 - Each prelude exception is four little-endian 64-bit words: refcount, class id, owned
-  message handle, owned cause handle. `throw` stores the record in `@rt_exc`. `catch`
+  message handle, owned cause handle. `CancellationException`, `TimeoutCancellationException` and
+  `ClosedReceiveChannelException` are the same record, under `IllegalStateException`. `KxFlowAbort` adds one word, the tag
+  `take` and `first` compare. `throw` stores the record in `@rt_exc`. `catch`
   selects with a class-id walk, not a CLI catch handler, so a host failure (out of memory,
   a bad logical pointer) is not source-catchable. `finally`, and `return` / `break` /
   `continue` that leave a `try`, run the frontend's cleanup CFG. Private CLI finally
@@ -120,8 +122,7 @@ a public pathname that may have been replaced. `-S` still emits the shared LLVM 
   frontend. The assembly lists each class as an empty public type;
   the instance is not a CLI object and the assembly has no PInvoke. There is no separate switch:
   `--target dotnet` enables the record ABI and every other target keeps vtables.
-- Cycles between class records are not collected. `suspend` methods stay out of this slice.
-  Custom exception classes stay rejected.
+- Cycles between class records are not collected. Custom exception classes stay rejected.
 - CLR07 keeps the shared frontend's monomorphization. There is no CLI generic and no
   target-specific frontend copy. `Box<T>` becomes a concrete class such as `Box$Int`, and a
   generic function is one instance per call. Closures are classes named `$Lam...` that
@@ -146,6 +147,15 @@ a public pathname that may have been replaced. `-S` still emits the shared LLVM 
   `E$values`. Ranges are the ordinary prelude classes. `@Serializable` encoding and the
   collector's list/map traversal are not part of this slice; a cycle through a collection
   is not collected. See the [managed memory ABI design](dotnet-memory.md).
+- CLR09 keeps the presplit LLVM coroutine the native backend already emits. `ClrCoroutines` splits
+  it into one logical-heap frame and a resume function before CIL lowering. The frame holds the
+  state, a done flag, the parameters and any value that must survive a suspend. `llvm.coro.resume`,
+  `llvm.coro.destroy` and `llvm.coro.done` become direct calls; destroy is the sized free. This is
+  not a `System.Threading.Tasks.Task` and not an OS thread. The kotlinx scheduler stays
+  single-threaded: cancellation resumes the coroutine so its own `catch` and `finally` run, and
+  `delay` advances a virtual clock. An atomic or volatile load or store is the plain access.
+  Compare-exchange, an atomic read-modify-write and a fence stay rejected. The frame is not a
+  second garbage collector; retain and release in the IR stay as they are.
   The translation rejects any unsupported reachable instruction or incompatible operand instead of
   silently emitting invalid code. Source-to-CIL debug mapping and wider standard-library formatting
   are not established; no cross-runtime, cross-platform or performance claims are made yet.
@@ -158,7 +168,7 @@ regression tests still gate integration.
 ## Validation
 
 `compiler/tests/dotnet/run.sh` compiles Kotlin fixtures through the actual driver, launches the
-managed DLL with dotnet, checks scalar, CFG, numeric, scalar globals, explicit heap, pointer globals, all primitive array kinds, strings/Unicode/raw bytes, floating formatting, reference arrays/varargs, arithmetic-zero cases, source try/catch/finally, class dispatch, monomorphized generics, closures, SAM and callable references, lists, sets, maps, ranges and enum values, validates independent sidecar publication and clean-directory execution, and requires unsupported
+managed DLL with dotnet, checks scalar, CFG, numeric, scalar globals, explicit heap, pointer globals, all primitive array kinds, strings/Unicode/raw bytes, floating formatting, reference arrays/varargs, arithmetic-zero cases, source try/catch/finally, class dispatch, monomorphized generics, closures, SAM and callable references, lists, sets, maps, ranges and enum values, and single-threaded coroutines (yield, virtual delay, cancellation, a value live across suspend) against the native stdout, validates independent sidecar publication and clean-directory execution, and requires unsupported
 native calls and custom exception classes to fail without a DLL/sidecar. The class fixture and the generics fixture are also checked with `System.Reflection.Metadata`: the Kotlin type names are present (including `$Lam`, `$Ref` and `$PRef` classes), those types have no fields or methods, a second compile prints the same names, and the assembly has no PInvoke. A reduced set of unmodified upstream box tests is copied, given a temporary `main`, and must print `OK`. The success fixture
 is also compiled with the native backend (`--alloc malloc`) and the two stdouts must match.
 The Linux compiler CI lane installs .NET 10 and runs the tests
@@ -182,7 +192,7 @@ The integrated K/N CLI and all four compiler CI jobs were later verified on the 
 [#268](https://github.com/pyrlyn/zkotlin/pull/268) ([CI](https://github.com/pyrlyn/zkotlin/actions/runs/47163223546));
 CLR01 was merged and #254 closed. CLR02 was also merged in [#269](https://github.com/pyrlyn/zkotlin/pull/269)
 ([CI](https://github.com/pyrlyn/zkotlin/actions/runs/47228340189)); #255 is closed. CLR03 was merged
-in [#270](https://github.com/pyrlyn/zkotlin/pull/270) ([CI](https://github.com/pyrlyn/zkotlin/actions/runs/47267788670)); #256 closed. CLR04 was merged in [#271](https://github.com/pyrlyn/zkotlin/pull/271); #257 is closed. CLR05 was merged in [#279](https://github.com/pyrlyn/zkotlin/pull/279); #258 is closed. CLR06 was merged in [#280](https://github.com/pyrlyn/zkotlin/pull/280); #259 is closed. CLR07 was merged in [#283](https://github.com/pyrlyn/zkotlin/pull/283); #260 is closed. The roadmap #253 remains open. CLR08 (#261) stays open until its pull request is merged.
+in [#270](https://github.com/pyrlyn/zkotlin/pull/270) ([CI](https://github.com/pyrlyn/zkotlin/actions/runs/47267788670)); #256 closed. CLR04 was merged in [#271](https://github.com/pyrlyn/zkotlin/pull/271); #257 is closed. CLR05 was merged in [#279](https://github.com/pyrlyn/zkotlin/pull/279); #258 is closed. CLR06 was merged in [#280](https://github.com/pyrlyn/zkotlin/pull/280); #259 is closed. CLR07 was merged in [#283](https://github.com/pyrlyn/zkotlin/pull/283); #260 is closed. CLR08 was merged in [#284](https://github.com/pyrlyn/zkotlin/pull/284); #261 is closed. The roadmap #253 remains open. CLR09 (#262) stays open until its pull request is merged.
 
 ## Stages
 
