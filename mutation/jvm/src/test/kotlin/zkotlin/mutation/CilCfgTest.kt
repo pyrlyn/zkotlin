@@ -76,6 +76,48 @@ class CilCfgTest {
     """.trimIndent()).generate()
 
     @Test
+    fun coroutinePreservesValueUsedOnlyByPhiAfterResume() {
+        val cil = lower("""
+            entry:
+              %frame = call ptr @k.test.coro(i64 40)
+              call void @llvm.coro.resume(ptr %frame)
+              call void @llvm.coro.resume(ptr %frame)
+              call void @llvm.coro.destroy(ptr %frame)
+              ret void
+        """.trimIndent(), """
+            declare ptr @rt_alloc(i64)
+            declare void @rt_free(ptr, i64)
+            declare void @rt_panic(ptr)
+            define ptr @k.test.coro(i64 %input) {
+            entry:
+              %id = call token @llvm.coro.id(i32 0, ptr null, ptr null, ptr null)
+              %frame = call ptr @llvm.coro.begin(token %id, ptr null)
+              %initial = call i8 @llvm.coro.suspend(token none, i1 false)
+              switch i8 %initial, label %exit [ i8 0, label %body i8 1, label %cleanup ]
+            body:
+              %saved = add i64 %input, 2
+              %pause = call i8 @llvm.coro.suspend(token none, i1 false)
+              switch i8 %pause, label %exit [ i8 0, label %resumed i8 1, label %cleanup ]
+            resumed:
+              br label %join
+            join:
+              %result = phi i64 [ %saved, %resumed ]
+              call void @rt_print_i64(i64 %result)
+              call void @rt_newline()
+              %final = call i8 @llvm.coro.suspend(token none, i1 true)
+              switch i8 %final, label %exit [ i8 0, label %exit i8 1, label %cleanup ]
+            cleanup:
+              %mem = call ptr @llvm.coro.free(token %id, ptr %frame)
+              br label %exit
+            exit:
+              call i1 @llvm.coro.end(ptr %frame, i1 false)
+              ret ptr %frame
+            }
+        """.trimIndent())
+        assertEquals("42\n", execute(cil))
+    }
+
+    @Test
     fun cyclicBackedgeCopiesReadAllInputsBeforeStoringDestinations() {
         val cil = lower("""
             entry:

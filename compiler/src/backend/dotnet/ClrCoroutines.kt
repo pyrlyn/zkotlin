@@ -137,12 +137,24 @@ private fun splitCoroutine(f: LFunc, id: Int): Split {
     for ((name, _) in allocaAt) defBlock[name] = PROLOGUE
     for ((bn, b) in copied) for (i in b.insts) i.res?.let { defBlock[it] = bn }
     val uses = HashMap<String, MutableSet<String>>()
+    fun recordUses(names: Set<String>, block: String) {
+        for (n in names) if (defBlock[n] != null && defBlock[n] != block)
+            uses.getOrPut(n) { HashSet() }.add(block)
+    }
+    val phisOnEdges = ArrayList<Inst>()
     for ((bn, b) in copied) for (i in b.insts) {
-        if (i.op == "phi") continue
-        val names = HashSet<String>()
-        i.ops.forEach { eachLocal(it.v, names) }
-        i.callee?.let { eachLocal(it, names) }
-        for (n in names) if (defBlock[n] != null && defBlock[n] != bn) uses.getOrPut(n) { HashSet() }.add(bn)
+        if (i.op == "phi") {
+            // CIL copies incoming values in the predecessor, not in the destination block.
+            phisOnEdges += i
+            for ((value, from) in i.incoming) {
+                if (from in copied) recordUses(HashSet<String>().also { eachLocal(value, it) }, from)
+            }
+        } else {
+            val names = HashSet<String>()
+            i.ops.forEach { eachLocal(it.v, names) }
+            i.callee?.let { eachLocal(it, names) }
+            recordUses(names, bn)
+        }
     }
     val spillAt = LinkedHashMap<String, Long>()
     val spillTy = HashMap<String, LType>()
@@ -154,6 +166,7 @@ private fun splitCoroutine(f: LFunc, id: Int): Split {
         spillTy[name] = ty
         offset += alignUp(slotBytes(ty), 8)
     }
+    val reloadsByBlock = HashMap<String, Map<String, String>>()
     for ((bn, b) in copied) if (spillAt.keys.any { defBlock[it] != bn && uses[it]?.contains(bn) == true }) {
         val phis = b.insts.takeWhile { it.op == "phi" }
         val rest = b.insts.drop(phis.size).toList()
@@ -166,6 +179,7 @@ private fun splitCoroutine(f: LFunc, id: Int): Split {
             map[name] = fresh
             b.insts += load(fresh, spillTy.getValue(name), Local("zk.slot.$name"))
         }
+        reloadsByBlock[bn] = map
         for (i in rest) {
             if (map.isNotEmpty()) replaceLocals(i, map)
             b.insts += i
@@ -197,6 +211,11 @@ private fun splitCoroutine(f: LFunc, id: Int): Split {
                     b.insts += store(spillTy.getValue(res), Local(res), Local("zk.slot.$res"))
             }
         }
+    }
+    for (phi in phisOnEdges) for (n in phi.incoming.indices) {
+        val (value, from) = phi.incoming[n]
+        val reloads = reloadsByBlock[from] ?: continue
+        phi.incoming[n] = replaceLocalValue(value, reloads) to from
     }
     val size = offset
     val prologue = Block(PROLOGUE)
@@ -341,15 +360,16 @@ private fun eachLocal(v: LValue, out: MutableSet<String>) {
     }
 }
 
+private fun replaceLocalValue(v: LValue, map: Map<String, String>): LValue = when (v) {
+    is Local -> map[v.name]?.let { Local(it) } ?: v
+    is CExpr -> CExpr(v.op, v.args.map { TV(it.t, replaceLocalValue(it.v, map)) }, v.to, v.srcElem, v.pred)
+    is CAgg -> CAgg(v.elems.map { TV(it.t, replaceLocalValue(it.v, map)) })
+    else -> v
+}
+
 private fun replaceLocals(i: Inst, map: Map<String, String>) {
-    fun repl(v: LValue): LValue = when (v) {
-        is Local -> map[v.name]?.let { Local(it) } ?: v
-        is CExpr -> CExpr(v.op, v.args.map { TV(it.t, repl(it.v)) }, v.to, v.srcElem, v.pred)
-        is CAgg -> CAgg(v.elems.map { TV(it.t, repl(it.v)) })
-        else -> v
-    }
-    for (n in i.ops.indices) i.ops[n] = TV(i.ops[n].t, repl(i.ops[n].v))
-    i.callee = i.callee?.let { repl(it) }
+    for (n in i.ops.indices) i.ops[n] = TV(i.ops[n].t, replaceLocalValue(i.ops[n].v, map))
+    i.callee = i.callee?.let { replaceLocalValue(it, map) }
 }
 
 private fun slotBytes(t: LType): Long = when (val r = t.r()) {
