@@ -242,6 +242,11 @@ Check(LogicalMemory.ExceptionIsA(LogicalMemory.ExcNumberFormat, LogicalMemory.Ex
 Check(LogicalMemory.ExceptionIsA(LogicalMemory.ExcArrayIndex, LogicalMemory.ExcIndex), "array index is index");
 Check(!LogicalMemory.ExceptionIsA(LogicalMemory.ExcAssertion, LogicalMemory.ExcException), "error is not exception");
 Check(!LogicalMemory.ExceptionIsA(0, LogicalMemory.ExcThrowable), "unknown id is not throwable");
+Check(LogicalMemory.ExceptionIsA(LogicalMemory.ExcCancellation, LogicalMemory.ExcIllegalState), "cancellation is illegal state");
+Check(LogicalMemory.ExceptionIsA(LogicalMemory.ExcTimeoutCancellation, LogicalMemory.ExcCancellation), "timeout is cancellation");
+Check(LogicalMemory.ExceptionIsA(LogicalMemory.ExcFlowAbort, LogicalMemory.ExcCancellation), "flow abort is cancellation");
+Check(LogicalMemory.ExceptionIsA(LogicalMemory.ExcClosedReceive, LogicalMemory.ExcIllegalState), "closed receive is illegal state");
+Check(!LogicalMemory.ExceptionIsA(LogicalMemory.ExcIllegalState, LogicalMemory.ExcCancellation), "illegal state is not cancellation");
 Throws<InvalidOperationException>(() => exc.ExceptionNew(0, 0, 0), "unknown class");
 long shared = exc.ExceptionNew(LogicalMemory.ExcIllegalState, 0, 0);
 long left = exc.ExceptionNew(LogicalMemory.ExcThrowable, 0, shared);

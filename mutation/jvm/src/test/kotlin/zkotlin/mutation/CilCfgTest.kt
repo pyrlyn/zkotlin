@@ -76,6 +76,48 @@ class CilCfgTest {
     """.trimIndent()).generate()
 
     @Test
+    fun coroutinePreservesValueUsedOnlyByPhiAfterResume() {
+        val cil = lower("""
+            entry:
+              %frame = call ptr @k.test.coro(i64 40)
+              call void @llvm.coro.resume(ptr %frame)
+              call void @llvm.coro.resume(ptr %frame)
+              call void @llvm.coro.destroy(ptr %frame)
+              ret void
+        """.trimIndent(), """
+            declare ptr @rt_alloc(i64)
+            declare void @rt_free(ptr, i64)
+            declare void @rt_panic(ptr)
+            define ptr @k.test.coro(i64 %input) {
+            entry:
+              %id = call token @llvm.coro.id(i32 0, ptr null, ptr null, ptr null)
+              %frame = call ptr @llvm.coro.begin(token %id, ptr null)
+              %initial = call i8 @llvm.coro.suspend(token none, i1 false)
+              switch i8 %initial, label %exit [ i8 0, label %body i8 1, label %cleanup ]
+            body:
+              %saved = add i64 %input, 2
+              %pause = call i8 @llvm.coro.suspend(token none, i1 false)
+              switch i8 %pause, label %exit [ i8 0, label %resumed i8 1, label %cleanup ]
+            resumed:
+              br label %join
+            join:
+              %result = phi i64 [ %saved, %resumed ]
+              call void @rt_print_i64(i64 %result)
+              call void @rt_newline()
+              %final = call i8 @llvm.coro.suspend(token none, i1 true)
+              switch i8 %final, label %exit [ i8 0, label %exit i8 1, label %cleanup ]
+            cleanup:
+              %mem = call ptr @llvm.coro.free(token %id, ptr %frame)
+              br label %exit
+            exit:
+              call i1 @llvm.coro.end(ptr %frame, i1 false)
+              ret ptr %frame
+            }
+        """.trimIndent())
+        assertEquals("42\n", execute(cil))
+    }
+
+    @Test
     fun cyclicBackedgeCopiesReadAllInputsBeforeStoringDestinations() {
         val cil = lower("""
             entry:
@@ -853,12 +895,35 @@ class CilCfgTest {
     }
 
     @Test
-    fun rejectsAtomicAndVolatileMemoryAccess() {
+    fun atomicAndVolatileLoadStoreArePlainAccesses() {
+        // The scheduler is single-threaded, so these are the plain global access.
+        val cil = lower("""
+            entry:
+              %a = load atomic i32, ptr @value acquire, align 4
+              %a1 = sext i32 %a to i64
+              call void @rt_print_i64(i64 %a1)
+              call void @rt_newline()
+              store volatile i32 7, ptr @value
+              %b = load volatile i32, ptr @value
+              %b1 = sext i32 %b to i64
+              call void @rt_print_i64(i64 %b1)
+              call void @rt_newline()
+              store atomic i32 9, ptr @value release, align 4
+              %c = load i32, ptr @value
+              %c1 = sext i32 %c to i64
+              call void @rt_print_i64(i64 %c1)
+              call void @rt_newline()
+              ret void
+        """.trimIndent(), "@value = internal global i32 3")
+        assertEquals("3\n7\n9\n", execute(cil))
+    }
+
+    @Test
+    fun rejectsAtomicReadModifyWriteAndFence() {
         for (inst in listOf(
-            "%a = load atomic i32, ptr @value acquire, align 4",
-            "%a = load volatile i32, ptr @value",
-            "store atomic i32 1, ptr @value release, align 4",
-            "store volatile i32 1, ptr @value"
+            "%a = atomicrmw add ptr @value, i32 1 monotonic",
+            "%a = cmpxchg ptr @value, i32 0, i32 1 monotonic monotonic",
+            "fence seq_cst"
         )) {
             val error = assertThrows(CompileError::class.java) {
                 lower("entry:\n $inst\n ret void", "@value = internal global i32 0")

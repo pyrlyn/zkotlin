@@ -45,7 +45,7 @@ host ABI. Keep the existing native/JVM/JS/Wasm lanes unchanged.
    locals when their address cannot escape. Pointer fields contain only
    logical handles; the table roots allocations by the modeled runtime
    lifetime, independently of managed physical relocation. Interop and
-   concurrency remain separate stages, not silently emulated.
+   concurrency beyond the single-threaded scheduler remain separate stages, not silently emulated.
 5. **Heap model.** Begin with the small allocation/free and scalar
    load/store/GEP subset, then compare per-object byte arrays with a bounded
    arena + object table. The latter must retain allocation-specific

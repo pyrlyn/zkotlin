@@ -25,6 +25,9 @@ class CilBackend(ir: String) {
     private var usesMemory = false
     // Method id of @reld.Any when a list or map releases class elements. Main installs it before init.
     private var objectReleaser: Int? = null
+    // Suspend functions lowered to heap frames. Their handles cross the Long ABI through ptrtoint.
+    private var coroInits: Set<String> = emptySet()
+    private val coroCalls = setOf("k.coro.resume", "k.coro.done", "k.coro.destroy")
     private val lowered = ArrayList<String>()
     private fun fail(message: String): Nothing = throw CompileError("dotnet: $message")
     private fun ty(t: LType): String = when (t) {
@@ -38,7 +41,8 @@ class CilBackend(ir: String) {
     // Names accepted by the terminal rt_throw projection. Caught exceptions use
     // the record ABI and rt_exc_throw, which maps the same names.
     private val clrPanicLiterals = setOf(
-        "ArithmeticException: / by zero", "NullPointerException", ClrObj.PANIC_DISPATCH, ClrObj.PANIC_RELEASE
+        "ArithmeticException: / by zero", "NullPointerException", ClrObj.PANIC_DISPATCH, ClrObj.PANIC_RELEASE,
+        "bad coroutine"
     )
     /** Defined functions the class ABI may call. Runtime declares stay on their own lowerers. */
     private fun isProgramFun(name: String) = name.startsWith("k.") || name.startsWith("ctor.") || name.startsWith("m.") ||
@@ -350,6 +354,7 @@ class CilBackend(ir: String) {
     }
 
     fun generate(): String {
+        coroInits = lowerClrCoroutines(module)
         val roots = arrayListOf("k.init.globals", "k.main")
         if (module.funcs["k.uncaught"]?.isDecl == false) roots.add(0, "k.uncaught")
         for (name in roots) {
@@ -459,24 +464,46 @@ class CilBackend(ir: String) {
                 i.incoming.forEach { scan(it.first, i, -1) }
                 i.callee?.let { scan(it, i, -1) }
             }
+            fun coroPointer(v: LValue?, depth: Int = 0): Boolean {
+                if (depth > 8) return false
+                val name = localName(v ?: return false) ?: return false
+                val def = definitions[name] ?: return false
+                if (def.op == "call" && callName(def) in coroInits) return true
+                if (def.op == "phi") return def.incoming.isNotEmpty() && def.incoming.all { coroPointer(it.first, depth + 1) }
+                return false
+            }
+            fun coroHandleUse(i: Inst): Boolean {
+                val destinations = uses[i.res ?: return false].orEmpty()
+                return i.ty === PtrT && destinations.isNotEmpty() && destinations.all { (u, n) ->
+                    u.op == "call" && n == 0 && callName(u) in coroCalls
+                }
+            }
             for (i in insts.filter { it.op == "ptrtoint" }) {
                 val r = i.res ?: err(i, "unsupported instruction 'ptrtoint'")
                 val destinations = uses[r].orEmpty()
                 val packed = destinations.singleOrNull()
                 val into = packed != null && packed.instruction.op == "call" && packedSlot(callName(packed.instruction), packed.operand)
-                if (!same(i.ty, IntT(64)) || i.ops.singleOrNull()?.t !== PtrT || destinations.size != 1 || !into)
-                    err(i, "unsupported instruction 'ptrtoint' outside direct List or Map slot")
-                listPacks.add(r)
+                val coro = same(i.ty, IntT(64)) && i.ops.singleOrNull()?.t === PtrT && destinations.isNotEmpty() &&
+                    coroPointer(i.ops.single().v)
+                if (same(i.ty, IntT(64)) && i.ops.singleOrNull()?.t === PtrT && destinations.size == 1 && into) {
+                    listPacks.add(r); continue
+                }
+                if (coro) { listPacks.add(r); continue }
+                err(i, "unsupported instruction 'ptrtoint' outside direct List or Map slot")
             }
             for (i in insts.filter { it.op == "inttoptr" }) {
                 val operand = i.ops.singleOrNull() ?: err(i, "unsupported instruction 'inttoptr'")
                 val name = localName(operand.v) ?: err(i, "unsupported instruction 'inttoptr'")
-                val source = definitions[name] ?: err(i, "unsupported instruction 'inttoptr'")
-                if (i.ty !== PtrT || !same(operand.t, IntT(64)) || source.op != "call" ||
-                    callName(source) !in unpackedSlots ||
-                    uses[name].orEmpty().size != 1 || uses[name].orEmpty().any { (u, n) -> u.op != "inttoptr" || n != 0 })
-                    err(i, "unsupported instruction 'inttoptr' outside direct List or Map slot")
-                listUnpacks.add(name)
+                val source = definitions[name]
+                val list = source != null && i.ty === PtrT && same(operand.t, IntT(64)) && source.op == "call" &&
+                    callName(source) in unpackedSlots &&
+                    uses[name].orEmpty().size == 1 && uses[name].orEmpty().all { (u, n) -> u.op == "inttoptr" && n == 0 }
+                if (list) { listUnpacks.add(name); continue }
+                val held = source == null || source.op in setOf("load", "phi", "select", "call", "ptrtoint", "sext", "zext", "trunc")
+                if (i.ty === PtrT && same(operand.t, IntT(64)) && held && coroHandleUse(i)) {
+                    listUnpacks.add(name); continue
+                }
+                err(i, "unsupported instruction 'inttoptr' outside direct List or Map slot")
             }
             for (i in insts.filter { callName(it) == "rt_list_set" }) {
                 if ((localName(i.ops.getOrNull(2)?.v ?: continue) in listPacks) != (i.res in listUnpacks))
@@ -869,6 +896,11 @@ class CilBackend(ir: String) {
                         err(i, "bad exception record signature")
                     i.ops.forEach { load(it, i) }; mem("memexcnew")
                 }
+                "rt_exc_flow" -> {
+                    if (i.ty !== PtrT || i.ops.size != 2 || i.ops.any { it.t !== PtrT })
+                        err(i, "bad flow-abort signature")
+                    i.ops.forEach { load(it, i) }; mem("memexcflow")
+                }
                 "rt_exc_retain" -> runtime(i, "memexcretain", VoidT, PtrT)
                 "rt_exc_release" -> runtime(i, "memexcrelease", VoidT, PtrT)
                 "rt_exc_is" -> runtime(i, "memexcis", IntT(1), IntT(64), IntT(64))
@@ -888,7 +920,7 @@ class CilBackend(ir: String) {
                         "NullPointerException" -> {
                             loadLiteral("java.lang.NullPointerException"); emit("ldnull"); mem("memthrowknown")
                         }
-                        ClrObj.PANIC_DISPATCH, ClrObj.PANIC_RELEASE -> {
+                        ClrObj.PANIC_DISPATCH, ClrObj.PANIC_RELEASE, "bad coroutine" -> {
                             loadLiteral(literalText(i.ops[0]) ?: err(i, "unsupported panic"))
                             mem("mempanictext")
                         }
@@ -912,7 +944,10 @@ class CilBackend(ir: String) {
             if (i.ty !== VoidT) save(i)
         }
         private fun generateInst(i: Inst, block: Block) {
-            if (i.atomicAccess || i.volatileAccess) err(i, "atomic/volatile memory access is not supported")
+            // The scheduler is single-threaded, so an atomic or volatile load/store is the plain
+            // access. atomicrmw, cmpxchg and fence are rejected before slot layout.
+            if ((i.atomicAccess || i.volatileAccess) && i.op != "load" && i.op != "store")
+                err(i, "atomic/volatile memory access is not supported")
             when (i.op) {
                 "alloca" -> stackAlloca(i) // direct scalar slots allocated in advance
                 "phi" -> Unit // copied on predecessor edges
@@ -1049,9 +1084,11 @@ class CilBackend(ir: String) {
                 }
                 "unreachable" -> {
                     val previous = block.insts.getOrNull(block.insts.indexOf(i) - 1)
-                    if (previous?.op != "call" || (previous.callee as? GlobalRef)?.name !in listOf("rt_panic", "rt_oob", "rt_throw", "rt_bad_step", "rt_exc_throw"))
-                        err(i, "unsupported unreachable")
-                    // Recognized arithmetic/bounds guards emit a terminating managed throw.
+                    val terminating = previous?.op == "call" && (previous.callee as? GlobalRef)?.name in
+                        listOf("rt_panic", "rt_oob", "rt_throw", "rt_bad_step", "rt_exc_throw")
+                    // A throw already terminated. A bare unreachable is the exit of a loop the
+                    // frontend proved does not finish, such as the scheduler's while (true).
+                    if (!terminating) { loadLiteral("unreachable"); mem("mempanictext") }
                 }
                 "ret" -> {
                     if (i.ops.isEmpty()) { if (f.ret !== VoidT) err(i, "missing return") }
@@ -1072,6 +1109,9 @@ class CilBackend(ir: String) {
             classifyAllocas()
             classifyListBridges()
             for (block in f.blocks) for (i in block.insts) {
+                // cmpxchg's { value, i1 } result is not a scalar slot. Reject it here, before layout.
+                if (i.op in listOf("atomicrmw", "cmpxchg", "fence"))
+                    err(i, "atomic/volatile memory access is not supported")
                 val r = i.res ?: continue
                 located(i) {
                     if (i.op == "alloca") {

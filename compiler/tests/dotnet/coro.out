@@ -1,0 +1,7 @@
+race 1
+[fast]
+now 20
+[0, 1]
+acc 6
+[cleanup]
+true true false
