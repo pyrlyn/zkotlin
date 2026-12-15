@@ -131,6 +131,7 @@ a public pathname that may have been replaced. `-S` still emits the shared LLVM 
   `"hi"::plus`, recorded as `$PRef...`) compare the class id and call the concrete method,
   the same way a virtual call does. On an earlier pass the dispatch table can be empty,
   because those classes are discovered while the call is compiled; that pass is discarded.
+  Constructing a class with an unimplemented method is a compile error.
   A finished program that reaches a call with no implementor panics. `inline` / `reified`
   `is` and `as` are the concrete checks of the instance. Metadata type names may start with `$`.
   See the [managed memory ABI design](dotnet-memory.md).
@@ -170,7 +171,7 @@ The integrated K/N CLI and all four compiler CI jobs were later verified on the 
 [#268](https://github.com/pyrlyn/zkotlin/pull/268) ([CI](https://github.com/pyrlyn/zkotlin/actions/runs/47163223546));
 CLR01 was merged and #254 closed. CLR02 was also merged in [#269](https://github.com/pyrlyn/zkotlin/pull/269)
 ([CI](https://github.com/pyrlyn/zkotlin/actions/runs/47228340189)); #255 is closed. CLR03 was merged
-in [#270](https://github.com/pyrlyn/zkotlin/pull/270) ([CI](https://github.com/pyrlyn/zkotlin/actions/runs/47267788670)); #256 closed. CLR04 was merged in [#271](https://github.com/pyrlyn/zkotlin/pull/271); #257 is closed. CLR05 was merged in [#279](https://github.com/pyrlyn/zkotlin/pull/279); #258 is closed. CLR06 was merged in [#280](https://github.com/pyrlyn/zkotlin/pull/280); #259 is closed. #253 was closed when that pull request merged. CLR07 (#260) stays open until its pull request is merged.
+in [#270](https://github.com/pyrlyn/zkotlin/pull/270) ([CI](https://github.com/pyrlyn/zkotlin/actions/runs/47267788670)); #256 closed. CLR04 was merged in [#271](https://github.com/pyrlyn/zkotlin/pull/271); #257 is closed. CLR05 was merged in [#279](https://github.com/pyrlyn/zkotlin/pull/279); #258 is closed. CLR06 was merged in [#280](https://github.com/pyrlyn/zkotlin/pull/280); #259 is closed. The roadmap #253 remains open. CLR07 (#260) stays open until its pull request is merged.
 
 ## Stages
 

@@ -245,6 +245,25 @@ for fixture in class-overload interface-overload; do
     test ! -e "$tmp/$fixture.dll" && test ! -e "$tmp/$fixture.runtimeconfig.json"
     grep -q 'overloads are not supported: Sub.f' "$tmp/$fixture.err"
 done
+# Empty tables during closure discovery must not let incomplete objects reach the CLR.
+cat > "$tmp/missing-interface.kt" <<'EOF'
+interface Required { fun f(): Int }
+class Broken : Required
+fun use(r: Required): Int = r.f()
+fun main() { println(use(Broken())) }
+EOF
+cat > "$tmp/missing-abstract.kt" <<'EOF'
+abstract class Base { abstract fun f(): Int }
+fun main() { println(Base().f()) }
+EOF
+for fixture in missing-interface missing-abstract; do
+    if "$nkc" --target dotnet "$tmp/$fixture.kt" -o "$tmp/$fixture.dll" >"$tmp/$fixture.out" 2>"$tmp/$fixture.err"; then
+        echo "$fixture accepted" >&2; exit 1
+    fi
+    test ! -e "$tmp/$fixture.dll"
+    test ! -e "$tmp/$fixture.runtimeconfig.json"
+    grep -q 'no dotnet implementation of f' "$tmp/$fixture.err"
+done
 cat > "$tmp/enum-values.kt" <<'EOF'
 enum class Color { RED }
 fun main() { println(Color.values().size) }

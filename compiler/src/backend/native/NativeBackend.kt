@@ -3142,6 +3142,13 @@ class NativeBackend(internal val prog: Program, internal val genericClasses: Map
         }
         classes[n]?.let { ci ->
             val cd = classDecls.getValue(n)
+            // Dispatch targets can appear on a later pass, but a constructed class
+            // already has its inherited methods and interface defaults.
+            if (compilationContext.clrObjects) {
+                val missingMethod = ci.methods.keys.firstOrNull { it !in ci.impl }
+                    ?: ci.supers.firstNotNullOfOrNull { s -> ifaces[s]?.methods?.keys?.firstOrNull { it !in ci.impl } }
+                if (missingMethod != null) fail("no dotnet implementation of $missingMethod for $n")
+            }
             if (cd.hasCtorBody || clrPreludeException(n)) {
                 val all = excArgs(n, allArgs(e))
                 if (all.size != cd.ctorParams.size) fail("constructor $n expects ${cd.ctorParams.size} arguments")
