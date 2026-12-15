@@ -945,7 +945,7 @@ class CilBackend(ir: String) {
         }
         private fun generateInst(i: Inst, block: Block) {
             // The scheduler is single-threaded, so an atomic or volatile load/store is the plain
-            // access. A read-modify-write or fence is still rejected. This is not a CLR memory model.
+            // access. atomicrmw, cmpxchg and fence are rejected before slot layout.
             if ((i.atomicAccess || i.volatileAccess) && i.op != "load" && i.op != "store")
                 err(i, "atomic/volatile memory access is not supported")
             when (i.op) {
@@ -1109,6 +1109,9 @@ class CilBackend(ir: String) {
             classifyAllocas()
             classifyListBridges()
             for (block in f.blocks) for (i in block.insts) {
+                // cmpxchg's { value, i1 } result is not a scalar slot. Reject it here, before layout.
+                if (i.op in listOf("atomicrmw", "cmpxchg", "fence"))
+                    err(i, "atomic/volatile memory access is not supported")
                 val r = i.res ?: continue
                 located(i) {
                     if (i.op == "alloca") {

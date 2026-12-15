@@ -853,12 +853,35 @@ class CilCfgTest {
     }
 
     @Test
-    fun rejectsAtomicAndVolatileMemoryAccess() {
+    fun atomicAndVolatileLoadStoreArePlainAccesses() {
+        // The scheduler is single-threaded, so these are the plain global access.
+        val cil = lower("""
+            entry:
+              %a = load atomic i32, ptr @value acquire, align 4
+              %a1 = sext i32 %a to i64
+              call void @rt_print_i64(i64 %a1)
+              call void @rt_newline()
+              store volatile i32 7, ptr @value
+              %b = load volatile i32, ptr @value
+              %b1 = sext i32 %b to i64
+              call void @rt_print_i64(i64 %b1)
+              call void @rt_newline()
+              store atomic i32 9, ptr @value release, align 4
+              %c = load i32, ptr @value
+              %c1 = sext i32 %c to i64
+              call void @rt_print_i64(i64 %c1)
+              call void @rt_newline()
+              ret void
+        """.trimIndent(), "@value = internal global i32 3")
+        assertEquals("3\n7\n9\n", execute(cil))
+    }
+
+    @Test
+    fun rejectsAtomicReadModifyWriteAndFence() {
         for (inst in listOf(
-            "%a = load atomic i32, ptr @value acquire, align 4",
-            "%a = load volatile i32, ptr @value",
-            "store atomic i32 1, ptr @value release, align 4",
-            "store volatile i32 1, ptr @value"
+            "%a = atomicrmw add ptr @value, i32 1 monotonic",
+            "%a = cmpxchg ptr @value, i32 0, i32 1 monotonic monotonic",
+            "fence seq_cst"
         )) {
             val error = assertThrows(CompileError::class.java) {
                 lower("entry:\n $inst\n ret void", "@value = internal global i32 0")
