@@ -162,6 +162,9 @@ Memory.ReleaseObject = handle => { if (handle != 0) { drops++; listMemory.Free(h
 long objects = listMemory.NewObjectList();
 listMemory.ListAddRef(objects, obj);
 listMemory.ListAddRef(objects, 0);
+Throws<InvalidOperationException>(() => listMemory.ListGet(objects, 0, false), "object as scalar");
+Throws<InvalidOperationException>(() => listMemory.ListSet(objects, 0, 42, false), "overwrite object with scalar");
+Throws<InvalidOperationException>(() => listMemory.ListAdd(objects, 42, false), "append scalar to object list");
 listMemory.RetainPlain(objects);
 listMemory.ListRelease(objects);
 Check(drops == 0 && listMemory.ListGetRef(objects, 0) == obj, "shared object list keeps elements");

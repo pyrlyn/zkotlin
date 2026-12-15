@@ -85,6 +85,10 @@ fun main() {
     val om = mutableMapOf(1 to Dog("z"))
     om[1] = Dog("y")
     println(om[1].name)
+    println(m.getOrDefault(2, "unused"))
+    println(m.getOrDefault(3, "fallback"))
+    println(om.getOrDefault(1, Dog("unused")).name)
+    println(om.getOrDefault(2, Dog("missing")).name)
 
     var r = 0
     for (i in 1..3) r += i

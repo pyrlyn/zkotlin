@@ -103,7 +103,7 @@ public sealed partial class LogicalMemory
     List<long> TypedList(long list, bool strings)
     {
         var a = ListOwner(list);
-        if ((a.Kind == AllocationKind.StringList) != strings)
+        if (a.Kind != (strings ? AllocationKind.StringList : AllocationKind.ScalarList))
             throw new InvalidOperationException("logical List element type mismatch");
         return a.Slots!;
     }
