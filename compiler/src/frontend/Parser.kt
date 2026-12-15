@@ -991,8 +991,11 @@ class Parser(toks: List<Tok>) {
                 val call = CallE(NameE(enumBodies["${c.name}$$n"] ?: c.name), emptyList(), listOf(strL(n), IntL(i.toLong(), false)) + args, null, line = c.line)
                 gs.add(VarS("${c.name}$$n", false, TypeRef(c.name, emptyList(), false), call, line = c.line))
             }
-            val list = CallE(NameE("arrayListOf"), listOf(TypeRef(c.name, emptyList(), false)), es.map { NameE("${c.name}$${it.first}") }, null, line = c.line)
-            gs.add(VarS("${c.name}\$values", false, null, list, line = c.line))
+            // The values list needs an object-element release callback. The dotnet target has no such list yet.
+            if (!compilationContext.clrObjects) {
+                val list = CallE(NameE("arrayListOf"), listOf(TypeRef(c.name, emptyList(), false)), es.map { NameE("${c.name}$${it.first}") }, null, line = c.line)
+                gs.add(VarS("${c.name}\$values", false, null, list, line = c.line))
+            }
         }
         return gs
     }

@@ -82,6 +82,17 @@ class GoldenTest {
         assertEquals(native, compileToIr(src), "CLR exception ABI leaked into a later native compile")
     }
 
+    @Test
+    fun clrObjectAbiDoesNotLeakIntoNativeIr() {
+        val src = "class Box(val n: Int)\nfun main() { println(Box(1).n) }\n"
+        val native = compileToIr(src)
+        assertTrue(native.contains("@vt.Box"), "native IR must keep class vtables")
+        val clr = compileToIr(src, clrObjects = true)
+        assertFalse(clr.contains("@vt.Box"), "dotnet IR must not use a class vtable")
+        assertTrue(clr.contains("@rel.Box"), "dotnet IR must release the class record")
+        assertEquals(native, compileToIr(src), "CLR object ABI leaked into a later native compile")
+    }
+
     private fun runNative(name: String, ir: String): String {
         val dir = File(work, "${ProcessHandle.current().pid()}-${Thread.currentThread().id}").also { it.mkdirs() }
         val ll = File(dir, "$name.ll").also { it.writeText(ir) }

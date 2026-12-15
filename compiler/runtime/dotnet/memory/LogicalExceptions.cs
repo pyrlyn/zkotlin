@@ -199,6 +199,7 @@ public sealed partial class LogicalMemory
     }
 
     public void Panic(long message) => throw new InvalidOperationException(ExceptionMessage(message));
+    public void PanicText(string message) => throw new InvalidOperationException(message);
     public static void BadStep(long step) =>
         throw new ArgumentException(FormattableString.Invariant($"Step must be positive, was: {step}."));
 }
@@ -207,6 +208,7 @@ public static partial class Memory
 {
     public static void ThrowKnown(string cls, long message) => State.ThrowKnown(cls, message);
     public static void Panic(long message) => State.Panic(message);
+    public static void PanicText(string message) => State.PanicText(message);
     public static void BadStep(long step) => LogicalMemory.BadStep(step);
     public static long ExceptionNew(long classId, long message, long cause) => State.ExceptionNew(classId, message, cause);
     public static void ExceptionRetain(long pointer) => State.ExceptionRetain(pointer);

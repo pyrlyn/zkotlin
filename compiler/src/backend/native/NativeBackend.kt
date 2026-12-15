@@ -197,7 +197,8 @@ class NativeBackend(internal val prog: Program, internal val genericClasses: Map
         val x = Val(emitT("load ${target.llvm}, ptr ${emitT("getelementptr ${ci.llType}, ptr ${v.v}, i32 0, i32 2")}"), target)
         if (!v.owned) return x
         if (target.isRef) retain(x.v, target)
-        emit("call void @rt_release_dyn(ptr ${v.v})")
+        if (compilationContext.clrObjects) release(Val(v.v, Ty.Iface("Any"), false))
+        else emit("call void @rt_release_dyn(ptr ${v.v})")
         return Val(x.v, target, target.isRef)
     }
 
@@ -421,6 +422,8 @@ class NativeBackend(internal val prog: Program, internal val genericClasses: Map
             sigs[f.name] = FunSig(f.name, f.params.map { resolve(it.type) }, ret, f.isSuspend)
             mainParams = false
         }
+        // Type inference also generates virtual calls and needs the final class ids.
+        if (compilationContext.clrObjects) assignClrIds()
         // Explicitly typed top-level properties (incl. enum entries) are visible to class property inference.
         for (g in prog.globals) if (g.type != null && g.name !in globalVars) { line = g.line; globalVars[g.name] = Local("@g.${g.name}", resolve(g.type), g.isVar) }
         for (c in classOrder) {
@@ -437,6 +440,7 @@ class NativeBackend(internal val prog: Program, internal val genericClasses: Map
         if (compilationContext.clrExceptions) for (c in prog.classes) if (c.name !in ClrExc.ids && "Throwable" in classes.getValue(c.name).ancestors)
             fail("custom exception class ${c.name} is not supported on the dotnet target")
         for (c in classes.values) genClass(c)
+        if (compilationContext.clrObjects) genClrReleases()
         for ((k, sup) in bridged) genBridge(k.substringBefore('.'), k.substringAfter('.'), sup)
         val main = sigs["main"] ?: throw CompileError("no main function")
         genGlobals()
@@ -533,6 +537,11 @@ class NativeBackend(internal val prog: Program, internal val genericClasses: Map
             for (a in c.ancestors) methodSigs["$a.$m"]?.let { sup -> if (reprDiffers(sup.ret, ms.ret))
                 fail("override ${c.name}.$m returns ${ms.ret} where ${sup.ret} is expected (bridges between classes are not supported)") }
             val isups = c.supers.mapNotNull { ifaces[it]?.methods?.get(m) }
+            // An inferred base signature may have been missing when we visited the subclass.
+            // The CLR dispatch table has one slot per name, even for unrelated pointer types.
+            if (compilationContext.clrObjects && (isups.any { it.params != ms.params } ||
+                c.ancestors.any { a -> methodSigs["$a.$m"]?.let { it.params != ms.params } == true }))
+                fail("overloads are not supported: ${c.name}.$m")
             if (isups.none { reprDiffers(it.ret, ms.ret) }) continue
             // All interfaces share one slot per method name: a bridge only works when they agree on the signature.
             if (isups.any { it.ret != isups[0].ret || it.params != isups[0].params })
@@ -579,8 +588,50 @@ class NativeBackend(internal val prog: Program, internal val genericClasses: Map
         funcs.append("  ret ptr %p\n}\n\n")
     }
 
+    /**
+     * A dotnet class is `{ refcount, class id, fields... }`. Release decrements the count and, at zero,
+     * releases reference fields and returns the record to the logical heap. Cycles are not collected.
+     */
+    internal fun genClrObject(c: ClassInfo) {
+        globals.append("${c.llType} = type { i64, i64${c.fields.joinToString("") { ", " + it.second.llvm }} }\n")
+        val size = clrObjectSize(c)
+        val f = StringBuilder()
+        f.append("define internal void @rel.${c.name}(ptr %p) alwaysinline {\nentry:\n")
+        f.append("  %isnull = icmp eq ptr %p, null\n  br i1 %isnull, label %done, label %dec\n")
+        f.append("dec:\n  %c = load i64, ptr %p\n  %c1 = sub i64 %c, 1\n  %z = icmp eq i64 %c1, 0\n  br i1 %z, label %zero, label %keep\n")
+        f.append("keep:\n  store i64 %c1, ptr %p\n  br label %done\n")
+        f.append("zero:\n")
+        c.fields.forEachIndexed { i, (_, t) ->
+            releaseFn(t)?.let { fn ->
+                f.append("  %f$i = getelementptr ${c.llType}, ptr %p, i32 0, i32 ${i + 2}\n  %v$i = load ptr, ptr %f$i\n  call void $fn(ptr %v$i)\n")
+            }
+        }
+        f.append("  call void @rt_free(ptr %p, i64 $size)\n  br label %done\n")
+        f.append("done:\n  ret void\n}\n\n")
+        funcs.append(f)
+    }
+
+    /** Release of a statically unknown class: compare the id and call that class's [genClrObject] release. */
+    internal fun genClrDynamicRelease(name: String, targets: List<String>) {
+        val f = StringBuilder("define internal void @reld.$name(ptr %p) {\nentry:\n")
+        f.append("  %isnull = icmp eq ptr %p, null\n  br i1 %isnull, label %done, label %go\n")
+        f.append("go:\n  %idp = getelementptr i8, ptr %p, i64 ${ClrObj.OFF_ID}\n  %id = load i64, ptr %idp\n")
+        targets.sorted().forEachIndexed { i, cn ->
+            f.append("  %c$i = icmp eq i64 %id, ${clrObjectId(cn)}\n  br i1 %c$i, label %is$i, label %not$i\nis$i:\n  call void @rel.$cn(ptr %p)\n  br label %done\nnot$i:\n")
+        }
+        f.append("  call void @rt_panic(ptr ${cstr(ClrObj.PANIC_RELEASE)})\n  br label %done\n")
+        f.append("done:\n  ret void\n}\n\n")
+        funcs.append(f)
+    }
+
+    internal fun genClrReleases() {
+        genClrDynamicRelease("Any", classes.keys.filter { it !in ClrExc.ids })
+        for (name in poly) if (name !in ClrExc.ids) genClrDynamicRelease(name, subclassesOf(name))
+    }
+
     internal fun genClass(c: ClassInfo) {
         if (clrPreludeException(c.name)) return
+        if (compilationContext.clrObjects) { genClrObject(c); return }
         globals.append("${c.llType} = type { i64, ptr${c.fields.joinToString("") { ", " + it.second.llvm }} }\n")
         // vtable: [release, trace children, release untraced fields, free memory, is-cyclic, interface methods...]
         // --target=js: every collector there (compact, incremental, perceus) traces and relo-releases cyclic objects
@@ -976,6 +1027,8 @@ class NativeBackend(internal val prog: Program, internal val genericClasses: Map
 
     /** Classes with subclasses: static type may hold a subclass, so release and method calls dispatch through the vtable. */
     internal val poly = HashSet<String>()
+    /** Class name to the id stored in the second header word when [CompilationContext.clrObjects] is set. */
+    internal val clrIds = HashMap<String, Long>()
 
     /** Classes with superclasses first. */
     internal val classOrder: List<ClassD> by lazy {
@@ -1063,11 +1116,17 @@ class NativeBackend(internal val prog: Program, internal val genericClasses: Map
     internal fun genCtor(c: ClassD, ci: ClassInfo) {
         val ps = c.ctorParams.map { "${resolve(it.type).llvm} %a.${it.name}" }
         val f = StringBuilder("define internal ptr @ctor.${ci.name}(${ps.joinToString(", ")}) nounwind {\nentry:\n")
-        f.append("  %sz = ptrtoint ptr getelementptr (${ci.llType}, ptr null, i32 1) to i64\n")
-        f.append("  %this = call ptr ${allocFn(ci.name)}(i64 %sz)\n  store i64 1, ptr %this\n")
-        f.append("  %vt = getelementptr ${ci.llType}, ptr %this, i32 0, i32 1\n  store ptr @vt.${ci.name}, ptr %vt\n")
+        if (compilationContext.clrObjects) {
+            f.append("  %this = call ptr @rt_alloc(i64 ${clrObjectSize(ci)})\n  store i64 1, ptr %this\n")
+            f.append("  %id = getelementptr ${ci.llType}, ptr %this, i32 0, i32 1\n  store i64 ${clrObjectId(ci.name)}, ptr %id\n")
+        } else {
+            f.append("  %sz = ptrtoint ptr getelementptr (${ci.llType}, ptr null, i32 1) to i64\n")
+            f.append("  %this = call ptr ${allocFn(ci.name)}(i64 %sz)\n  store i64 1, ptr %this\n")
+            f.append("  %vt = getelementptr ${ci.llType}, ptr %this, i32 0, i32 1\n  store ptr @vt.${ci.name}, ptr %vt\n")
+        }
         ci.fields.forEachIndexed { i, (_, t) ->
-            f.append("  %f$i = getelementptr ${ci.llType}, ptr %this, i32 0, i32 ${i + 2}\n  store ${t.llvm} ${if (t.llvm == "ptr") "null" else "zeroinitializer"}, ptr %f$i\n")
+            val zero = if (t.llvm == "ptr") "null" else if (compilationContext.clrObjects) clrZero(t.llvm) else "zeroinitializer"
+            f.append("  %f$i = getelementptr ${ci.llType}, ptr %this, i32 0, i32 ${i + 2}\n  store ${t.llvm} $zero, ptr %f$i\n")
         }
         f.append("  call void @init.${ci.name}(ptr %this${if (ps.isEmpty()) "" else ", " + ps.joinToString(", ")})\n")
         if (excMode) f.append("  %ex = load ptr, ptr @rt_exc\n  %bad = icmp ne ptr %ex, null\n  br i1 %bad, label %drop, label %ok, !prof !1\n" +
@@ -1089,6 +1148,7 @@ class NativeBackend(internal val prog: Program, internal val genericClasses: Map
      * used as the receiver of field reads/writes or of C's methods that keep `this` local, in this block.
      */
     internal fun stackCandidate(s: VarS, stmts: List<S>, i: Int): Boolean {
+        if (compilationContext.clrObjects) return false
         if (s.isVar || s.type != null) return false
         val ci = ctorClass(s.init) ?: return false
         if (ci.fields.any { it.second.isRef }) return false
@@ -1118,7 +1178,10 @@ class NativeBackend(internal val prog: Program, internal val genericClasses: Map
 
     internal fun initObj(ci: ClassInfo, p: String, vals: List<Val>) {
         emit("store i64 1, ptr $p")
-        emit("store ptr @vt.${ci.name}, ptr ${emitT("getelementptr ${ci.llType}, ptr $p, i32 0, i32 1")}")
+        if (compilationContext.clrObjects)
+            emit("store i64 ${clrObjectId(ci.name)}, ptr ${emitT("getelementptr ${ci.llType}, ptr $p, i32 0, i32 1")}")
+        else
+            emit("store ptr @vt.${ci.name}, ptr ${emitT("getelementptr ${ci.llType}, ptr $p, i32 0, i32 1")}")
         vals.forEachIndexed { i, v ->
             if (ci.name in cyclic) holdCall(ci.fields[i].second, v.v, p)?.let { emit(it) }
             emit("store ${v.t.llvm} ${v.v}, ptr ${emitT("getelementptr ${ci.llType}, ptr $p, i32 0, i32 ${i + 2}")}${tbField(v.t.llvm)}")
@@ -3092,6 +3155,11 @@ class NativeBackend(internal val prog: Program, internal val genericClasses: Map
             val all = excArgs(n, allArgs(e))
             if (all.size != ci.fields.size) fail("constructor $n expects ${ci.fields.size} arguments")
             val vals = evalArgs(all.size) { i -> consume(coerce(argFor(all[i], ci.fields[i].second, true), ci.fields[i].second)) }
+            if (compilationContext.clrObjects) {
+                val p = emitT("call ptr @rt_alloc(i64 ${clrObjectSize(ci)})")
+                initObj(ci, p, vals)
+                return Val(p, Ty.Cls(n), true)
+            }
             val szp = emitT("getelementptr ${ci.llType}, ptr null, i32 1")
             val size = emitT("ptrtoint ptr $szp to i64")
             val tok = reuseFor.remove(e)?.takeIf { l -> scopes.any { it.vars.containsValue(l) && it.refs.remove(l) } }
@@ -4341,6 +4409,43 @@ class NativeBackend(internal val prog: Program, internal val genericClasses: Map
         return Val("undef", Ty.Nothing)
     }
 
+    /**
+     * Virtual or interface call on the dotnet target: compare the receiver's class id and call the
+     * concrete method directly. An unknown id is a compiler bug and aborts through [ClrObj.PANIC_DISPATCH].
+     */
+    internal fun clrDispatch(recv: Val, sig: FunSig, n: String, args: List<Val>, targets: List<Pair<Long, String>>): Val {
+        if (targets.isEmpty()) fail("no dotnet implementation of $n for ${recv.t}")
+        val id = emitT("load i64, ptr ${emitT("getelementptr i8, ptr ${recv.v}, i64 ${ClrObj.OFF_ID}")}")
+        val join = label("disp.end")
+        val incoming = ArrayList<Pair<String, String>>()
+        for ((cid, callee) in targets) {
+            val yes = label("disp.hit"); val no = label("disp.miss")
+            condBr(emitT("icmp eq i64 $id, $cid"), yes, no)
+            startBlock(yes)
+            val call = "call ${sig.ret.llvm} @$callee(ptr ${recv.v}${args.joinToString("") { ", ${it.t.llvm} ${it.v}" }})"
+            if (sig.ret == Ty.Unit || sig.ret == Ty.Nothing) {
+                emit(call)
+                if (!term) br(join)
+            } else {
+                val v = emitT(call)
+                val from = cur
+                if (!term) { br(join); incoming.add(v to from) }
+            }
+            startBlock(no)
+        }
+        emit("call void @rt_panic(ptr ${cstr(ClrObj.PANIC_DISPATCH)})")
+        emit("unreachable"); term = true
+        startBlock(join)
+        val defined = when {
+            sig.ret == Ty.Unit || sig.ret == Ty.Nothing -> Val("", Ty.Unit)
+            incoming.isEmpty() -> Val("undef", sig.ret)
+            else -> Val(emitT("phi ${sig.ret.llvm} " + incoming.joinToString(", ") { "[ ${it.first}, %${it.second} ]" }), sig.ret, sig.ret.isRef)
+        }
+        args.forEach { releaseIfOwned(it) }
+        afterCall(listOf(recv))
+        return if (sig.ret == Ty.Nothing) neverReturns() else defined
+    }
+
     /** Statically bound call of a class's own method. */
     internal fun callMethod(r: Val, ci: ClassInfo, n: String, e00: CallE): Val {
         val ps = methodParams(ci, n)
@@ -4363,6 +4468,11 @@ class NativeBackend(internal val prog: Program, internal val genericClasses: Map
         }
         val sig = methodSigs["${ci.name}.$n"] ?: fail("unknown method ${ci.name}.$n()")
         val args = methodArgs(sig, e, r)
+        if (ci.name in poly && compilationContext.clrObjects) {
+            if (sig.suspend) fail("suspend method ${ci.name}.$n is not supported on the dotnet target")
+            val targets = subclassesOf(ci.name).mapNotNull { sub -> classes[sub]?.impl?.get(n)?.let { clrObjectId(sub) to "m.$it.$n" } }
+            return clrDispatch(r, sig, n, args, targets)
+        }
         if (ci.name in poly) {
             val vt = emitT("load ptr, ptr ${emitT("getelementptr i8, ptr ${r.v}, i64 8")}")
             val slot = if (n + NARROW in slots) n + NARROW else n
@@ -4382,6 +4492,16 @@ class NativeBackend(internal val prog: Program, internal val genericClasses: Map
         val e1 = withCtx(idecl?.params, e0) ?: e0
         val e = idecl?.let { normalize(it.params, e1) } ?: e1
         val args = methodArgs(sig, e, r)
+        if (compilationContext.clrObjects) {
+            if (sig.suspend) fail("suspend method ${ii.name}.$n is not supported on the dotnet target")
+            val targets = classes.values.mapNotNull { c ->
+                if (ii.name !in c.supers) null else c.impl[n]?.let { impl ->
+                    val key = "${c.name}.$n"
+                    clrObjectId(c.name) to if (key in bridged) "br.$key" else "m.$impl.$n"
+                }
+            }.sortedBy { it.first }
+            return clrDispatch(r, sig, n, args, targets)
+        }
         val vt = emitT("load ptr, ptr ${emitT("getelementptr i8, ptr ${r.v}, i64 8")}")
         val fp = emitT("load ptr, ptr ${emitT("getelementptr ptr, ptr $vt, i64 ${slots.indexOf(n) + VT_HEADER}")}")
         return finishCall("call ${sig.ret.llvm} $fp(ptr ${r.v}${args.joinToString("") { ", ${it.t.llvm} ${it.v}" }})", sig.ret, args, r, susp = sig.suspend)

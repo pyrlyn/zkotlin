@@ -112,7 +112,18 @@ a public pathname that may have been replaced. `-S` still emits the shared LLVM 
   type names differ from the Kotlin names (`IllegalStateException` becomes
   `InvalidOperationException`). A null message stays a null CLR message, not the wording
   the CLR would invent for `new Exception()`.
- See the [managed memory ABI design](dotnet-memory.md).
+- CLR06 replaces the native vtable word with a class id for `--target dotnet`. Constructors,
+  field layout, static initialization, objects, companion objects, data classes, enums and
+  unboxed value classes use that record. A virtual or interface call compares the id and
+  calls the concrete method directly. `===` on class instances compares the logical handles.
+  Boxing is checked with `is` and `as`; `Any === Any` stays rejected, the same as the native
+  frontend. The assembly lists each class as an empty public type;
+  the instance is not a CLI object and the assembly has no PInvoke. There is no separate switch:
+  `--target dotnet` enables the record ABI and every other target keeps vtables.
+- Cycles between class records are not collected. `enum` `values()` and `entries` need an
+  object-element list and fail closed until collections land. Generic classes, closures and
+  `suspend` methods stay out of this slice. Custom exception classes stay rejected.
+  See the [managed memory ABI design](dotnet-memory.md).
   The translation rejects any unsupported reachable instruction or incompatible operand instead of
   silently emitting invalid code. Source-to-CIL debug mapping and wider standard-library formatting
   are not established; no cross-runtime, cross-platform or performance claims are made yet.
@@ -125,8 +136,8 @@ regression tests still gate integration.
 ## Validation
 
 `compiler/tests/dotnet/run.sh` compiles Kotlin fixtures through the actual driver, launches the
-managed DLL with dotnet, checks scalar, CFG, numeric, scalar globals, explicit heap, pointer globals, all primitive array kinds, strings/Unicode/raw bytes, floating formatting, reference arrays/varargs, arithmetic-zero cases and source try/catch/finally, validates independent sidecar publication and clean-directory execution, and requires unsupported
-native calls and custom exception classes to fail without a DLL/sidecar. The success fixture
+managed DLL with dotnet, checks scalar, CFG, numeric, scalar globals, explicit heap, pointer globals, all primitive array kinds, strings/Unicode/raw bytes, floating formatting, reference arrays/varargs, arithmetic-zero cases, source try/catch/finally and class dispatch, validates independent sidecar publication and clean-directory execution, and requires unsupported
+native calls and custom exception classes to fail without a DLL/sidecar. The class fixture is also checked with `System.Reflection.Metadata`: the Kotlin type names are present, those types have no fields or methods, and the assembly has no PInvoke. The success fixture
 is also compiled with the native backend (`--alloc malloc`) and the two stdouts must match.
 The Linux compiler CI lane installs .NET 10 and runs the tests
 without skipping unavailable CLR execution. The JVM testing lane separately uses .NET 10 to
@@ -149,7 +160,7 @@ The integrated K/N CLI and all four compiler CI jobs were later verified on the 
 [#268](https://github.com/pyrlyn/zkotlin/pull/268) ([CI](https://github.com/pyrlyn/zkotlin/actions/runs/47163223546));
 CLR01 was merged and #254 closed. CLR02 was also merged in [#269](https://github.com/pyrlyn/zkotlin/pull/269)
 ([CI](https://github.com/pyrlyn/zkotlin/actions/runs/47228340189)); #255 is closed. CLR03 was merged
-in [#270](https://github.com/pyrlyn/zkotlin/pull/270) ([CI](https://github.com/pyrlyn/zkotlin/actions/runs/47267788670)); #256 closed. CLR04 was merged in [#271](https://github.com/pyrlyn/zkotlin/pull/271); #257 is closed. CLR05 (#258) is implemented on its branch and stays open until that pull request is merged. The CLR05 checkbox in #253 is updated on merge.
+in [#270](https://github.com/pyrlyn/zkotlin/pull/270) ([CI](https://github.com/pyrlyn/zkotlin/actions/runs/47267788670)); #256 closed. CLR04 was merged in [#271](https://github.com/pyrlyn/zkotlin/pull/271); #257 is closed. CLR05 was merged in [#279](https://github.com/pyrlyn/zkotlin/pull/279); #258 is closed. CLR06 (#259) stays open until its pull request is merged. The #253 checkboxes for CLR05 and CLR06 are updated when each stage is merged.
 
 ## Stages
 

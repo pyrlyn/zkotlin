@@ -149,7 +149,9 @@ public sealed partial class LogicalMemory
     {
         if (pointer == 0) return;
         var a = Find(pointer);
-        if (Index(pointer) != 0 || a.Kind is not (AllocationKind.Builder or AllocationKind.ScalarList or AllocationKind.StringList))
+        // Class records are heap allocations whose refcount lives at the base pointer.
+        // Lists and builders keep the same plain retain; strings and arrays use the header at offset 8.
+        if (Index(pointer) != 0 || a.Kind is not (AllocationKind.Builder or AllocationKind.ScalarList or AllocationKind.StringList or AllocationKind.Heap))
             throw new InvalidOperationException("invalid logical plain reference");
         long count = BinaryPrimitives.ReadInt64LittleEndian(a.Bytes);
         if (count <= 0) throw new InvalidOperationException("invalid logical plain refcount");

@@ -43,6 +43,11 @@ class CompilationContext {
      * Default false, so [compileToIr] keeps the native ABI unless the caller opts in.
      */
     var clrExceptions: Boolean = false
+    /**
+     * Dotnet class records ([ClrObj]) instead of native vtable objects.
+     * Default false, so [compileToIr] keeps native vtables unless the caller opts in.
+     */
+    var clrObjects: Boolean = false
 }
 
 internal var compilationContext = CompilationContext()

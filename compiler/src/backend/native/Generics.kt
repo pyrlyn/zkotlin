@@ -246,9 +246,12 @@ private fun rewriteStatics(p: Program): Program {
     val global: (E) -> E? = { x ->
         when {
             x is MemberE && x.recv is NameE && enums[x.recv.n]?.contains(x.n) == true -> NameE("${x.recv.n}$${x.n}")
-            x is MemberE && x.recv is NameE && x.recv.n in enums && x.n == "entries" -> NameE("${x.recv.n}\$values")
+            x is MemberE && x.recv is NameE && x.recv.n in enums && x.n == "entries" ->
+                if (compilationContext.clrObjects) throw CompileError("line ${x.line}: enum entries is not supported on the dotnet target")
+                else NameE("${x.recv.n}\$values")
             x is CallE && x.args.isEmpty() && x.callee is MemberE && x.callee.recv is NameE && x.callee.recv.n in enums && x.callee.n == "values" ->
-                NameE("${x.callee.recv.n}\$values")
+                if (compilationContext.clrObjects) throw CompileError("line ${x.line}: enum values() is not supported on the dotnet target")
+                else NameE("${x.callee.recv.n}\$values")
             x is MemberE && x.recv is MemberE && x.recv.recv is NameE && comps[x.recv.recv.n]?.let { it.first == "${x.recv.recv.n}$${x.recv.n}" } == true ->
                 MemberE(NameE(comps.getValue(x.recv.recv.n).first), x.n, x.safe)
             x is MemberE && x.recv is NameE && comps[x.recv.n]?.second?.contains(x.n) == true ->

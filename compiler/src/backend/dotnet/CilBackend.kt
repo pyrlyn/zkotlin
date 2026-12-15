@@ -1,5 +1,6 @@
 package zkotlin.dotnet
 
+import zkotlin.ClrObj
 import zkotlin.CompileError
 import zkotlin.jvm.*
 
@@ -34,6 +35,12 @@ class CilBackend(ir: String) {
     }
     // Names accepted by the terminal rt_throw projection. Caught exceptions use
     // the record ABI and rt_exc_throw, which maps the same names.
+    private val clrPanicLiterals = setOf(
+        "ArithmeticException: / by zero", "NullPointerException", ClrObj.PANIC_DISPATCH, ClrObj.PANIC_RELEASE
+    )
+    /** Defined functions the class ABI may call. Runtime declares stay on their own lowerers. */
+    private fun isProgramFun(name: String) = name.startsWith("k.") || name.startsWith("ctor.") || name.startsWith("m.") ||
+        name.startsWith("init.") || name.startsWith("rel.") || name.startsWith("reld.") || name.startsWith("br.")
     private val knownExceptions = setOf(
         "java.lang.Throwable", "kotlin.Throwable", "java.lang.Exception", "java.lang.RuntimeException", "java.lang.Error",
         "java.lang.AssertionError", "java.lang.IllegalStateException", "java.lang.IllegalArgumentException",
@@ -109,11 +116,11 @@ class CilBackend(ir: String) {
             val f = module.funcs[name] ?: continue
             for (b in f.blocks) for (i in b.insts) {
                 val callee = (i.callee as? GlobalRef)?.name
-                if (callee != null && (callee.startsWith("k.") || callee.startsWith("ctor."))) todo.add(callee)
+                if (callee != null && isProgramFun(callee) && module.funcs[callee]?.isDecl == false) todo.add(callee)
                 for ((k, v) in i.ops.withIndex()) {
                     // Static text printing and the known panic literal do not
                     // require a logical address; other uses visit their globals.
-                    if (callee == "rt_panic" && literalText(v) in listOf("ArithmeticException: / by zero", "NullPointerException") ||
+                    if (callee == "rt_panic" && literalText(v) in clrPanicLiterals ||
                         callee == "rt_print_str" && literalText(v) != null ||
                         callee == "rt_throw" && k == 0 && literalText(v) in knownExceptions) continue
                     val address = i.op == "load" && k == 0 || i.op == "store" && k == 1
@@ -353,6 +360,11 @@ class CilBackend(ir: String) {
         return buildString {
             appendLine("zkotlin-cil-v1")
             if (usesMemory) appendLine("memory")
+            // Metadata names of class records. Values stay logical handles inside Program; these types have no fields.
+            for (name in module.types.keys.filter { it.startsWith("C.") }.map { it.removePrefix("C.") }.sorted()) {
+                if (!name.matches(Regex("[A-Za-z_][A-Za-z0-9_.\$]*"))) fail("unsupported CLR type name $name")
+                appendLine("klass $name")
+            }
             for ((idx, field) in fields.values.withIndex())
                 appendLine("field $idx ${if (field.logical) "ptr" else ty(field.g.ty)}")
             appendLine("method 0 Main void - -")
@@ -799,6 +811,10 @@ class CilBackend(ir: String) {
                         "NullPointerException" -> {
                             loadLiteral("java.lang.NullPointerException"); emit("ldnull"); mem("memthrowknown")
                         }
+                        ClrObj.PANIC_DISPATCH, ClrObj.PANIC_RELEASE -> {
+                            loadLiteral(literalText(i.ops[0]) ?: err(i, "unsupported panic"))
+                            mem("mempanictext")
+                        }
                         else -> runtime(i, "mempanic", VoidT, PtrT)
                     }
                 }
@@ -809,8 +825,7 @@ class CilBackend(ir: String) {
                         return
                     }
                     val callee = fn(name)
-                    val definedCtor = name.startsWith("ctor.") && !callee.isDecl
-                    if ((!name.startsWith("k.") && !definedCtor) || callee.varargs || callee.params.size != i.ops.size ||
+                    if (!isProgramFun(name) || callee.varargs || callee.params.size != i.ops.size ||
                         !same(callee.ret, i.ty) || !callee.params.zip(i.ops).all { same(it.first, it.second.t) })
                         err(i, "unsupported call @$name")
                     i.ops.forEach { load(it, i) }

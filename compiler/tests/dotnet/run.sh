@@ -54,6 +54,22 @@ diff -u "$root/compiler/tests/dotnet/exc.out" "$tmp/exc-native.out"
 "$nkc" --target dotnet "$root/compiler/tests/dotnet/exc.kt" -o "$tmp/exc.dll"
 dotnet "$tmp/exc.dll" > "$tmp/exc.out"
 diff -u "$root/compiler/tests/dotnet/exc.out" "$tmp/exc.out"
+# Classes, interfaces, objects, data classes, enums and boxing. Stdout must match native.
+"$nkc" --no-opt --gc perceus --gc-runtime c --alloc malloc "$root/compiler/tests/dotnet/cls.kt" -o "$tmp/cls-native"
+"$tmp/cls-native" > "$tmp/cls-native.out"
+diff -u "$root/compiler/tests/dotnet/cls.out" "$tmp/cls-native.out"
+"$nkc" --target dotnet "$root/compiler/tests/dotnet/cls.kt" -o "$tmp/cls.dll"
+dotnet "$tmp/cls.dll" > "$tmp/cls.out"
+diff -u "$root/compiler/tests/dotnet/cls.out" "$tmp/cls.out"
+test "$(head -c2 "$tmp/cls.dll")" = MZ
+dotnet build "$root/compiler/tests/dotnet/meta/MetaTypes.csproj" --configuration Release --disable-build-servers --nologo --artifacts-path "$tmp/artifacts" -o "$tmp/meta"
+dotnet "$tmp/meta/MetaTypes.dll" "$tmp/cls.dll" > "$tmp/cls.types"
+"$nkc" --target dotnet "$root/compiler/tests/dotnet/cls.kt" -o "$tmp/repeat.dll"
+dotnet "$tmp/meta/MetaTypes.dll" "$tmp/repeat.dll" > "$tmp/repeat.types"
+diff -u "$tmp/cls.types" "$tmp/repeat.types"
+for name in Animal Dog Maker Program Quiet Box Counter Host 'Host$Companion' Pt Color Boot Id; do
+    grep -qx "$name" "$tmp/cls.types" || { echo "missing metadata type $name" >&2; exit 1; }
+done
 test "$(head -c2 "$tmp/exc.dll")" = MZ
 test -s "$tmp/exc.runtimeconfig.json"
 # Native Char output preserves the raw three UTF-8 bytes of a surrogate
@@ -191,6 +207,36 @@ if "$nkc" --target dotnet "$tmp/custom.kt" -o "$tmp/custom.dll" >"$tmp/custom.ou
 fi
 test ! -e "$tmp/custom.dll"
 grep -q 'not supported on the dotnet target' "$tmp/custom.err"
+# Member overloads share a slot by name. Never dispatch to a different
+# Kotlin signature just because both parameters lower to a pointer.
+cat > "$tmp/class-overload.kt" <<'EOF'
+open class Base { open fun f(s: String) = 1 }
+class Sub : Base() { fun f(s: Sub): Int = 2 }
+fun call(b: Base): Int = b.f("a")
+fun main() { println(call(Sub())) }
+EOF
+cat > "$tmp/interface-overload.kt" <<'EOF'
+interface I { fun f(s: String): Int = 1 }
+class Sub : I { fun f(s: Sub): Int = 2 }
+fun call(b: I): Int = b.f("a")
+fun main() { println(call(Sub())) }
+EOF
+for fixture in class-overload interface-overload; do
+    if "$nkc" --target dotnet "$tmp/$fixture.kt" -o "$tmp/$fixture.dll" >"$tmp/$fixture.out" 2>"$tmp/$fixture.err"; then
+        echo "$fixture accepted" >&2; exit 1
+    fi
+    test ! -e "$tmp/$fixture.dll" && test ! -e "$tmp/$fixture.runtimeconfig.json"
+    grep -q 'overloads are not supported: Sub.f' "$tmp/$fixture.err"
+done
+cat > "$tmp/enum-values.kt" <<'EOF'
+enum class Color { RED }
+fun main() { println(Color.values().size) }
+EOF
+if "$nkc" --target dotnet "$tmp/enum-values.kt" -o "$tmp/enum-values.dll" >"$tmp/enum-values.out" 2>"$tmp/enum-values.err"; then
+    echo "enum values() accepted" >&2; exit 1
+fi
+test ! -e "$tmp/enum-values.dll"
+grep -q 'enum values() is not supported on the dotnet target' "$tmp/enum-values.err"
 printf 'external fun unsupportedNative(): Int\nfun main() { println(unsupportedNative()) }\n' > "$tmp/unsupported.kt"
 if "$nkc" --target dotnet "$tmp/unsupported.kt" -o "$tmp/bad.dll" >"$tmp/bad.out" 2>"$tmp/bad.err"; then
     echo "unsupported native call accepted" >&2; exit 1
@@ -203,4 +249,4 @@ if "$nkc" --target dotnet "$root/compiler/tests/dotnet/scalar.kt" -o "$tmp/exist
 fi
 test "$(cat "$tmp/existing.dll")" = existing
 test ! -e "$tmp/existing.runtimeconfig.json"
-echo "PASS .NET CLR PE, primitive arrays, exceptions and unsupported native call"
+echo "PASS .NET CLR PE, primitive arrays, exceptions, classes and unsupported native call"
