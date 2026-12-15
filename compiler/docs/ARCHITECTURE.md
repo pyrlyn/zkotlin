@@ -44,7 +44,7 @@ driver/Process.kt           tools (clang, opt, llvm-link, zig cc, javac, jar, mi
 --target=dotnet (experimental scalar slice): shared frontend -> unlinked native LLVM program IR -> shared
   backend/jvm/LlvmIr.kt parser -> backend/dotnet/CilBackend.kt -> CIL instruction stream -> package-free
   runtime/dotnet/CilAssembler (System.Reflection.Metadata; stock .NET SDK 10) -> managed PE DLL + runtimeconfig.
-  Native pointers, collector and C runtime are not linked. Prelude exceptions are four-word records. Classes are refcount-and-id records with direct calls chosen by the id. Generic classes, closures and callable references use that same record after the shared frontend monomorphizes them. Reachable unsupported instructions fail closed.
+  Native pointers, collector and C runtime are not linked. Prelude exceptions are four-word records. Classes are refcount-and-id records with direct calls chosen by the id. Generic classes, closures and callable references use that same record after the shared frontend monomorphizes them. Lists, sets, maps and ranges use the managed sidecar; object elements are released by the class-id release, not by a native callback. Reachable unsupported instructions fail closed.
   See [CLR roadmap](https://github.com/pyrlyn/zkotlin/issues/253) and [CLR notes](dotnet.md).
 ```
 

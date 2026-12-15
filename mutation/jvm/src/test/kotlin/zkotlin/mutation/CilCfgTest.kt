@@ -42,7 +42,7 @@ class CilCfgTest {
         run("dotnet", "build", "CilAssembler.csproj", "--configuration", "Release", "--disable-build-servers", "--nologo", "-o", "tool")
         if (cil.lineSequence().any { it == "memory" }) {
             val memory = Files.createDirectory(temp.resolve("memory"))
-            for (name in listOf("LogicalMemory.cs", "LogicalStrings.cs", "LogicalFormatting.cs", "LogicalLists.cs", "LogicalExceptions.cs", "MemoryRuntime.csproj"))
+            for (name in listOf("LogicalMemory.cs", "LogicalStrings.cs", "LogicalFormatting.cs", "LogicalLists.cs", "LogicalMaps.cs", "LogicalExceptions.cs", "MemoryRuntime.csproj"))
                 Files.copy(root.resolve("memory").resolve(name), memory.resolve(name))
             Files.copy(root.resolve("NuGet.Config"), memory.resolve("NuGet.Config"))
             val asm = "ZKotlin.Runtime.Test"
@@ -410,6 +410,20 @@ class CilCfgTest {
             @.s0 = private global { i64, [2 x i8] } { i64 4611686018427387904, [2 x i8] c"A\00" }
         """.trimIndent())
         execute(cil, "cannot write to a read-only logical global")
+    }
+
+    @Test
+    fun mapRoundTripUsesManagedRuntime() {
+        val cil = lower("""
+            entry:
+              %map = call ptr @rt_map_new()
+              call void @rt_map_put(ptr %map, i64 1, i64 42)
+              %value = call i64 @rt_map_get(ptr %map, i64 1)
+              call void @rt_print_i64(i64 %value)
+              call void @rt_map_release(ptr %map)
+              ret void
+        """.trimIndent())
+        assertEquals("42", execute(cil))
     }
 
     @Test

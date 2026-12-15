@@ -361,7 +361,9 @@ internal fun NativeBackend.method(r: Val, n: String, e0: CallE): Val {
                     val vs = emitT("call i64 @rt_map_get_or(ptr ${r.v}, i64 $k, i64 $ds)")
                     val v = fromSlot(vs, t.v)
                     val hit = label("godhit"); val done = label("goddone")
-                    condBr(emitT("icmp ne i64 $vs, $ds"), hit, done)
+                    // CLR slot conversions must feed only the map ABI. Compare the unpacked handles.
+                    val different = if (compilationContext.clrObjects) "icmp ne ptr $v, ${d.v}" else "icmp ne i64 $vs, $ds"
+                    condBr(emitT(different), hit, done)
                     startBlock(hit); retain(v, t.v); release(d); br(done)
                     startBlock(done)
                     Val(v, t.v, true)

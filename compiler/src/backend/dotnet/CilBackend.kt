@@ -23,6 +23,8 @@ class CilBackend(ir: String) {
     private val fieldIds = HashMap<String, Int>()
     private val logicalGlobals = linkedSetOf<String>()
     private var usesMemory = false
+    // Method id of @reld.Any when a list or map releases class elements. Main installs it before init.
+    private var objectReleaser: Int? = null
     private val lowered = ArrayList<String>()
     private fun fail(message: String): Nothing = throw CompileError("dotnet: $message")
     private fun ty(t: LType): String = when (t) {
@@ -55,6 +57,14 @@ class CilBackend(ir: String) {
     private fun fn(name: String): LFunc = module.funcs[name]?.takeUnless { it.isDecl }
         ?: fail("no definition for @$name")
     private fun id(name: String): Int = methods.getOrPut(name) { methods.size + 1 }
+    private fun classRelease(name: String) = name.startsWith("rel.") || name.startsWith("reld.")
+    private fun needsObjectReleaser(): Boolean = module.funcs.values.any { f ->
+        f.blocks.any { b -> b.insts.any { i ->
+            val name = (i.callee as? GlobalRef)?.name
+            val callback = i.ops.lastOrNull()?.v as? GlobalRef
+            (name == "rt_list_new" || name == "rt_map_with_vrel") && callback != null && classRelease(callback.name)
+        } }
+    }
 
     private fun scalarFieldType(t: LType): Boolean =
         t === FloatT || t === DoubleT || t is IntT && t.bits in listOf(1, 8, 16, 32, 64)
@@ -347,6 +357,10 @@ class CilBackend(ir: String) {
             if (f.ret !== VoidT || f.params.isNotEmpty()) fail("unsupported entry signature @$name")
             id(name)
         }
+        if (needsObjectReleaser()) {
+            if (module.funcs["reld.Any"]?.isDecl != false) fail("object collections need @reld.Any")
+            objectReleaser = id("reld.Any")
+        }
         // The CLR entry calls the same initializer then source-level main as the native entry.
         // When the program can catch, k.uncaught runs after initialization and after main and
         // turns a pending record into a real CLR exception. Argv/leak-check stay out of this ABI.
@@ -369,6 +383,10 @@ class CilBackend(ir: String) {
             for ((idx, field) in fields.values.withIndex())
                 appendLine("field $idx ${if (field.logical) "ptr" else ty(field.g.ty)}")
             appendLine("method 0 Main void - -")
+            objectReleaser?.let {
+                if (!usesMemory) fail("object releaser without memory runtime")
+                appendLine("objrel $it")
+            }
             // Allocate every logical global before any pointer relocation, then
             // initialize all bytes and freeze constants before source init.
             for ((idx, field) in fields.values.withIndex()) if (field.logical) {
@@ -407,6 +425,17 @@ class CilBackend(ir: String) {
         private val listUnpacks = HashSet<String>()
         private fun callName(i: Inst) = (i.callee as? GlobalRef)?.name
         private fun localName(v: LValue) = (v as? Local)?.name
+        private fun packedSlot(name: String?, operand: Int) = when (name) {
+            "rt_list_add" -> operand == 1
+            "rt_list_set" -> operand == 2
+            "rt_map_put" -> operand == 1 || operand == 2
+            "rt_map_get", "rt_map_contains", "rt_map_remove" -> operand == 1
+            "rt_map_get_or" -> operand == 1 || operand == 2
+            else -> false
+        }
+        private val unpackedSlots = setOf(
+            "rt_list_get", "rt_list_set", "rt_list_remove_at",
+            "rt_map_get", "rt_map_get_or", "rt_map_remove", "rt_map_key_at", "rt_map_val_at")
 
         // The frontend erases List element references to i64 at a narrow ABI
         // boundary. Never interpret arbitrary integer data as a logical pointer.
@@ -433,10 +462,10 @@ class CilBackend(ir: String) {
             for (i in insts.filter { it.op == "ptrtoint" }) {
                 val r = i.res ?: err(i, "unsupported instruction 'ptrtoint'")
                 val destinations = uses[r].orEmpty()
-                if (!same(i.ty, IntT(64)) || i.ops.singleOrNull()?.t !== PtrT || destinations.size != 1 ||
-                    destinations.any { (u, n) -> u.op != "call" ||
-                        !(callName(u) == "rt_list_add" && n == 1 || callName(u) == "rt_list_set" && n == 2) })
-                    err(i, "unsupported instruction 'ptrtoint' outside direct List slot")
+                val packed = destinations.singleOrNull()
+                val into = packed != null && packed.instruction.op == "call" && packedSlot(callName(packed.instruction), packed.operand)
+                if (!same(i.ty, IntT(64)) || i.ops.singleOrNull()?.t !== PtrT || destinations.size != 1 || !into)
+                    err(i, "unsupported instruction 'ptrtoint' outside direct List or Map slot")
                 listPacks.add(r)
             }
             for (i in insts.filter { it.op == "inttoptr" }) {
@@ -444,9 +473,9 @@ class CilBackend(ir: String) {
                 val name = localName(operand.v) ?: err(i, "unsupported instruction 'inttoptr'")
                 val source = definitions[name] ?: err(i, "unsupported instruction 'inttoptr'")
                 if (i.ty !== PtrT || !same(operand.t, IntT(64)) || source.op != "call" ||
-                    callName(source) !in listOf("rt_list_get", "rt_list_set") ||
+                    callName(source) !in unpackedSlots ||
                     uses[name].orEmpty().size != 1 || uses[name].orEmpty().any { (u, n) -> u.op != "inttoptr" || n != 0 })
-                    err(i, "unsupported instruction 'inttoptr' outside direct List slot")
+                    err(i, "unsupported instruction 'inttoptr' outside direct List or Map slot")
                 listUnpacks.add(name)
             }
             for (i in insts.filter { callName(it) == "rt_list_set" }) {
@@ -619,6 +648,16 @@ class CilBackend(ir: String) {
             emit("printstr")
         }
         private fun mem(op: String) { usesMemory = true; emit(op) }
+        private fun elementRelease(v: LValue, i: Inst): String = when (v) {
+            is CSpecial -> if (v.spelling == "null") "scalar" else err(i, "unsupported element release callback")
+            is GlobalRef -> when (v.name) {
+                "rt_str_release" -> "string"
+                "rt_list_release" -> "list"
+                "rt_map_release" -> "map"
+                else -> if (classRelease(v.name)) "object" else err(i, "unsupported element release callback ${v.name}")
+            }
+            else -> err(i, "unsupported element release callback")
+        }
         private fun memoryType(t: LType, i: Inst): String = this@CilBackend.memoryType(t) { err(i, it) }
         private fun directAlloca(v: TV): Boolean {
             val name = (v.v as? Local)?.name ?: return false
@@ -733,12 +772,14 @@ class CilBackend(ir: String) {
                 "rt_list_new" -> {
                     if (i.ty !== PtrT || i.ops.size != 1 || i.ops[0].t !== PtrT)
                         err(i, "bad List allocation signature")
-                    val callback = i.ops[0].v
-                    when {
-                        callback is CSpecial && callback.spelling == "null" -> mem("memlistnewscalar")
-                        callback is GlobalRef && callback.name == "rt_str_release" -> mem("memlistnewstring")
+                    mem(when (elementRelease(i.ops[0].v, i)) {
+                        "scalar" -> "memlistnewscalar"
+                        "string" -> "memlistnewstring"
+                        "object" -> "memlistnewobject"
+                        "list" -> "memlistnewlist"
+                        "map" -> "memlistnewmap"
                         else -> err(i, "unsupported List element release callback")
-                    }
+                    })
                 }
                 "rt_list_add" -> runtime(i, if (localName(i.ops.getOrNull(1)?.v ?: err(i, "bad List add signature")) in listPacks)
                     "memlistaddstring" else "memlistaddscalar", VoidT, PtrT, IntT(64))
@@ -746,8 +787,43 @@ class CilBackend(ir: String) {
                     IntT(64), PtrT, IntT(64))
                 "rt_list_set" -> runtime(i, if (i.res in listUnpacks) "memlistsetstring" else "memlistsetscalar",
                     IntT(64), PtrT, IntT(64), IntT(64))
+                "rt_list_remove_at" -> runtime(i, "memlistremoveat", IntT(64), PtrT, IntT(64))
                 "rt_list_size" -> runtime(i, "memlistsize", IntT(64), PtrT)
                 "rt_list_release" -> runtime(i, "memlistrelease", VoidT, PtrT)
+                "rt_map_new" -> runtime(i, "memmapnew", PtrT)
+                "rt_smap_new" -> runtime(i, "memsmapnew", PtrT)
+                "rt_map_with_vrel" -> {
+                    if (i.ty !== PtrT || i.ops.size != 2 || i.ops.any { it.t !== PtrT })
+                        err(i, "bad Map value release signature")
+                    // Same codes as LogicalMemory.MapValuesString/Object/List/Map.
+                    val kind = when (elementRelease(i.ops[1].v, i)) {
+                        "string" -> 1
+                        "object" -> 2
+                        "list" -> 3
+                        "map" -> 4
+                        else -> err(i, "unsupported Map value release callback")
+                    }
+                    load(i.ops[0], i)
+                    emit("ldc4 $kind")
+                    mem("memmapvalues")
+                }
+                "rt_map_put" -> runtime(i, "memmapput", VoidT, PtrT, IntT(64), IntT(64))
+                "rt_map_get" -> runtime(i, "memmapget", IntT(64), PtrT, IntT(64))
+                "rt_map_get_or" -> runtime(i, "memmapgetor", IntT(64), PtrT, IntT(64), IntT(64))
+                "rt_map_contains" -> runtime(i, "memmapcontains", IntT(32), PtrT, IntT(64))
+                "rt_map_size" -> runtime(i, "memmapsize", IntT(64), PtrT)
+                "rt_map_remove" -> runtime(i, "memmapremove", IntT(64), PtrT, IntT(64), IntT(64))
+                "rt_map_clear" -> runtime(i, "memmapclear", VoidT, PtrT)
+                "rt_map_end" -> runtime(i, "memmapend", IntT(64), PtrT)
+                "rt_map_live" -> runtime(i, "memmaplive", IntT(32), PtrT, IntT(64))
+                "rt_map_key_at" -> runtime(i, "memmapkeyat", IntT(64), PtrT, IntT(64))
+                "rt_map_val_at" -> runtime(i, "memmapvalat", IntT(64), PtrT, IntT(64))
+                "rt_map_release" -> runtime(i, "memmaprelease", VoidT, PtrT)
+                "rt_list_trav", "rt_list_release_untraced", "rt_list_trav_owned", "rt_list_release_owned",
+                "rt_list_retain_gc", "rt_list_own", "rt_list_hold", "rt_list_disown",
+                "rt_map_trav", "rt_map_release_untraced", "rt_map_trav_owned", "rt_map_release_owned",
+                "rt_map_retain_gc", "rt_map_own", "rt_map_hold", "rt_map_disown" ->
+                    err(i, "dotnet: collection cycle collection is not supported")
                 "rt_sb_new" -> runtime(i, "memsbnew", PtrT)
                 "rt_sb_str" -> runtime(i, "memsbstr", VoidT, PtrT, PtrT)
                 "rt_sb_i64" -> runtime(i, "memsbi64", VoidT, PtrT, IntT(64))
@@ -931,11 +1007,11 @@ class CilBackend(ir: String) {
                 }
                 "ptrtoint" -> {
                     if (i.res !in listPacks) err(i, "unsupported instruction 'ptrtoint'")
-                    load(i.ops.single(), i); mem("mempackstring"); save(i)
+                    load(i.ops.single(), i); mem("mempackref"); save(i)
                 }
                 "inttoptr" -> {
                     if (localName(i.ops.single().v) !in listUnpacks) err(i, "unsupported instruction 'inttoptr'")
-                    load(i.ops.single(), i); mem("memunpackstring"); save(i)
+                    load(i.ops.single(), i); mem("memunpackref"); save(i)
                 }
                 "call" -> call(i)
                 "select" -> {
