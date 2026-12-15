@@ -22,12 +22,27 @@ static class MetaTypes
         foreach (var handle in reader.MethodDefinitions)
         {
             var method = reader.GetMethodDefinition(handle);
-            Console.WriteLine($"method {reader.GetString(method.Name)} {Convert.ToHexString(reader.GetBlobBytes(method.Signature))}");
+            var vis = (method.Attributes & MethodAttributes.MemberAccessMask) == MethodAttributes.Public ? "public" : "assembly";
+            Console.WriteLine($"method {vis} {reader.GetString(method.Name)} {Convert.ToHexString(reader.GetBlobBytes(method.Signature))}");
             if ((method.Attributes & MethodAttributes.PinvokeImpl) != 0)
             {
                 Console.Error.WriteLine("pinvoke");
                 return 1;
             }
+        }
+        foreach (var handle in reader.AssemblyReferences)
+        {
+            var asm = reader.GetAssemblyReference(handle);
+            if (asm.PublicKeyOrToken.IsNil) continue;
+            var token = Convert.ToHexString(reader.GetBlobBytes(asm.PublicKeyOrToken)).ToLowerInvariant();
+            Console.WriteLine($"assemblyref {reader.GetString(asm.Name)} {asm.Version} {token}");
+        }
+        foreach (var handle in reader.MemberReferences)
+        {
+            var member = reader.GetMemberReference(handle);
+            if (member.Parent.Kind != HandleKind.TypeReference) continue;
+            var type = reader.GetTypeReference((TypeReferenceHandle)member.Parent);
+            Console.WriteLine($"memberref {reader.GetString(type.Namespace)}.{reader.GetString(type.Name)}.{reader.GetString(member.Name)}");
         }
         foreach (var handle in reader.TypeDefinitions)
         {

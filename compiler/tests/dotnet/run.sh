@@ -13,13 +13,16 @@ for fixture in scalar signed cfg numeric globals heap; do
     dotnet "$tmp/$fixture.dll" > "$tmp/$fixture.out"
     diff -u "$root/compiler/tests/dotnet/$fixture.out" "$tmp/$fixture.out"
     test -s "$tmp/$fixture.runtimeconfig.json"
+    test -s "$tmp/$fixture.deps.json"
     # Real PE header; CLR execution above checks the actual managed entry point.
     test "$(head -c2 "$tmp/$fixture.dll")" = MZ
 done
 # Only the memory-bearing fixture needs a managed helper DLL. Validate that
-# three published files alone work from another directory (no .deps/build files).
+# the DLL, runtimeconfig and helper alone work from another directory. The
+# dependency manifest is published beside them and is not required to launch.
 runtimes=("$tmp"/ZKotlin.Runtime.*.dll)
 test "${#runtimes[@]}" -eq 1 && test -f "${runtimes[0]}"
+test -s "$tmp/heap.deps.json"
 mkdir "$tmp/clean"
 cp "$tmp/heap.dll" "$tmp/heap.runtimeconfig.json" "${runtimes[0]}" "$tmp/clean/"
 (cd /; dotnet "$tmp/clean/heap.dll") > "$tmp/clean/heap.out"
@@ -113,6 +116,55 @@ fi
 test "$(head -c2 "$tmp/coro.dll")" = MZ
 test "$(head -c2 "$tmp/exc.dll")" = MZ
 test -s "$tmp/exc.runtimeconfig.json"
+# Public exports, approved BCL member refs, and a byte-identical second compile.
+"$nkc" --target dotnet "$root/compiler/tests/dotnet/interop.kt" -o "$tmp/interop.dll"
+dotnet "$tmp/interop.dll" > "$tmp/interop.out"
+diff -u "$root/compiler/tests/dotnet/interop.out" "$tmp/interop.out"
+before="$(find "$tmp" -name 'ZKotlin.Runtime.*.dll' | wc -l)"
+mkdir "$tmp/again"
+"$nkc" --target dotnet "$root/compiler/tests/dotnet/interop.kt" -o "$tmp/again/interop.dll"
+after="$(find "$tmp" -name 'ZKotlin.Runtime.*.dll' | wc -l)"
+test "$before" = "$after"
+cmp "$tmp/interop.dll" "$tmp/again/interop.dll"
+cmp "$tmp/interop.runtimeconfig.json" "$tmp/again/interop.runtimeconfig.json"
+cmp "$tmp/interop.deps.json" "$tmp/again/interop.deps.json"
+grep -q '"tfm":"net10.0"' "$tmp/interop.runtimeconfig.json"
+grep -q '"name":"Microsoft.NETCore.App","version":"10.0.0"' "$tmp/interop.runtimeconfig.json"
+grep -q '.NETCoreApp,Version=v10.0' "$tmp/interop.deps.json"
+grep -q '"interop.dll"' "$tmp/interop.deps.json"
+grep -q 'ZKotlinProgram/1.0.0' "$tmp/interop.deps.json"
+if grep -q 'ZKotlin.Runtime' "$tmp/interop.deps.json"; then echo "scalar manifest names a private runtime" >&2; exit 1; fi
+dotnet "$tmp/meta/MetaTypes.dll" "$tmp/interop.dll" > "$tmp/interop.types"
+answers="$(grep -c 'method public answer ' "$tmp/interop.types" || true)"
+test "$answers" -eq 2 || { echo "expected 2 public answer methods, got $answers" >&2; exit 1; }
+grep -q 'method public unused ' "$tmp/interop.types"
+grep -q 'method assembly zk.' "$tmp/interop.types"
+if grep -q 'method public zk.' "$tmp/interop.types"; then echo "compiler method is public" >&2; exit 1; fi
+grep -q 'assemblyref System.Runtime 10.0.0.0 b03f5f7f11d50a3a' "$tmp/interop.types"
+grep -q 'assemblyref System.Console 10.0.0.0 b03f5f7f11d50a3a' "$tmp/interop.types"
+absrefs="$(grep -c 'memberref System.Math.Abs' "$tmp/interop.types" || true)"
+test "$absrefs" -eq 2 || { echo "expected 2 System.Math.Abs refs, got $absrefs" >&2; exit 1; }
+dotnet build "$root/compiler/tests/dotnet/call/CallExport.csproj" --configuration Release \
+    --disable-build-servers --nologo --artifacts-path "$tmp/call-artifacts" -o "$tmp/call" \
+    -p:KotlinDll="$tmp/interop.dll" >"$tmp/call-build.out"
+dotnet "$tmp/call/CallExport.dll" "$tmp/interop.dll" >"$tmp/call.out"
+test ! -s "$tmp/call.out"
+# A mismatched allowlist signature is not an import, and it publishes nothing.
+cat > "$tmp/bad-abs.kt" <<'EOF'
+external fun System_Math_Abs(n: Long): Long
+fun main() { println(System_Math_Abs(-1)) }
+EOF
+if "$nkc" --target dotnet "$tmp/bad-abs.kt" -o "$tmp/bad-abs.dll" >"$tmp/bad-abs.out" 2>"$tmp/bad-abs.err"; then
+    echo "mismatched BCL signature accepted" >&2; exit 1
+fi
+test ! -e "$tmp/bad-abs.dll" && test ! -e "$tmp/bad-abs.runtimeconfig.json" && test ! -e "$tmp/bad-abs.deps.json"
+grep -q 'not an approved .NET API' "$tmp/bad-abs.err"
+printf 'existing\n' > "$tmp/held.deps.json"
+if "$nkc" --target dotnet "$root/compiler/tests/dotnet/interop.kt" -o "$tmp/held.dll" >"$tmp/held.out" 2>"$tmp/held.err"; then
+    echo "existing dependency manifest overwritten" >&2; exit 1
+fi
+test "$(cat "$tmp/held.deps.json")" = existing
+test ! -e "$tmp/held.dll" && test ! -e "$tmp/held.runtimeconfig.json"
 # Native Char output preserves the raw three UTF-8 bytes of a surrogate
 # code unit; source String literal encoding separately replaces invalid units.
 cat > "$tmp/rawchar.kt" <<'EOF'
@@ -301,7 +353,7 @@ printf 'external fun unsupportedNative(): Int\nfun main() { println(unsupportedN
 if "$nkc" --target dotnet "$tmp/unsupported.kt" -o "$tmp/bad.dll" >"$tmp/bad.out" 2>"$tmp/bad.err"; then
     echo "unsupported native call accepted" >&2; exit 1
 fi
-test ! -e "$tmp/bad.dll" && test ! -e "$tmp/bad.runtimeconfig.json"
+test ! -e "$tmp/bad.dll" && test ! -e "$tmp/bad.runtimeconfig.json" && test ! -e "$tmp/bad.deps.json"
 grep -q 'dotnet:' "$tmp/bad.err"
 printf 'existing\n' > "$tmp/existing.dll"
 if "$nkc" --target dotnet "$root/compiler/tests/dotnet/scalar.kt" -o "$tmp/existing.dll" >"$tmp/existing.out" 2>"$tmp/existing.err"; then
@@ -309,6 +361,7 @@ if "$nkc" --target dotnet "$root/compiler/tests/dotnet/scalar.kt" -o "$tmp/exist
 fi
 test "$(cat "$tmp/existing.dll")" = existing
 test ! -e "$tmp/existing.runtimeconfig.json"
+test ! -e "$tmp/existing.deps.json"
 # Reduced upstream tests. The files under compiler/tests/upstream stay byte-for-byte unmodified;
 # box() tests get a main only on the temporary copy.
 up="$root/compiler/tests/upstream/box/box"
@@ -346,4 +399,4 @@ for rel in "${reduced[@]}"; do
     got="$(tr -d '\r' < "$dir/out")"
     test "$got" = "OK" || { echo "upstream $rel printed [$got]" >&2; exit 1; }
 done
-echo "PASS .NET CLR PE, primitive arrays, exceptions, classes, generics, closures, collections, coroutines and unsupported native call"
+echo "PASS .NET CLR PE, primitive arrays, exceptions, classes, generics, closures, collections, coroutines, exports and approved BCL calls"

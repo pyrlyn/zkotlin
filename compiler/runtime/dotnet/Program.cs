@@ -2,6 +2,7 @@
 // CIL, metadata and a portable managed PE using System.Reflection.Metadata.
 using System.Globalization;
 using System.Reflection;
+using System.Security.Cryptography;
 using System.Reflection.Metadata;
 using System.Reflection.Metadata.Ecma335;
 using System.Reflection.PortableExecutable;
@@ -9,7 +10,7 @@ using System.Text;
 
 static class CilAssembler
 {
-    record Method(int Id, string Name, string Ret, string[] Args, string[] Locals, List<string[]> Code);
+    record Method(int Id, string Visibility, string Name, string Ret, string[] Args, string[] Locals, List<string[]> Code);
     record Module(bool UsesMemory, List<string> Klasses, List<string> Fields, List<Method> Methods);
     record RuntimeCall(string Name, string Ret, params string[] Args);
     static readonly Dictionary<string, RuntimeCall> MemoryCalls = new() {
@@ -161,15 +162,23 @@ static class CilAssembler
                 if (w[2] is not ("i4" or "i8" or "r4" or "r8" or "ptr")) throw new InvalidDataException("bad field type");
                 fields.Add(w[2]);
             } else if (w[0] == "method") {
-                if (cur != null || w.Length != 6 || N(w[1]) != methods.Count) throw new InvalidDataException("bad method header");
-                cur = new Method(N(w[1]), w[2], w[3], Types(w[4]), Types(w[5]), []);
+                if (cur != null || w.Length != 7 || N(w[1]) != methods.Count) throw new InvalidDataException("bad method header");
+                if (w[2] is not ("public" or "assembly")) throw new InvalidDataException("bad method visibility " + w[2]);
+                cur = new Method(N(w[1]), w[2], w[3], w[4], Types(w[5]), Types(w[6]), []);
             } else if (w[0] == "end") {
                 methods.Add(cur ?? throw new InvalidDataException("orphan end"));
                 cur = null;
             } else (cur ?? throw new InvalidDataException("orphan instruction")).Code.Add(w);
         }
-        if (cur != null || methods.Count == 0 || methods[0].Ret != "void" || methods[0].Args.Length != 0)
+        if (cur != null || methods.Count == 0 || methods[0].Id != 0 || methods[0].Visibility != "public" ||
+            methods[0].Name != "Main" || methods[0].Ret != "void" || methods[0].Args.Length != 0)
             throw new InvalidDataException("bad entry point");
+        var seen = new HashSet<string>();
+        foreach (var m in methods) {
+            if (m.Visibility != "public") continue;
+            if (!seen.Add(m.Name + "\0" + m.Ret + "\0" + string.Join(",", m.Args)))
+                throw new InvalidDataException("duplicate public method " + m.Name);
+        }
         return new Module(memory, klasses, fields, methods);
     }
     // The lowering deliberately has an empty evaluation stack at every label and
@@ -213,6 +222,12 @@ static class CilAssembler
                     var callee = methods[N(w[1])];
                     for (int j = callee.Args.Length - 1; j >= 0; --j) Expect(callee.Args[j]);
                     if (callee.Ret != "void") Push(callee.Ret);
+                    break;
+                case "bcl":
+                    if (w.Length != 2 || !BclCalls.TryGetValue(w[1], out var bcl))
+                        throw new InvalidDataException("unknown BCL call " + (w.Length > 1 ? w[1] : ""));
+                    for (int j = bcl.Args.Length - 1; j >= 0; --j) Expect(bcl.Args[j]);
+                    if (bcl.Ret != "void") Push(bcl.Ret);
                     break;
                 case "printi8": Expect("i8"); break;
                 case "printstr": Expect("str"); break;
@@ -266,22 +281,30 @@ static class CilAssembler
         if (args.Length is not (2 or 3)) return 2;
         try {
             var module = Read(args[0]);
+            var mvid = new Guid(SHA256.HashData(File.ReadAllBytes(args[0])).AsSpan(0, 16));
             string? runtime = args.Length == 3 ? args[2] : null;
             if (module.UsesMemory != (runtime != null)) throw new InvalidDataException("memory runtime identity mismatch");
             if (runtime != null && (!runtime.StartsWith("ZKotlin.Runtime.", StringComparison.Ordinal) ||
                 runtime.Length <= 16 || runtime.Skip(16).Any(c => !char.IsAsciiLetterOrDigit(c))))
                 throw new InvalidDataException("invalid memory runtime identity");
-            Write(module, args[1], runtime); return 0;
+            Write(module, args[1], runtime, mvid); return 0;
         }
         catch (Exception e) { Console.Error.WriteLine("dotnet CIL assembly: " + e.Message); return 1; }
     }
-    static void Write(Module module, string output, string? runtime)
+    // The explicit framework surface. Anything else, including PInvoke, stays rejected.
+    static readonly Dictionary<string, RuntimeCall> BclCalls = new()
+    {
+        ["abs.i4"] = new("Abs", "i4", "i4"),
+        ["abs.i8"] = new("Abs", "i8", "i8"),
+    };
+    static void Write(Module module, string output, string? runtime, Guid mvid)
     {
         var methods = module.Methods;
         var fields = module.Fields;
         var md = new MetadataBuilder();
         string asm = "ZKotlinProgram";
-        md.AddModule(0, md.GetOrAddString(asm + ".dll"), md.GetOrAddGuid(Guid.NewGuid()), default, default);
+        // The module id is the CIL text, so two assemblies of one program match byte for byte.
+        md.AddModule(0, md.GetOrAddString(asm + ".dll"), md.GetOrAddGuid(mvid), default, default);
         md.AddAssembly(md.GetOrAddString(asm), new Version(1,0,0,0), default, default, (AssemblyFlags)0, AssemblyHashAlgorithm.None);
         // Compile against the framework facade identities installed with the SDK; their
         // public-key token is the Microsoft .NET contract token (b03f5f7f11d50a3a).
@@ -299,6 +322,12 @@ static class CilAssembler
             r => r.Void(), p => p.AddParameter().Type().String());
         var arithmeticCtor = md.AddMemberReference(arithmetic, md.GetOrAddString(".ctor"), md.GetOrAddBlob(constructorSig));
         var newline = md.AddMemberReference(console, md.GetOrAddString("WriteLine"), Sig(md, "void", []));
+        var math = md.AddTypeReference(sys, md.GetOrAddString("System"), md.GetOrAddString("Math"));
+        var bclMembers = new Dictionary<string, MemberReferenceHandle>();
+        foreach (var token in new[] { "abs.i4", "abs.i8" }) {
+            var call = BclCalls[token];
+            bclMembers.Add(token, md.AddMemberReference(math, md.GetOrAddString(call.Name), Sig(md, call.Ret, call.Args)));
+        }
         for (int index = 0; index < fields.Count; index++) {
             var sig = new BlobBuilder();
             Type(new BlobEncoder(sig).FieldSignature(), fields[index]);
@@ -366,6 +395,10 @@ static class CilAssembler
                     case "call":
                         var id = N(w[1]); if (id < 0 || id >= methods.Count) throw new InvalidDataException("bad method reference");
                         il.Call(MetadataTokens.MethodDefinitionHandle(id + 1)); break;
+                    case "bcl":
+                        if (w.Length != 2 || !bclMembers.TryGetValue(w[1], out var bcl))
+                            throw new InvalidDataException("unknown BCL call " + (w.Length > 1 ? w[1] : ""));
+                        il.Call(bcl); break;
                     case "objrel":
                         if (objectReleaseCtor.IsNil || setObjectReleaser.IsNil) throw new InvalidDataException("object releaser without memory runtime");
                         int rel = N(w[1]); if (rel < 0 || rel >= methods.Count) throw new InvalidDataException("bad object releaser");
@@ -412,7 +445,8 @@ static class CilAssembler
             int maxStack = StackDepth(m, methods, fields);
             foreach (var word in m.Code) if (word[0] == "objrel") { maxStack = Math.Max(maxStack, 2); break; }
             int offset = writer.AddMethodBody(il, maxStack, localSig, MethodBodyAttributes.InitLocals);
-            md.AddMethodDefinition(MethodAttributes.Public | MethodAttributes.Static | MethodAttributes.HideBySig,
+            var access = m.Visibility == "public" ? MethodAttributes.Public : MethodAttributes.Assembly;
+            md.AddMethodDefinition(access | MethodAttributes.Static | MethodAttributes.HideBySig,
                 MethodImplAttributes.IL | MethodImplAttributes.Managed, md.GetOrAddString(m.Name), Sig(md, m.Ret, m.Args),
                 offset, MetadataTokens.ParameterHandle(1));
         }
@@ -428,7 +462,11 @@ static class CilAssembler
         var pe = new ManagedPEBuilder(new PEHeaderBuilder(imageCharacteristics: Characteristics.ExecutableImage | Characteristics.Dll),
             new MetadataRootBuilder(md), body, entryPoint: MetadataTokens.MethodDefinitionHandle(1), flags: CorFlags.ILOnly);
         var blob = new BlobBuilder(); pe.Serialize(blob);
+        // The COFF timestamp is the wall clock. Zero it so the image depends only on the CIL.
+        var bytes = blob.ToArray();
+        int lfanew = BitConverter.ToInt32(bytes, 0x3C);
+        bytes[lfanew + 8] = bytes[lfanew + 9] = bytes[lfanew + 10] = bytes[lfanew + 11] = 0;
         using var stream = new FileStream(output, FileMode.CreateNew, FileAccess.Write);
-        blob.WriteContentTo(stream);
+        stream.Write(bytes);
     }
 }
