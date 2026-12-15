@@ -362,7 +362,8 @@ class CilBackend(ir: String) {
             if (usesMemory) appendLine("memory")
             // Metadata names of class records. Values stay logical handles inside Program; these types have no fields.
             for (name in module.types.keys.filter { it.startsWith("C.") }.map { it.removePrefix("C.") }.sorted()) {
-                if (!name.matches(Regex("[A-Za-z_][A-Za-z0-9_.\$]*"))) fail("unsupported CLR type name $name")
+                // Closure, box and callable-reference classes keep the frontend's `$` prefix.
+                if (!name.matches(Regex("[A-Za-z_\$][A-Za-z0-9_.\$]*"))) fail("unsupported CLR type name $name")
                 appendLine("klass $name")
             }
             for ((idx, field) in fields.values.withIndex())

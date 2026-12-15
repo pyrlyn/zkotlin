@@ -121,8 +121,19 @@ a public pathname that may have been replaced. `-S` still emits the shared LLVM 
   the instance is not a CLI object and the assembly has no PInvoke. There is no separate switch:
   `--target dotnet` enables the record ABI and every other target keeps vtables.
 - Cycles between class records are not collected. `enum` `values()` and `entries` need an
-  object-element list and fail closed until collections land. Generic classes, closures and
-  `suspend` methods stay out of this slice. Custom exception classes stay rejected.
+  object-element list and fail closed until collections land. `suspend` methods stay out of
+  this slice. Custom exception classes stay rejected.
+- CLR07 keeps the shared frontend's monomorphization. There is no CLI generic and no
+  target-specific frontend copy. `Box<T>` becomes a concrete class such as `Box$Int`, and a
+  generic function is one instance per call. Closures are classes named `$Lam...` that
+  implement the function-type interface; a captured `var` is a `$Ref$T` box. A function-typed
+  call, a SAM wrapper (`Adder$Sam`) and a callable reference (`::f`, `String::length`,
+  `"hi"::plus`, recorded as `$PRef...`) compare the class id and call the concrete method,
+  the same way a virtual call does. On an earlier pass the dispatch table can be empty,
+  because those classes are discovered while the call is compiled; that pass is discarded.
+  Constructing a class with an unimplemented method is a compile error.
+  A finished program that reaches a call with no implementor panics. `inline` / `reified`
+  `is` and `as` are the concrete checks of the instance. Metadata type names may start with `$`.
   See the [managed memory ABI design](dotnet-memory.md).
   The translation rejects any unsupported reachable instruction or incompatible operand instead of
   silently emitting invalid code. Source-to-CIL debug mapping and wider standard-library formatting
@@ -136,8 +147,8 @@ regression tests still gate integration.
 ## Validation
 
 `compiler/tests/dotnet/run.sh` compiles Kotlin fixtures through the actual driver, launches the
-managed DLL with dotnet, checks scalar, CFG, numeric, scalar globals, explicit heap, pointer globals, all primitive array kinds, strings/Unicode/raw bytes, floating formatting, reference arrays/varargs, arithmetic-zero cases, source try/catch/finally and class dispatch, validates independent sidecar publication and clean-directory execution, and requires unsupported
-native calls and custom exception classes to fail without a DLL/sidecar. The class fixture is also checked with `System.Reflection.Metadata`: the Kotlin type names are present, those types have no fields or methods, and the assembly has no PInvoke. The success fixture
+managed DLL with dotnet, checks scalar, CFG, numeric, scalar globals, explicit heap, pointer globals, all primitive array kinds, strings/Unicode/raw bytes, floating formatting, reference arrays/varargs, arithmetic-zero cases, source try/catch/finally, class dispatch, monomorphized generics, closures, SAM and callable references, validates independent sidecar publication and clean-directory execution, and requires unsupported
+native calls and custom exception classes to fail without a DLL/sidecar. The class fixture and the generics fixture are also checked with `System.Reflection.Metadata`: the Kotlin type names are present (including `$Lam`, `$Ref` and `$PRef` classes), those types have no fields or methods, a second compile prints the same names, and the assembly has no PInvoke. A reduced set of unmodified upstream box tests is copied, given a temporary `main`, and must print `OK`. The success fixture
 is also compiled with the native backend (`--alloc malloc`) and the two stdouts must match.
 The Linux compiler CI lane installs .NET 10 and runs the tests
 without skipping unavailable CLR execution. The JVM testing lane separately uses .NET 10 to
@@ -160,7 +171,7 @@ The integrated K/N CLI and all four compiler CI jobs were later verified on the 
 [#268](https://github.com/pyrlyn/zkotlin/pull/268) ([CI](https://github.com/pyrlyn/zkotlin/actions/runs/47163223546));
 CLR01 was merged and #254 closed. CLR02 was also merged in [#269](https://github.com/pyrlyn/zkotlin/pull/269)
 ([CI](https://github.com/pyrlyn/zkotlin/actions/runs/47228340189)); #255 is closed. CLR03 was merged
-in [#270](https://github.com/pyrlyn/zkotlin/pull/270) ([CI](https://github.com/pyrlyn/zkotlin/actions/runs/47267788670)); #256 closed. CLR04 was merged in [#271](https://github.com/pyrlyn/zkotlin/pull/271); #257 is closed. CLR05 was merged in [#279](https://github.com/pyrlyn/zkotlin/pull/279); #258 is closed. CLR06 (#259) stays open until its pull request is merged. The #253 checkboxes for CLR05 and CLR06 are updated when each stage is merged.
+in [#270](https://github.com/pyrlyn/zkotlin/pull/270) ([CI](https://github.com/pyrlyn/zkotlin/actions/runs/47267788670)); #256 closed. CLR04 was merged in [#271](https://github.com/pyrlyn/zkotlin/pull/271); #257 is closed. CLR05 was merged in [#279](https://github.com/pyrlyn/zkotlin/pull/279); #258 is closed. CLR06 was merged in [#280](https://github.com/pyrlyn/zkotlin/pull/280); #259 is closed. The roadmap #253 remains open. CLR07 (#260) stays open until its pull request is merged.
 
 ## Stages
 

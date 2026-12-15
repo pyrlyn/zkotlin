@@ -3142,6 +3142,13 @@ class NativeBackend(internal val prog: Program, internal val genericClasses: Map
         }
         classes[n]?.let { ci ->
             val cd = classDecls.getValue(n)
+            // Dispatch targets can appear on a later pass, but a constructed class
+            // already has its inherited methods and interface defaults.
+            if (compilationContext.clrObjects) {
+                val missingMethod = ci.methods.keys.firstOrNull { it !in ci.impl }
+                    ?: ci.supers.firstNotNullOfOrNull { s -> ifaces[s]?.methods?.keys?.firstOrNull { it !in ci.impl } }
+                if (missingMethod != null) fail("no dotnet implementation of $missingMethod for $n")
+            }
             if (cd.hasCtorBody || clrPreludeException(n)) {
                 val all = excArgs(n, allArgs(e))
                 if (all.size != cd.ctorParams.size) fail("constructor $n expects ${cd.ctorParams.size} arguments")
@@ -4412,9 +4419,20 @@ class NativeBackend(internal val prog: Program, internal val genericClasses: Map
     /**
      * Virtual or interface call on the dotnet target: compare the receiver's class id and call the
      * concrete method directly. An unknown id is a compiler bug and aborts through [ClrObj.PANIC_DISPATCH].
+     * An empty table is not a compile error: a function type's closures, SAM wrappers and callable
+     * references are discovered later in the same pass, and that pass is discarded. The finished
+     * program panics if the call is reached and nothing implements it.
      */
     internal fun clrDispatch(recv: Val, sig: FunSig, n: String, args: List<Val>, targets: List<Pair<Long, String>>): Val {
-        if (targets.isEmpty()) fail("no dotnet implementation of $n for ${recv.t}")
+        if (targets.isEmpty()) {
+            emit("call void @rt_panic(ptr ${cstr(ClrObj.PANIC_DISPATCH)})")
+            emit("unreachable"); term = true
+            startBlock(label("disp.none"))
+            val defined = if (sig.ret == Ty.Unit || sig.ret == Ty.Nothing) Val("", Ty.Unit) else Val("undef", sig.ret, sig.ret.isRef)
+            args.forEach { releaseIfOwned(it) }
+            afterCall(listOf(recv))
+            return if (sig.ret == Ty.Nothing) neverReturns() else defined
+        }
         val id = emitT("load i64, ptr ${emitT("getelementptr i8, ptr ${recv.v}, i64 ${ClrObj.OFF_ID}")}")
         val join = label("disp.end")
         val incoming = ArrayList<Pair<String, String>>()

@@ -70,6 +70,23 @@ diff -u "$tmp/cls.types" "$tmp/repeat.types"
 for name in Animal Dog Maker Program Quiet Box Counter Host 'Host$Companion' Pt Color Boot Id; do
     grep -qx "$name" "$tmp/cls.types" || { echo "missing metadata type $name" >&2; exit 1; }
 done
+# Generics, closures, SAM and callable references. The shared frontend monomorphizes them;
+# stdout must match the native compiler on the same file.
+"$nkc" --no-opt --gc perceus --gc-runtime c --alloc malloc "$root/compiler/tests/dotnet/gen.kt" -o "$tmp/gen-native"
+"$tmp/gen-native" > "$tmp/gen-native.out"
+diff -u "$root/compiler/tests/dotnet/gen.out" "$tmp/gen-native.out"
+"$nkc" --target dotnet "$root/compiler/tests/dotnet/gen.kt" -o "$tmp/gen.dll"
+dotnet "$tmp/gen.dll" > "$tmp/gen.out"
+diff -u "$root/compiler/tests/dotnet/gen.out" "$tmp/gen.out"
+test "$(head -c2 "$tmp/gen.dll")" = MZ
+dotnet "$tmp/meta/MetaTypes.dll" "$tmp/gen.dll" > "$tmp/gen.types"
+"$nkc" --target dotnet "$root/compiler/tests/dotnet/gen.kt" -o "$tmp/gen-repeat.dll"
+dotnet "$tmp/meta/MetaTypes.dll" "$tmp/gen-repeat.dll" > "$tmp/gen-repeat.types"
+diff -u "$tmp/gen.types" "$tmp/gen-repeat.types"
+for name in 'Box$Int' 'Box$String' 'Adder$Sam' Holder Host '$Ref$Int' '$Ref$String' '$PRef$$Fn$String$Int'; do
+    grep -qx "$name" "$tmp/gen.types" || { echo "missing metadata type $name" >&2; exit 1; }
+done
+grep -q '^\$Lam' "$tmp/gen.types" || { echo "missing closure metadata type" >&2; exit 1; }
 test "$(head -c2 "$tmp/exc.dll")" = MZ
 test -s "$tmp/exc.runtimeconfig.json"
 # Native Char output preserves the raw three UTF-8 bytes of a surrogate
@@ -228,6 +245,25 @@ for fixture in class-overload interface-overload; do
     test ! -e "$tmp/$fixture.dll" && test ! -e "$tmp/$fixture.runtimeconfig.json"
     grep -q 'overloads are not supported: Sub.f' "$tmp/$fixture.err"
 done
+# Empty tables during closure discovery must not let incomplete objects reach the CLR.
+cat > "$tmp/missing-interface.kt" <<'EOF'
+interface Required { fun f(): Int }
+class Broken : Required
+fun use(r: Required): Int = r.f()
+fun main() { println(use(Broken())) }
+EOF
+cat > "$tmp/missing-abstract.kt" <<'EOF'
+abstract class Base { abstract fun f(): Int }
+fun main() { println(Base().f()) }
+EOF
+for fixture in missing-interface missing-abstract; do
+    if "$nkc" --target dotnet "$tmp/$fixture.kt" -o "$tmp/$fixture.dll" >"$tmp/$fixture.out" 2>"$tmp/$fixture.err"; then
+        echo "$fixture accepted" >&2; exit 1
+    fi
+    test ! -e "$tmp/$fixture.dll"
+    test ! -e "$tmp/$fixture.runtimeconfig.json"
+    grep -q 'no dotnet implementation of f' "$tmp/$fixture.err"
+done
 cat > "$tmp/enum-values.kt" <<'EOF'
 enum class Color { RED }
 fun main() { println(Color.values().size) }
@@ -249,4 +285,41 @@ if "$nkc" --target dotnet "$root/compiler/tests/dotnet/scalar.kt" -o "$tmp/exist
 fi
 test "$(cat "$tmp/existing.dll")" = existing
 test ! -e "$tmp/existing.runtimeconfig.json"
-echo "PASS .NET CLR PE, primitive arrays, exceptions, classes and unsupported native call"
+# Reduced upstream tests. The files under compiler/tests/upstream stay byte-for-byte unmodified;
+# box() tests get a main only on the temporary copy.
+up="$root/compiler/tests/upstream/box/box"
+reduced=(
+    closures/simplestClosure.kt
+    closures/simplestClosureAndBoxing.kt
+    closures/closureWithParameter.kt
+    closures/enclosingLocalVariable.kt
+    closures/enclosingThis.kt
+    closures/extensionClosure.kt
+    closures/recursiveClosure.kt
+    closures/localGenericFun.kt
+    closures/capturedLocalGenericFun.kt
+    directInvokeOptimization/simpleLambda.kt
+    directInvokeOptimization/samConversion.kt
+    lambda/lambda1.kt
+    lambda/lambda2.kt
+    fullValueClasses/inline.kt
+    callableReference/function/topLevelFromTopLevelUnitNoArgs.kt
+    callableReference/function/classMemberFromTopLevelStringNoArgs.kt
+    callableReference/function/extensionFromTopLevelStringNoArgs.kt
+)
+for rel in "${reduced[@]}"; do
+    base="$(basename "$rel" .kt)"
+    dir="$tmp/up-$base"
+    mkdir -p "$dir"
+    cp "$up/$rel" "$dir/src.kt"
+    if grep -q 'fun main(' "$dir/src.kt"; then
+        cp "$dir/src.kt" "$dir/t.kt"
+    else
+        { cat "$dir/src.kt"; printf '\nfun main() { println(box()) }\n'; } > "$dir/t.kt"
+    fi
+    "$nkc" --target dotnet "$dir/t.kt" -o "$dir/t.dll"
+    dotnet "$dir/t.dll" > "$dir/out"
+    got="$(tr -d '\r' < "$dir/out")"
+    test "$got" = "OK" || { echo "upstream $rel printed [$got]" >&2; exit 1; }
+done
+echo "PASS .NET CLR PE, primitive arrays, exceptions, classes, generics, closures and unsupported native call"
