@@ -149,6 +149,24 @@ dotnet build "$root/compiler/tests/dotnet/call/CallExport.csproj" --configuratio
     -p:KotlinDll="$tmp/interop.dll" >"$tmp/call-build.out"
 dotnet "$tmp/call/CallExport.dll" "$tmp/interop.dll" >"$tmp/call.out"
 test ! -s "$tmp/call.out"
+# A dependency key is a JSON string, including for output names with spaces and quotes.
+named='my "test".dll'
+"$nkc" --target dotnet "$root/compiler/tests/dotnet/interop.kt" -o "$tmp/$named"
+dotnet "$tmp/$named" > "$tmp/named.out"
+diff -u "$root/compiler/tests/dotnet/interop.out" "$tmp/named.out"
+# Boolean and Int both become CLI Int32. C# cannot overload on return type alone.
+cat > "$tmp/ambiguous.kt" <<'EOF'
+fun pick(x: Int): Int = x
+fun pick(x: Boolean): Long = if (x) 5L else 6L
+fun main() { println(pick(1)); println(pick(true)) }
+EOF
+if "$nkc" --target dotnet "$tmp/ambiguous.kt" -o "$tmp/ambiguous.dll" >"$tmp/ambiguous.out" 2>"$tmp/ambiguous.err"; then
+    echo "ambiguous export accepted" >&2; exit 1
+fi
+grep -q 'CLR export pick' "$tmp/ambiguous.err"
+test ! -e "$tmp/ambiguous.dll"
+test ! -e "$tmp/ambiguous.runtimeconfig.json"
+test ! -e "$tmp/ambiguous.deps.json"
 # A mismatched allowlist signature is not an import, and it publishes nothing.
 cat > "$tmp/bad-abs.kt" <<'EOF'
 external fun System_Math_Abs(n: Long): Long

@@ -6,14 +6,14 @@ import platform.posix.*
 import zkotlin.dotnet.CilBackend
 
 /** Scalar CLR lane requires the SDK only at build time, and the framework at run time. */
-internal fun linkDotnet(ir: String, output: String, runtime: String) {
+internal fun linkDotnet(ir: String, output: String, runtime: String, exports: Set<String>) {
     if (!output.endsWith(".dll")) throw CompileError("dotnet output must end in .dll")
     val config = output.removeSuffix(".dll") + ".runtimeconfig.json"
     val manifest = output.removeSuffix(".dll") + ".deps.json"
     if (access(output, F_OK) == 0 || access(config, F_OK) == 0 || access(manifest, F_OK) == 0)
         throw CompileError("dotnet output, runtimeconfig and dependency manifest paths must be unused")
     // Lower before running an external tool or publishing anything.
-    val protocol = CilBackend(ir).generate()
+    val protocol = CilBackend(ir, exports).generate()
     val usesMemory = protocol.lineSequence().any { it == "memory" }
     val dotnet = onPath("dotnet") ?: throw CompileError(".NET SDK 10 is required on PATH")
     val rt = runtime.substringBeforeLast('/', ".") + "/dotnet"
@@ -76,8 +76,13 @@ internal fun linkDotnet(ir: String, output: String, runtime: String) {
 
 /** Framework-dependent manifest. No NuGet packages; the private runtime is a file next to the DLL. */
 private fun dependencyManifest(dllName: String, memoryAssembly: String?): String {
-    if (!dllName.matches(Regex("[A-Za-z0-9._-]+\\.dll")))
-        throw CompileError("dotnet output name cannot be encoded in the dependency manifest")
+    val key = buildString {
+        for (c in dllName) when {
+            c == '"' || c == '\\' -> append('\\').append(c)
+            c.code < 32 -> append("\\u").append(c.code.toString(16).padStart(4, '0'))
+            else -> append(c)
+        }
+    }
     val dependencies = if (memoryAssembly == null) "" else "\"dependencies\":{\"$memoryAssembly\":\"1.0.0\"},"
     val memoryTarget = if (memoryAssembly == null) "" else
         ",\"$memoryAssembly/1.0.0\":{\"runtime\":{\"$memoryAssembly.dll\":{}}}"
@@ -85,6 +90,6 @@ private fun dependencyManifest(dllName: String, memoryAssembly: String?): String
         ",\"$memoryAssembly/1.0.0\":{\"type\":\"reference\",\"serviceable\":false,\"sha512\":\"\"}"
     return "{\"runtimeTarget\":{\"name\":\".NETCoreApp,Version=v10.0\",\"signature\":\"\"}," +
         "\"compilationOptions\":{}," +
-        "\"targets\":{\".NETCoreApp,Version=v10.0\":{\"ZKotlinProgram/1.0.0\":{$dependencies\"runtime\":{\"$dllName\":{}}}$memoryTarget}}," +
+        "\"targets\":{\".NETCoreApp,Version=v10.0\":{\"ZKotlinProgram/1.0.0\":{$dependencies\"runtime\":{\"$key\":{}}}$memoryTarget}}," +
         "\"libraries\":{\"ZKotlinProgram/1.0.0\":{\"type\":\"project\",\"serviceable\":false,\"sha512\":\"\"}$memoryLib}}\n"
 }

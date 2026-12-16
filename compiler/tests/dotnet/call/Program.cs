@@ -3,8 +3,6 @@ using System.Linq;
 using System.Reflection;
 
 // Loads the Kotlin assembly by path and calls its public exports.
-// SignatureCheck is what makes a missing or mistyped export fail this C# build;
-// it is not invoked, so the host does not have to resolve that reference up front.
 static class CallExport
 {
     static int Main(string[] args)
@@ -18,6 +16,9 @@ static class CallExport
         if (program.GetMethods(flags).Any(m => m.Name.StartsWith("zk."))) return 5;
         var hidden = BindingFlags.NonPublic | BindingFlags.Static | BindingFlags.DeclaredOnly;
         if (!program.GetMethods(hidden).Any(m => m.Name.StartsWith("zk."))) return 6;
+        if (!SignatureCheck.Touch()) throw new Exception("uninitialized or reset globals");
+        if (program.GetMethod("helper", flags) != null || program.GetMethod("answer", new[] { typeof(long) }) != null)
+            throw new Exception("non-public declaration exported");
         return 0;
     }
 
@@ -33,5 +34,8 @@ static class CallExport
 
 static class SignatureCheck
 {
-    static int Touch() => Program.answer() + Program.answer(0) + Program.unused();
+    // Resolve the compiled reference only after LoadFrom has loaded the DLL.
+    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
+    public static bool Touch() => Program.next() == 41 && Program.next() == 42 &&
+        Program.answer() == 42 && Program.answer(0) == 1 && Program.unused() == 5;
 }

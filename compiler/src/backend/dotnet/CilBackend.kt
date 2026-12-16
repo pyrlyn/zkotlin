@@ -11,7 +11,7 @@ import zkotlin.jvm.*
  * stack is empty at instruction/block boundaries.
  * The textual protocol is an internal CIL instruction stream, not C# source.
  */
-class CilBackend(ir: String) {
+class CilBackend(ir: String, private val exports: Set<String>? = null) {
     private val module = try { IrParser(ir, distinguishZero = true, strictMemory = true).parse() } catch (e: CompileError) {
         throw CompileError("dotnet: ${e.message}")
     }
@@ -23,7 +23,7 @@ class CilBackend(ir: String) {
     private val fieldIds = HashMap<String, Int>()
     private val logicalGlobals = linkedSetOf<String>()
     private var usesMemory = false
-    // Method id of @reld.Any when a list or map releases class elements. Main installs it before init.
+    // Method id of @reld.Any when a list or map releases class elements. The type initializer installs it before init.
     private var objectReleaser: Int? = null
     // Suspend functions lowered to heap frames. Their handles cross the Long ABI through ptrtoint.
     private var coroInits: Set<String> = emptySet()
@@ -364,6 +364,7 @@ class CilBackend(ir: String) {
 
     /** Kotlin top-level name, or null when the function stays an assembly-only method. */
     private fun cliExport(name: String): String? {
+        if (exports != null && name.removePrefix("k.") !in exports) return null
         val ident = exportName.matchEntire(name)?.groupValues?.get(1) ?: return null
         if (ident == "main" || ident == "uncaught" || ident in bclImports) return null
         return ident
@@ -376,6 +377,9 @@ class CilBackend(ir: String) {
 
     private fun approvedBcl(name: String, i: Inst): String? {
         val spec = bclImports[name] ?: return null
+        val decl = module.funcs[name] ?: return null
+        if (decl.varargs || !same(spec.ret, decl.ret) || decl.params.size != spec.params.size ||
+            !spec.params.zip(decl.params).all { same(it.first, it.second) }) return null
         if (!same(spec.ret, i.ty) || i.ops.size != spec.params.size) return null
         if (!spec.params.zip(i.ops).all { same(it.first, it.second.t) }) return null
         return spec.token
@@ -394,9 +398,6 @@ class CilBackend(ir: String) {
             if (module.funcs["reld.Any"]?.isDecl != false) fail("object collections need @reld.Any")
             objectReleaser = id("reld.Any")
         }
-        // The CLR entry calls the same initializer then source-level main as the native entry.
-        // When the program can catch, k.uncaught runs after initialization and after main and
-        // turns a pending record into a real CLR exception. Argv/leak-check stay out of this ABI.
         classifyGlobals()
         var n = 0
         while (n < methods.size) {
@@ -416,6 +417,13 @@ class CilBackend(ir: String) {
             for ((idx, field) in fields.values.withIndex())
                 appendLine("field $idx ${if (field.logical) "ptr" else ty(field.g.ty)}")
             appendLine("method 0 public Main void - -")
+            appendLine("call ${id("k.main")}")
+            if (module.funcs["k.uncaught"]?.isDecl == false) appendLine("call ${id("k.uncaught")}")
+            appendLine("ret")
+            appendLine("end")
+            append(lowered.joinToString(""))
+            // The first call can be a C# export. Run initialization once, before any static method.
+            appendLine("method ${methods.size + 1} assembly .cctor void - -")
             objectReleaser?.let {
                 if (!usesMemory) fail("object releaser without memory runtime")
                 appendLine("objrel $it")
@@ -440,11 +448,8 @@ class CilBackend(ir: String) {
             }
             appendLine("call ${id("k.init.globals")}")
             if (module.funcs["k.uncaught"]?.isDecl == false) appendLine("call ${id("k.uncaught")}")
-            appendLine("call ${id("k.main")}")
-            if (module.funcs["k.uncaught"]?.isDecl == false) appendLine("call ${id("k.uncaught")}")
             appendLine("ret")
             appendLine("end")
-            append(lowered.joinToString(""))
         }
     }
 
@@ -1217,7 +1222,8 @@ class CilBackend(ir: String) {
             val cli = cliExport(f.name)
             val vis = if (cli == null) "assembly" else "public"
             val meta = cli ?: "zk.$methodId"
-            if (cli != null) noteExport(cli, "${ty(f.ret)} ${types(f.params)}")
+            // Handles are Int64 in metadata. C# cannot disambiguate by return type.
+            if (cli != null) noteExport(cli, types(f.params).replace("ptr", "i8"))
             return "method $methodId $vis $meta ${ty(f.ret)} ${types(f.params)} ${types(locals)}\n$code" + "end\n"
         }
     }

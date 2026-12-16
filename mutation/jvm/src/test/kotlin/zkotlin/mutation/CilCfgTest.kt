@@ -76,6 +76,14 @@ class CilCfgTest {
     """.trimIndent()).generate()
 
     @Test
+    fun approvedCallMustMatchDeclaration() {
+        val error = assertThrows(CompileError::class.java) {
+            lower("entry:\n  %n = call i32 @System_Math_Abs(i32 -1)\n  ret void", "declare i64 @System_Math_Abs(i64)")
+        }
+        assertTrue(error.message.orEmpty().contains("not an approved .NET API"))
+    }
+
+    @Test
     fun coroutinePreservesValueUsedOnlyByPhiAfterResume() {
         val cil = lower("""
             entry:

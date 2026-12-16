@@ -23,12 +23,12 @@ bin/zkotlinc --target dotnet compiler/tests/dotnet/scalar.kt -o ./scalar.dll
 dotnet ./scalar.dll
 ```
 
-The output and matching `scalar.runtimeconfig.json` must not already exist in this prototype:
-both names are created exclusively. Temporary assembler project/build artifacts are private to the
-invocation and disposed after completion. The fresh two-file publication is not a production
+The output, `scalar.runtimeconfig.json` and `scalar.deps.json` must all have unused paths.
+The compiler creates each file exclusively. Temporary assembler project/build artifacts are private to the
+invocation and disposed after completion. Publication is not a production
 transaction across a crash; failure before publication (including unsupported lowering) creates no
 DLL or sidecar. If a concurrent writer claims the DLL pathname between exclusive publication
-of its sidecar and DLL, the newly created sidecar is deliberately retained rather than deleting
+of the sidecars and DLL, the newly created sidecars are deliberately retained rather than deleting
 a public pathname that may have been replaced. `-S` still emits the shared LLVM IR rather than CIL. Native collector/linking,
 `--minify`, optimization-tool and debug/emit options are not supported in this first CLR lane.
 `bin/zkotlinc` bypasses native GC setup for the dotnet target.
@@ -156,9 +156,12 @@ a public pathname that may have been replaced. `-S` still emits the shared LLVM 
   `delay` advances a virtual clock. An atomic or volatile load or store is the plain access.
   Compare-exchange, an atomic read-modify-write and a fence stay rejected. The frame is not a
   second garbage collector; retain and release in the IR stay as they are.
-- CLR10 publishes the program as assembly `ZKotlinProgram` 1.0.0.0. A top-level function the program
-  reaches is a public static method on `Program` (overloads share the Kotlin name and differ by
-  signature). Compiler methods stay assembly-visible. `external fun
+- CLR10 publishes the program as assembly `ZKotlinProgram` 1.0.0.0. Reachable public top-level functions
+  become static methods on `Program` (`ZKotlin.Program` if Kotlin defines a class named `Program`).
+  The type initializer sets up globals once, even when a C# caller invokes an export before `Main`.
+  Overloads share the Kotlin name and must have distinct CLI parameter types. The compiler rejects
+  ambiguous exports, including methods differing only by return type. Private and internal
+  functions and compiler helpers stay assembly-visible. `external fun
   System_Math_Abs` and `System_Math_AbsLong` are MemberRefs to `System.Math.Abs` on `System.Runtime`
   10.0.0.0; any other external function is rejected and no PInvoke is emitted. The module id is a
   hash of the CIL, so a program that does not use the private memory runtime publishes byte-identical

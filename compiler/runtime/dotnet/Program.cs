@@ -176,7 +176,7 @@ static class CilAssembler
         var seen = new HashSet<string>();
         foreach (var m in methods) {
             if (m.Visibility != "public") continue;
-            if (!seen.Add(m.Name + "\0" + m.Ret + "\0" + string.Join(",", m.Args)))
+            if (!seen.Add(m.Name + "\0" + string.Join(",", m.Args.Select(t => t == "ptr" ? "i8" : t))))
                 throw new InvalidDataException("duplicate public method " + m.Name);
         }
         return new Module(memory, klasses, fields, methods);
@@ -446,6 +446,8 @@ static class CilAssembler
             foreach (var word in m.Code) if (word[0] == "objrel") { maxStack = Math.Max(maxStack, 2); break; }
             int offset = writer.AddMethodBody(il, maxStack, localSig, MethodBodyAttributes.InitLocals);
             var access = m.Visibility == "public" ? MethodAttributes.Public : MethodAttributes.Assembly;
+            if (m.Name == ".cctor")
+                access = MethodAttributes.Private | MethodAttributes.SpecialName | MethodAttributes.RTSpecialName;
             md.AddMethodDefinition(access | MethodAttributes.Static | MethodAttributes.HideBySig,
                 MethodImplAttributes.IL | MethodImplAttributes.Managed, md.GetOrAddString(m.Name), Sig(md, m.Ret, m.Args),
                 offset, MetadataTokens.ParameterHandle(1));
@@ -457,8 +459,8 @@ static class CilAssembler
         foreach (var name in module.Klasses)
             md.AddTypeDefinition(TypeAttributes.Public | TypeAttributes.Abstract | TypeAttributes.Sealed,
                 default, md.GetOrAddString(name), obj, MetadataTokens.FieldDefinitionHandle(1), MetadataTokens.MethodDefinitionHandle(1));
-        md.AddTypeDefinition(TypeAttributes.Public | TypeAttributes.Abstract | TypeAttributes.Sealed | TypeAttributes.BeforeFieldInit,
-            default, md.GetOrAddString(module.Klasses.Contains("Program") ? "<Program>" : "Program"), obj, MetadataTokens.FieldDefinitionHandle(1), MetadataTokens.MethodDefinitionHandle(1));
+        md.AddTypeDefinition(TypeAttributes.Public | TypeAttributes.Abstract | TypeAttributes.Sealed,
+            module.Klasses.Contains("Program") ? md.GetOrAddString("ZKotlin") : default, md.GetOrAddString("Program"), obj, MetadataTokens.FieldDefinitionHandle(1), MetadataTokens.MethodDefinitionHandle(1));
         var pe = new ManagedPEBuilder(new PEHeaderBuilder(imageCharacteristics: Characteristics.ExecutableImage | Characteristics.Dll),
             new MetadataRootBuilder(md), body, entryPoint: MetadataTokens.MethodDefinitionHandle(1), flags: CorFlags.ILOnly);
         var blob = new BlobBuilder(); pe.Serialize(blob);
