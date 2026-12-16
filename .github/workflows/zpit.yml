@@ -25,6 +25,9 @@ jobs:
           llvm-as --version | head -1
           lli --version | head -1
           opt --version | head -1
+      - name: Check Zig formatting
+        working-directory: zpit
+        run: zig fmt --check src build.zig
       - name: zig build test
         working-directory: zpit
         run: zig build test
