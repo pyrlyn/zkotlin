@@ -895,7 +895,10 @@ class NativeBackend(internal val prog: Program, internal val genericClasses: Map
             if (t.isRef) v = consume(v)
             val slot = "@g.${g.name}"
             globals.append("$slot = internal global ${t.llvm} zeroinitializer\n")
+            // An earlier initializer (including an enum constructor) may already have assigned this var.
+            val previous = if (g.isVar && t.isRef) emitT("load ptr, ptr $slot") else null
             emit("store ${t.llvm} ${v.v}, ptr $slot")
+            if (previous != null) release(Val(previous, t))
             globalVars[g.name] = Local(slot, t, g.isVar)
         }
         releaseAll(); emit("ret void")

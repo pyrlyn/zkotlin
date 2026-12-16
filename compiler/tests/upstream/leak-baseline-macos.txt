@@ -1,2 +1,1 @@
 # Known non-PASS upstream results (run.py --write-baseline); one 'STATUS path' per line.
-LEAK box/box/enum/initEnumAfterObjectAccess.kt

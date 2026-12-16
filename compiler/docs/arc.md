@@ -50,6 +50,7 @@ backend; ARC mode keeps them and adds the weak and handle cases.
 | Return value | Owned (+1). The caller releases it or moves it on. |
 | Field, array or collection element | Owns one reference. Storing retains the new value and releases the old one. |
 | Indexed store | A failed bounds check releases the pending element and any owned temporary receiver. |
+| Mutable top-level property | Its initializer releases any previous reference stored by an earlier initializer, including an enum constructor. |
 | Local | Owns its value, and is released right after its **last use**, not at the end of its scope. |
 | Last use | Moved: passing or storing a local at its last use transfers its reference instead of retain + release. |
 | Field read into a local | Borrowed while the compiler can see that nothing in between can overwrite the field; otherwise retained. |
