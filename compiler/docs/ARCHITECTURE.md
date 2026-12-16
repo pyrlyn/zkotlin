@@ -1,8 +1,8 @@
 # ZKotlin compiler: architecture map for contributors
 
 A short map of `zkotlinc` so a feature can be added without re-reading the whole compiler. Function names are
-given instead of line numbers (they drift). GC internals are documented separately in
-[`compiler/gc/docs/architecture.md`](../gc/docs/architecture.md).
+given instead of line numbers (they drift). See [native GC integration](../../native/gc/README.md) for the pinned
+collector package and build instructions.
 The ARC mode (`--memory=arc`: reference counting without a collector, weak references, the handle ABI) is
 documented in [`arc.md`](arc.md), including the comparison with Apple ARC, Kotlin/JVM, Kotlin/Native, and the
 `--gc` collectors. Collector status for Polar Quest is in [`docs/PLAN.md`](../../docs/PLAN.md).
@@ -92,7 +92,7 @@ while emitting IR.
 | exceptions | `genTry`, `throwValue`, `unwind` (no C++ EH; status checked after calls in `afterCall`) |
 | return type inference | `inferReturnTypes` (expression bodies); failure -> "needs an explicit return type" |
 | stdlib methods | built-in methods on String/List/Map/arrays are hand-written cases in `method`, `listLambda`, `genNamedCall`; or Kotlin code in `Prelude.kt` (preferred for new API when performance is not critical) |
-| runtime | `runtime/runtime.c` (`rt_*`: strings, lists, maps, printing); memory manager behind `compiler/gc/zgc.h` |
+| runtime | `runtime/runtime.c` (`rt_*`: strings, lists, maps, printing); memory manager behind `native/gc/c/zgc.h` |
 
 ## Strings, shifts, and literals
 

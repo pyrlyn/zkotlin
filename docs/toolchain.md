@@ -24,8 +24,8 @@ If none is found, compilation fails with an error.
 
 ## Garbage collector
 
-The memory manager lives in [`native/gc/c`](../native/gc/c/README.md) behind a stable interface and is
-selected per build: `--gc=epoch` (deferred RC + background cycle collection, the default; `--gc=default` is an alias),
+The [native GC integration](../native/gc/README.md) uses a pinned package from `pyrlyn/zgc`.
+Select the collector per build with `--gc=epoch` (deferred RC + background cycle collection, the default; `--gc=default` is an alias),
 `--gc=perceus` (RC + synchronous cycle collector, the default before epoch; formerly `--gc=default`), `--gc=rc` (no cycle collector).
 GC benchmarks: [`bench/gc`](../bench/gc/README.md).
 
