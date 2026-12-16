@@ -22,6 +22,10 @@ If none is found, compilation fails with an error.
 - `--alloc malloc`: system malloc/free (used for ASan and macOS `leaks` in `compiler/tests/leaks/run.sh`).
 - `--alloc pool`: built-in free-list pool.
 
+The driver emits `llvm.coro.end` with an `i1` result through LLVM 21 and a `void` result from LLVM 22.
+For native and Wasm output, the selected `opt` determines the signature, or the C compiler with `--no-opt`.
+Use `-S --opt <path>` to emit IR for a specific LLVM version without linking.
+
 ## Garbage collector
 
 The memory manager lives in [`native/gc/c`](../native/gc/c/README.md) behind a stable interface and is

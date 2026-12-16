@@ -66,10 +66,7 @@ internal fun buildJs(ir: String, output: String, runtime: String, gc: String, gc
         if (r != 0) { fprintf(stderr, "%s\ncommand failed (%d): %s\n", (try { readFile(log) } catch (e: CompileError) { "" }), r, cmdline(argv)); cleanup(); exit(1) }
     }
     val ccArgv = toolArgv(cc)
-    // LLVM 22 made llvm.coro.end return void; NativeBackend still writes the older i1 form (the native target
-    // pins opt to the C compiler's LLVM). Its result is never used.
-    writeFile(ll, ir.replace("declare i1 @llvm.coro.end(", "declare void @llvm.coro.end(")
-        .replace(Regex("""%[\w.]+ = call i1 @llvm\.coro\.end\("""), "call void @llvm.coro.end("))
+    writeFile(ll, coroutineIr(ir, JS_MIN_LLVM))
     // -O2 without vectorization (JS has no SIMD) and without debug info (zig cc emits it by default);
     // RT_PLAIN_MALLOC: libc.c's allocator, not mimalloc; RT_LEAN_EXIT: no GC statistics and no final collection;
     // RT_SIZE_CHECK: arrays of 2 GB or more fail (OutOfMemoryError) instead of wrapping around the 32-bit size_t;

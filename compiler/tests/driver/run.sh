@@ -12,6 +12,21 @@ pass() { echo "PASS driver-$1"; }
 bad() { echo "FAIL driver-$1: $2"; fail=1; }
 printf 'fun main() {\n    println("hi")\n}\n' > "$out/hi.kt"
 
+# LLVM 22 changed both the declaration and the call of llvm.coro.end to void.
+# Use version-only tools so both IR dialects are tested with any installed LLVM.
+for version in 21 22; do
+  tool="$out/opt-$version"
+  printf '#!/bin/sh\necho "LLVM version %s.0.0"\n' "$version" > "$tool"
+  chmod +x "$tool"
+  result=i1
+  if [ "$version" = 22 ]; then result=void; fi
+  if "$NKC" -S --opt "$tool" compiler/tests/bug_suspend_semicolon.kt -o "$out/coro.ll" 2>"$out/err" &&
+     grep -q "^declare $result @llvm.coro.end(" "$out/coro.ll" &&
+     grep -q "^  .*call $result @llvm.coro.end(" "$out/coro.ll" &&
+     ! grep -q '= call void @llvm.coro.end(' "$out/coro.ll"; then pass "coro-end-$version"
+  else bad "coro-end-$version" "$(grep -m2 'llvm.coro.end(' "$out/coro.ll") $(head -c 200 "$out/err")"; fi
+done
+
 # bug_args: an option without its value is a usage error (exit 2 and a message), not an index out of bounds.
 for opt in -o --target --gc --alloc --cflags --link; do
   "$NKC" "$out/hi.kt" $opt >/dev/null 2>"$out/err"; rc=$?

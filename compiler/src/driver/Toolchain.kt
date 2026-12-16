@@ -48,6 +48,15 @@ internal fun writeFile(path: String, text: String) {
     } finally { if (!closed) fclose(f) }
 }
 
+private const val VOID_CORO_END_LLVM = 22
+
+/** LLVM 22 dropped the unused result of coro.end. Match only instructions, never string constants. */
+internal fun coroutineIr(ir: String, major: Int?): String {
+    if (major == null || major < VOID_CORO_END_LLVM) return ir
+    return ir.replace("\ndeclare i1 @llvm.coro.end(", "\ndeclare void @llvm.coro.end(")
+        .replace("\n  %co.e = call i1 @llvm.coro.end(", "\n  call void @llvm.coro.end(")
+}
+
 /** Major LLVM version from `<tool> --version` ("LLVM version 23.1.4", "clang version 21.0.0"), or null. */
 internal val majorCache = HashMap<String, Int?>()
 
