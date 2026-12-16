@@ -53,6 +53,7 @@ backend; ARC mode keeps them and adds the weak and handle cases.
 | Local | Owns its value, and is released right after its **last use**, not at the end of its scope. |
 | Last use | Moved: passing or storing a local at its last use transfers its reference instead of retain + release. |
 | Field read into a local | Borrowed while the compiler can see that nothing in between can overwrite the field; otherwise retained. |
+| Inline list operation | A temporary receiver stays alive for the lambda and is released on a non-local return or exception. |
 | Lambda capture | The closure object owns one reference to every captured reference, released when the closure dies. |
 | Exception | The thrown object is owned by the unwinding; every frame it leaves releases its live locals first. |
 | `WeakReference<T>` | Owns a weak reference. `get()` returns an owned strong reference or `null`. |

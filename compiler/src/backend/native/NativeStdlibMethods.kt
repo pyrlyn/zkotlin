@@ -441,7 +441,8 @@ internal fun NativeBackend.listLambda(r: Val, t: Ty.ListTy, n: String, lam: Bloc
     scopes.add(Scope())
     val pl = declare(param, t.elem, false, false)
     emit("store ${t.elem.llvm} ${elem.v}, ptr ${pl.slot}")
-    val v = genBlockBody(lam, true)
+    // A non-local return or an exception skips the normal receiver release after the loop.
+    val v = withPendingTemp(r) { genBlockBody(lam, true) }
     scopes.removeAt(scopes.size - 1)
     when (n) {
         "map" -> { mapTy = v.t; val c = consume(v); emit("call void @rt_list_add(ptr $res, i64 ${toSlot(c)})") }
