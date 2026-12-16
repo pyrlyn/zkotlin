@@ -359,10 +359,7 @@ fn collectSelectSwap(a: Allocator, ctx: FindCtx, out: *std.ArrayList(Site)) !voi
     var i = start;
     while (i < code.len) : (i += 1) {
         const c = code[i];
-        if (c == '(' or c == '{' or c == '[') depth += 1
-        else if (c == ')' or c == '}' or c == ']') depth -= 1
-        else if (c == '!' and depth == 0) break
-        else if (c == ',' and depth == 0) {
+        if (c == '(' or c == '{' or c == '[') depth += 1 else if (c == ')' or c == '}' or c == ']') depth -= 1 else if (c == '!' and depth == 0) break else if (c == ',' and depth == 0) {
             if (n == commas.len) break;
             commas[n] = i;
             n += 1;
@@ -375,9 +372,7 @@ fn collectSelectSwap(a: Allocator, ctx: FindCtx, out: *std.ArrayList(Site)) !voi
     var d: i32 = 0;
     while (b_end < code.len) : (b_end += 1) {
         const c = code[b_end];
-        if (c == '(' or c == '{' or c == '[') d += 1
-        else if (c == ')' or c == '}' or c == ']') d -= 1
-        else if ((c == ',' or c == '!') and d == 0) break;
+        if (c == '(' or c == '{' or c == '[') d += 1 else if (c == ')' or c == '}' or c == ']') d -= 1 else if ((c == ',' or c == '!') and d == 0) break;
     }
     const a_arm = mem.trimEnd(u8, code[a_start..commas[1]], " \t");
     const b_arm = mem.trimEnd(u8, code[b_start..b_end], " \t");
@@ -386,7 +381,6 @@ fn collectSelectSwap(a: Allocator, ctx: FindCtx, out: *std.ArrayList(Site)) !voi
     const repl = try std.fmt.allocPrint(a, "{s}, {s}", .{ b_arm, a_arm });
     try out.append(a, .{ .start = a_start, .end = site_end, .original = code[a_start..site_end], .replacement = repl });
 }
-
 
 /// Prefix of SSA temporaries inserted by `negate` (the full name is `%` + prefix + line + `_` + start).
 pub const negate_tmp_prefix: []const u8 = "zpit.neg.";
@@ -417,7 +411,7 @@ fn skipToken(code: []const u8, start: usize) usize {
         }
         return i;
     }
-    if (code[i] == '"' ) {
+    if (code[i] == '"') {
         i = (mem.indexOfScalarPos(u8, code, i + 1, '"') orelse code.len - 1) + 1;
         return i;
     }
@@ -789,7 +783,7 @@ fn findTool(a: Allocator, io: Io, env: ?*const std.process.Environ.Map, name: []
 fn exitCode(t: std.process.Child.Term) i32 {
     return switch (t) {
         .exited => |c| c,
-        .signal => |s| -@as(i32, @intCast(@intFromEnum(s))),
+        .signal => |s| -@as(i32, @intCast(@backingInt(s))),
         else => -1000,
     };
 }
@@ -1055,7 +1049,6 @@ pub fn jsonReport(a: Allocator, rep: Report) ![]u8 {
     }
     return std.json.Stringify.valueAlloc(a, JsonReport{ .input = rep.input, .baseline = .{ .stdout = rep.baseline.stdout, .exit = rep.baseline.exit }, .counts = rep.counts, .score = rep.score, .mutants = ms }, .{ .whitespace = .indent_2 });
 }
-
 
 // ---------------------------------------------------------------- suite (PIT-style multi-test runner)
 

@@ -85,17 +85,7 @@ pub fn main(init: std.process.Init) !u8 {
             }
             break :blk args[i];
         };
-        if (mem.eql(u8, arg, "--harness")) harness = v
-        else if (mem.eql(u8, arg, "--runtime")) runtime = v
-        else if (mem.eql(u8, arg, "--gc-dir")) gc_dir = v
-        else if (mem.eql(u8, arg, "--gc")) gc = v
-        else if (mem.eql(u8, arg, "--ops")) ops_arg = v
-        else if (mem.eql(u8, arg, "--skip-functions")) skip = v
-        else if (mem.eql(u8, arg, "--timeout")) timeout_s = try std.fmt.parseFloat(f64, v)
-        else if (mem.eql(u8, arg, "--jobs")) jobs = try std.fmt.parseInt(usize, v, 10)
-        else if (mem.eql(u8, arg, "--json")) json_out = v
-        else if (mem.eql(u8, arg, "--score-min")) score_min = try std.fmt.parseFloat(f64, v)
-        else {
+        if (mem.eql(u8, arg, "--harness")) harness = v else if (mem.eql(u8, arg, "--runtime")) runtime = v else if (mem.eql(u8, arg, "--gc-dir")) gc_dir = v else if (mem.eql(u8, arg, "--gc")) gc = v else if (mem.eql(u8, arg, "--ops")) ops_arg = v else if (mem.eql(u8, arg, "--skip-functions")) skip = v else if (mem.eql(u8, arg, "--timeout")) timeout_s = try std.fmt.parseFloat(f64, v) else if (mem.eql(u8, arg, "--jobs")) jobs = try std.fmt.parseInt(usize, v, 10) else if (mem.eql(u8, arg, "--json")) json_out = v else if (mem.eql(u8, arg, "--score-min")) score_min = try std.fmt.parseFloat(f64, v) else {
             try err.print("zpit: unknown option {s}\n{s}", .{ arg, usage });
             return 2;
         }
