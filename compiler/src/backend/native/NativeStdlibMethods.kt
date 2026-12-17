@@ -441,7 +441,12 @@ internal fun NativeBackend.listLambda(r: Val, t: Ty.ListTy, n: String, lam: Bloc
     scopes.add(Scope())
     val pl = declare(param, t.elem, false, false)
     emit("store ${t.elem.llvm} ${elem.v}, ptr ${pl.slot}")
-    val v = genBlockBody(lam, true)
+    // An abrupt exit abandons both the receiver and any partially built result.
+    // All lists use rt_list_release. The allocation below supplies the element destructor.
+    val v = withPendingTemp(r) {
+        if (res.isEmpty()) genBlockBody(lam, true)
+        else withPendingTemp(Val(res, t, true)) { genBlockBody(lam, true) }
+    }
     scopes.removeAt(scopes.size - 1)
     when (n) {
         "map" -> { mapTy = v.t; val c = consume(v); emit("call void @rt_list_add(ptr $res, i64 ${toSlot(c)})") }

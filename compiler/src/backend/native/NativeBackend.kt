@@ -895,7 +895,10 @@ class NativeBackend(internal val prog: Program, internal val genericClasses: Map
             if (t.isRef) v = consume(v)
             val slot = "@g.${g.name}"
             globals.append("$slot = internal global ${t.llvm} zeroinitializer\n")
+            // An earlier initializer (including an enum constructor) may already have assigned this var.
+            val previous = if (g.isVar && t.isRef) emitT("load ptr, ptr $slot") else null
             emit("store ${t.llvm} ${v.v}, ptr $slot")
+            if (previous != null) release(Val(previous, t))
             globalVars[g.name] = Local(slot, t, g.isVar)
         }
         releaseAll(); emit("ret void")
@@ -1584,6 +1587,18 @@ class NativeBackend(internal val prog: Program, internal val genericClasses: Map
                     releaseIfOwned(method(r, "set", CallE(MemberE(target.recv, "set", false), emptyList(), listOf(target.idx, value), null)))
                     return
                 }
+                if (r.t is Ty.ListTy) {
+                    val elem = r.t.elem
+                    withPendingTemp(r) {
+                        val i = coerce(genExpr(target.idx), Ty.I64)
+                        val v = consume(coerce(genArg(value), elem))
+                        withPendingTemp(v) { listIdx(r, i) }
+                        val old = emitT("call i64 @rt_list_set(ptr ${r.v}, i64 ${i.v}, i64 ${toSlot(v)})")
+                        if (elem.isRef) release(Val(fromSlot(old, elem), elem))
+                    }
+                    releaseIfOwned(r)
+                    return
+                }
                 val i0 = genExpr(target.idx)
                 val i = if (r.t is Ty.MapTy) i0 else coerce(i0, Ty.I64)
                 when (val rt = r.t) {
@@ -1596,12 +1611,6 @@ class NativeBackend(internal val prog: Program, internal val genericClasses: Map
                         val v = if (rt.v.isRef) consume(coerce(genArg(value), rt.v)) else coerce(genExpr(value), rt.v)
                         emit("call void @rt_map_put(ptr ${r.v}, i64 ${mapKey(i0, rt)}, i64 ${toSlot(v)})")
                         releaseIfOwned(i0)
-                    }
-                    is Ty.ListTy -> {
-                        val v = consume(coerce(genArg(value), rt.elem))
-                        listIdx(r, i)
-                        val old = emitT("call i64 @rt_list_set(ptr ${r.v}, i64 ${i.v}, i64 ${toSlot(v)})")
-                        if (rt.elem.isRef) release(Val(fromSlot(old, rt.elem), rt.elem))
                     }
                     else -> fail("cannot index ${r.t}")
                 }
@@ -1945,6 +1954,13 @@ class NativeBackend(internal val prog: Program, internal val genericClasses: Map
 
     /** Evaluated call arguments not yet passed, with the try depth at evaluation; see [unwind]. */
     internal val argTemps = ArrayList<Triple<Val, Int, StringBuilder>>()
+
+    /** Keep an owned temporary live until its normal transfer or release, including on abrupt exits. */
+    internal inline fun <T> withPendingTemp(v: Val, block: () -> T): T {
+        if (!v.owned || !v.t.isRef) return block()
+        argTemps.add(Triple(v, tryStack.size, body))
+        try { return block() } finally { argTemps.removeAt(argTemps.lastIndex) }
+    }
 
     /** Evaluates [n] call arguments left to right; a throwing argument releases the owned ones before it. */
     internal fun evalArgs(n: Int, f: (Int) -> Val): List<Val> {

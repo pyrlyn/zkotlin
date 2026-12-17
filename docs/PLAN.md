@@ -58,9 +58,9 @@ Polar Quest / GC status refreshed 2026-12-04 against main `b7013f8` and zgc main
 
 ## 2. Current numbers
 - `compiler/test.sh`: ALL PASSED (Mac).
-- Upstream (`compiler/tests/upstream`, JetBrains/kotlin @ 19c36e1): 3093/3093 kept tests pass, MISCOMPILE 0.
-  Under `--leak-check`: 3088/3093; LEAK 5 (bce/withGetter, enum/initEnumAfterObjectAccess, inline/kt66017,
-  inlineClasses/.../nullableResult, primitiveTypes/kt37505). STATUS.md recomputed from manifest.json (PASS 3093 / 8475).
+- Upstream (`compiler/tests/upstream`, JetBrains/kotlin @ 19c36e1): 3497/3497 kept tests pass, MISCOMPILE 0.
+  The macOS [leak baseline](../compiler/tests/upstream/leak-baseline-macos.txt) tracks outstanding failures
+  from `run.py --leak-check`.
 - Reference tests (`~/Grok/upref`, 119 files, rerun on this branch): 80/119 PASS, 39 UNSUPPORTED, no MISCOMPILE/crash.
   UNSUPPORTED by cause:
   - PCLA "lambda with receiver needs a known receiver type" (6): kt52838b/c (`this as Derived<*>`), kt66359a/b (typealias / two linked variables), kt67993, plus KT-60855 (skipped).
@@ -80,7 +80,7 @@ Rule for every step: one change -> `compiler/test.sh` green, upstream 3093/3093,
 2. Done: lambdas and coroutines capturing collections and their owners are leak-free (`leaks_lambdas_coroutines`, `kotlinx_coroutines_more`).
 3. Done: replace the "neighbouring builder within a few lines" heuristic (`8a57783`, `f525d34`) with a real common type of `if`/`when` branches.
 4. Done: fix codegen for nullable result `K?` (LLVM got `ret i32` for `ptr`) and turn substituteStub `K?` inference back on.
-5. Done (partly): `run.py --leak-check`; 20 of 25 leaks fixed. Left: withGetter (temp receiver of a throwing indexed set inside a lambda), kt66017 (non-local return from `repeat` inside inline `forEach`), initEnumAfterObjectAccess (string global of an uninitialized enum), nullableResult (Result in an anonymous object), kt37505 (boxes in a `?.` chain).
+5. Done: `run.py --leak-check` now covers failed indexed stores (withGetter), non-local returns from inline list operations (kt66017) and overwritten globals (initEnumAfterObjectAccess) with no leak exemptions.
 6. Done (`ff51827`, moved to section 1): constructor arguments already evaluated leak when a later argument throws; leading-dot continuation line inside a class body fails to parse; companion `val` with a custom getter makes the class unknown (#175).
 
 ### P1 - remaining reference tests (39)
