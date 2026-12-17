@@ -88,10 +88,14 @@ def source_for(name, work):
     return path, open(path[:-3] + ".out", "rb").read()
 
 
-def dotnet_env(dotnet):
+def dotnet_env(dotnet, private):
     env = os.environ.copy()
-    env["DOTNET_ROOT"] = os.path.dirname(os.path.abspath(dotnet))
-    env["DOTNET_MULTILEVEL_LOOKUP"] = "0"
+    # A private runtime (the macOS x64 install) must win over the host SDK.
+    # The setup-dotnet install is left alone: its muxer is often a symlink, and
+    # pinning DOTNET_ROOT to that symlink's directory hides the real runtime.
+    if private:
+        env["DOTNET_ROOT"] = os.path.dirname(os.path.realpath(dotnet))
+        env["DOTNET_MULTILEVEL_LOOKUP"] = "0"
     env["DOTNET_CLI_TELEMETRY_OPTOUT"] = "1"
     env["DOTNET_NOLOGO"] = "1"
     env["DOTNET_SKIP_FIRST_TIME_EXPERIENCE"] = "1"
@@ -133,9 +137,10 @@ def classify_run(proc, case_dir, expected):
         return "PASS", "ok"
     if proc.returncode == 0:
         return "MISCOMPILE", f"stdout={proc.stdout[-120:]!r}"
+    detail = f"exit={proc.returncode} stdout={proc.stdout[-120:]!r} stderr={proc.stderr[-120:]!r}"
     if proc.returncode >= 128:
-        return "CRASH", f"exit={proc.returncode} stderr={proc.stderr[-120:]!r}"
-    return "MISCOMPILE", f"exit={proc.returncode} stdout={proc.stdout[-80:]!r}"
+        return "CRASH", detail
+    return "MISCOMPILE", detail
 
 
 def compile_case(name, expected_verdict, nkc, env, publish):
@@ -143,8 +148,11 @@ def compile_case(name, expected_verdict, nkc, env, publish):
     try:
         src, expected = source_for(name, parent)
         case = os.path.join(publish, slug(name)) if publish and expected_verdict == "PASS" else os.path.join(parent, "out")
+        # Absolute: dotnet resolves a relative assembly path against cwd, which is this directory.
+        case = os.path.abspath(case)
         os.makedirs(case, exist_ok=True)
-        proc = run([nkc, "--target", "dotnet", src, "-o", os.path.join(case, "app.dll")], env, 180, ROOT)
+        app = os.path.join(case, "app.dll")
+        proc = run([nkc, "--target", "dotnet", src, "-o", app], env, 180, ROOT)
         if proc.returncode < 0:
             return "CRASH", "compiler aborted"
         if proc.returncode != 0:
@@ -152,9 +160,9 @@ def compile_case(name, expected_verdict, nkc, env, publish):
                 return "MISCOMPILE", "compiler failed but published an artifact"
             err = (proc.stderr or proc.stdout).decode("utf-8", "replace").strip().splitlines()
             return "UNSUPPORTED", (err[0] if err else "compile rejected")[:200]
-        if not os.path.isfile(os.path.join(case, "app.dll")):
+        if not os.path.isfile(app):
             return "CRASH", "compiler succeeded without a DLL"
-        ran = run([env["DOTNET"], os.path.join(case, "app.dll")], env, 60, case)
+        ran = run([env["DOTNET"], app], env, 60, case)
         verdict, detail = classify_run(ran, case, expected)
         if verdict == "PASS" and publish and expected_verdict == "PASS":
             with open(os.path.join(case, "expected.out"), "wb") as f:
@@ -177,6 +185,7 @@ def main():
     publish = None
     execute = None
     dotnet = shutil.which("dotnet")
+    private_dotnet = False
     target = None
     runner = []
     i = 0
@@ -189,7 +198,7 @@ def main():
         elif a == "--execute":
             execute = args[i + 1]; i += 2
         elif a == "--dotnet":
-            dotnet = args[i + 1]; i += 2
+            dotnet = args[i + 1]; private_dotnet = True; i += 2
         elif a == "--target":
             target = args[i + 1]; i += 2
         elif a == "--runner":
@@ -215,11 +224,12 @@ def main():
         print("dotnet SDK missing", file=sys.stderr)
         print(f"{target} CRASH dotnet-missing", flush=True)
         return 1
-    env = dotnet_env(dotnet)
+    env = dotnet_env(dotnet, private_dotnet)
     env["DOTNET"] = dotnet
     counts = {v: 0 for v in VERDICTS}
     failed = False
     if execute is not None:
+        execute = os.path.abspath(execute)
         manifest = os.path.join(execute, "manifest.txt")
         names = [ln.strip() for ln in open(manifest, encoding="utf-8") if ln.strip()]
         if not names:
@@ -239,6 +249,7 @@ def main():
         return 1
     rows = load_expected()
     if publish:
+        publish = os.path.abspath(publish)
         if os.path.exists(publish):
             shutil.rmtree(publish)
         os.makedirs(publish)
@@ -259,6 +270,7 @@ def main():
 
 
 def execute_case_cmd(case, cmd, env):
+    case = os.path.abspath(case)
     expected_path = os.path.join(case, "expected.out")
     if not os.path.isfile(expected_path):
         return "CRASH", "missing expected output"
