@@ -1,5 +1,6 @@
 // The Kotlin backend lowers instructions; this package-free SDK utility serializes
 // CIL, metadata and a portable managed PE using System.Reflection.Metadata.
+using System.Collections.Immutable;
 using System.Globalization;
 using System.Reflection;
 using System.Security.Cryptography;
@@ -10,8 +11,9 @@ using System.Text;
 
 static class CilAssembler
 {
-    record Method(int Id, string Visibility, string Name, string Ret, string[] Args, string[] Locals, List<string[]> Code);
-    record Module(bool UsesMemory, List<string> Klasses, List<string> Fields, List<Method> Methods);
+    record NamedSlot(int Index, string Name);
+    record Method(int Id, string Visibility, string Name, string Ret, string[] Args, string[] Locals, List<string[]> Code, List<NamedSlot> Parameters, List<NamedSlot> LocalNames);
+    record Module(bool UsesMemory, string? DocumentPath, byte[]? DocumentHash, List<string> Klasses, List<string> Fields, List<Method> Methods);
     record RuntimeCall(string Name, string Ret, params string[] Args);
     static readonly Dictionary<string, RuntimeCall> MemoryCalls = new() {
         ["memalloc"] = new("Allocate", "ptr", "i8"),
@@ -141,6 +143,8 @@ static class CilAssembler
         var lines = File.ReadAllLines(path);
         if (lines.Length == 0 || lines[0] != "zkotlin-cil-v1") throw new InvalidDataException("bad IR version");
         bool memory = false;
+        string? documentPath = null;
+        byte[]? documentHash = null;
         var klasses = new List<string>();
         var fields = new List<string>();
         var methods = new List<Method>();
@@ -148,7 +152,14 @@ static class CilAssembler
         foreach (var line in lines.Skip(1)) {
             var w = line.Split(' ', StringSplitOptions.RemoveEmptyEntries);
             if (w.Length == 0) continue;
-            if (w[0] == "memory") {
+            if (w[0] == "document") {
+                if (documentPath != null || klasses.Count != 0 || fields.Count != 0 || methods.Count != 0 || cur != null || w.Length != 3)
+                    throw new InvalidDataException("bad document header");
+                documentPath = Encoding.UTF8.GetString(Convert.FromHexString(w[1]));
+                documentHash = Convert.FromHexString(w[2]);
+                if (documentPath.Length == 0 || documentPath.Any(c => c < ' ') || documentHash.Length != 32)
+                    throw new InvalidDataException("invalid source document");
+            } else if (w[0] == "memory") {
                 if (memory || klasses.Count != 0 || fields.Count != 0 || methods.Count != 0 || cur != null || w.Length != 1)
                     throw new InvalidDataException("bad memory header");
                 memory = true;
@@ -164,7 +175,15 @@ static class CilAssembler
             } else if (w[0] == "method") {
                 if (cur != null || w.Length != 7 || N(w[1]) != methods.Count) throw new InvalidDataException("bad method header");
                 if (w[2] is not ("public" or "assembly")) throw new InvalidDataException("bad method visibility " + w[2]);
-                cur = new Method(N(w[1]), w[2], w[3], w[4], Types(w[5]), Types(w[6]), []);
+                cur = new Method(N(w[1]), w[2], w[3], w[4], Types(w[5]), Types(w[6]), [], [], []);
+            } else if (w[0] == "param" || w[0] == "local") {
+                if (cur == null || w.Length != 3 || !IsName(w[2])) throw new InvalidDataException("bad " + w[0] + " name");
+                int index = N(w[1]);
+                var list = w[0] == "param" ? cur.Parameters : cur.LocalNames;
+                int limit = w[0] == "param" ? cur.Args.Length : cur.Locals.Length;
+                if (index < 0 || index >= limit || list.Any(s => s.Index == index || s.Name == w[2]))
+                    throw new InvalidDataException("bad " + w[0] + " " + w[2] + " in " + cur.Name);
+                list.Add(new NamedSlot(index, w[2]));
             } else if (w[0] == "end") {
                 methods.Add(cur ?? throw new InvalidDataException("orphan end"));
                 cur = null;
@@ -179,8 +198,11 @@ static class CilAssembler
             if (!seen.Add(m.Name + "\0" + string.Join(",", m.Args.Select(t => t == "ptr" ? "i8" : t))))
                 throw new InvalidDataException("duplicate public method " + m.Name);
         }
-        return new Module(memory, klasses, fields, methods);
+        foreach (var m in methods) if (m.Parameters.Count != 0 && m.Parameters.Count != m.Args.Length)
+            throw new InvalidDataException("partial parameter names in " + m.Name);
+        return new Module(memory, documentPath, documentHash, klasses, fields, methods);
     }
+    static bool IsName(string s) => s.Length != 0 && (char.IsAsciiLetter(s[0]) || s[0] == '_') && s.All(c => char.IsAsciiLetterOrDigit(c) || c == '_');
     // The lowering deliberately has an empty evaluation stack at every label and
     // transfer. Validate this invariant and track the true maximum per method.
     static int StackDepth(Method m, List<Method> methods, List<string> fields)
@@ -264,7 +286,7 @@ static class CilAssembler
                     Push(w[0] == "conv_r4" ? "r4" : "r8"); break;
                 case "brtrue": case "brfalse": Expect("i4"); Empty(); break;
                 case "divzero": Empty(); maximum = Math.Max(maximum, 1); break;
-                case "label": case "br": case "leave": case "endfinally": case "finally": Empty(); break;
+                case "label": case "br": case "leave": case "endfinally": case "finally": case "loc": Empty(); break;
                 case "ret": if (m.Ret != "void") Expect(m.Ret); Empty(); break;
                 default:
                     if (!MemoryCalls.TryGetValue(w[0], out var mem)) throw new InvalidDataException("unrecognized CIL operation " + w[0]);
@@ -278,16 +300,27 @@ static class CilAssembler
     }
     static int Main(string[] args)
     {
-        if (args.Length is not (2 or 3)) return 2;
+        if (args.Length is < 2 or > 4) return 2;
         try {
             var module = Read(args[0]);
             var mvid = new Guid(SHA256.HashData(File.ReadAllBytes(args[0])).AsSpan(0, 16));
-            string? runtime = args.Length == 3 ? args[2] : null;
+            string? runtime = null;
+            string? pdbName = null;
+            for (int i = 2; i < args.Length; i++) {
+                if (args[i].EndsWith(".pdb", StringComparison.Ordinal)) {
+                    if (pdbName != null) return 2;
+                    pdbName = args[i];
+                } else if (runtime != null) return 2;
+                else runtime = args[i];
+            }
+            if ((module.DocumentPath == null) != (pdbName == null)) throw new InvalidDataException("pdb name does not match the document");
+            if (pdbName != null && pdbName != Path.GetFileName(pdbName))
+                throw new InvalidDataException("pdb name must be a single path segment");
             if (module.UsesMemory != (runtime != null)) throw new InvalidDataException("memory runtime identity mismatch");
             if (runtime != null && (!runtime.StartsWith("ZKotlin.Runtime.", StringComparison.Ordinal) ||
                 runtime.Length <= 16 || runtime.Skip(16).Any(c => !char.IsAsciiLetterOrDigit(c))))
                 throw new InvalidDataException("invalid memory runtime identity");
-            Write(module, args[1], runtime, mvid); return 0;
+            Write(module, args[1], runtime, mvid, pdbName); return 0;
         }
         catch (Exception e) { Console.Error.WriteLine("dotnet CIL assembly: " + e.Message); return 1; }
     }
@@ -297,7 +330,7 @@ static class CilAssembler
         ["abs.i4"] = new("Abs", "i4", "i4"),
         ["abs.i8"] = new("Abs", "i8", "i8"),
     };
-    static void Write(Module module, string output, string? runtime, Guid mvid)
+    static void Write(Module module, string output, string? runtime, Guid mvid, string? pdbName)
     {
         var methods = module.Methods;
         var fields = module.Fields;
@@ -369,12 +402,31 @@ static class CilAssembler
             ["fneg"]=ILOpCode.Neg, ["conv_r4"]=ILOpCode.Conv_r4, ["conv_r8"]=ILOpCode.Conv_r8, ["conv_r_un"]=ILOpCode.Conv_r_un,
             ["conv_u4"]=ILOpCode.Conv_u4, ["neg"]=ILOpCode.Neg, ["ret"]=ILOpCode.Ret
         };
+        int nextParam = 1;
+        int nextSig = 0;
+        var debugMethods = new List<DebugMethod>();
         foreach (var m in methods) {
             var flow = new ControlFlowBuilder();
             var il = new InstructionEncoder(new BlobBuilder(), flow);
             var labels = new Dictionary<int, LabelHandle>();
+            var points = new List<Point>();
+            int pending = -1;
             foreach (var w in m.Code) if (w[0] == "label") labels.Add(N(w[1]), il.DefineLabel());
             foreach (var w in m.Code) {
+                if (w[0] == "loc") {
+                    if (module.DocumentPath == null || w.Length != 2) throw new InvalidDataException("bad sequence point");
+                    int lineNo = N(w[1]);
+                    if (lineNo < 0 || lineNo >= 0xFEEFEE) throw new InvalidDataException("bad sequence point");
+                    pending = lineNo;
+                    continue;
+                }
+                if (w[0] != "label" && w[0] != "finally" && pending >= 0) {
+                    int at = il.Offset;
+                    if (points.Count > 0 && points[^1].Offset == at) points[^1] = new Point(at, pending);
+                    else if (points.Count == 0 || points[^1].Offset < at) points.Add(new Point(at, pending));
+                    else throw new InvalidDataException("sequence point offsets must increase");
+                    pending = -1;
+                }
                 switch (w[0]) {
                     case "label": il.MarkLabel(labels[N(w[1])]); break;
                     case "ldloc": il.LoadLocal(N(w[1])); break;
@@ -427,6 +479,7 @@ static class CilAssembler
                         flow.AddFinallyRegion(labels[N(w[1])], labels[N(w[2])], labels[N(w[3])], labels[N(w[4])]);
                         break;
                     default:
+                        if (w[0] == "loc") throw new InvalidDataException("bad sequence point");
                         if (memoryMembers.TryGetValue(w[0], out var call)) {
                             il.Call(call);
                             // ArrayBounds always throws. Make the terminating
@@ -436,21 +489,33 @@ static class CilAssembler
                         break;
                 }
             }
+            if (pending >= 0) throw new InvalidDataException("sequence point past the last instruction in " + m.Name);
             StandaloneSignatureHandle localSig = default;
+            int localRid = 0;
             if (m.Locals.Length != 0) {
                 var b = new BlobBuilder(); var locals = new BlobEncoder(b).LocalVariableSignature(m.Locals.Length);
                 foreach (var l in m.Locals) Type(locals.AddVariable().Type(), l);
                 localSig = md.AddStandaloneSignature(md.GetOrAddBlob(b));
+                localRid = ++nextSig;
             }
+            int codeSize = il.Offset;
+            foreach (var point in points)
+                if (point.Offset < 0 || point.Offset >= codeSize) throw new InvalidDataException("sequence point outside " + m.Name);
             int maxStack = StackDepth(m, methods, fields);
             foreach (var word in m.Code) if (word[0] == "objrel") { maxStack = Math.Max(maxStack, 2); break; }
             int offset = writer.AddMethodBody(il, maxStack, localSig, MethodBodyAttributes.InitLocals);
             var access = m.Visibility == "public" ? MethodAttributes.Public : MethodAttributes.Assembly;
             if (m.Name == ".cctor")
                 access = MethodAttributes.Private | MethodAttributes.SpecialName | MethodAttributes.RTSpecialName;
+            int firstParam = nextParam;
+            foreach (var p in m.Parameters.OrderBy(p => p.Index)) {
+                md.AddParameter(ParameterAttributes.None, md.GetOrAddString(p.Name), p.Index + 1);
+                nextParam++;
+            }
             md.AddMethodDefinition(access | MethodAttributes.Static | MethodAttributes.HideBySig,
                 MethodImplAttributes.IL | MethodImplAttributes.Managed, md.GetOrAddString(m.Name), Sig(md, m.Ret, m.Args),
-                offset, MetadataTokens.ParameterHandle(1));
+                offset, MetadataTokens.ParameterHandle(firstParam));
+            debugMethods.Add(new DebugMethod(points, localRid, codeSize, m.LocalNames));
         }
         md.AddTypeDefinition(TypeAttributes.NotPublic, default, md.GetOrAddString("<Module>"), default,
             MetadataTokens.FieldDefinitionHandle(1), MetadataTokens.MethodDefinitionHandle(1));
@@ -461,14 +526,102 @@ static class CilAssembler
                 default, md.GetOrAddString(name), obj, MetadataTokens.FieldDefinitionHandle(1), MetadataTokens.MethodDefinitionHandle(1));
         md.AddTypeDefinition(TypeAttributes.Public | TypeAttributes.Abstract | TypeAttributes.Sealed,
             module.Klasses.Contains("Program") ? md.GetOrAddString("ZKotlin") : default, md.GetOrAddString("Program"), obj, MetadataTokens.FieldDefinitionHandle(1), MetadataTokens.MethodDefinitionHandle(1));
+        byte[]? pdbBytes = null;
+        DebugDirectoryBuilder? debugDir = null;
+        if (module.DocumentPath != null) {
+            var pdb = new MetadataBuilder();
+            // Not a C# or VB language id. Debuggers use the sequence points; the id only names the producer.
+            var language = new Guid("6a6b6f74-6c69-4e00-8b6b-6f746c696e31");
+            var hashAlg = new Guid("8829d00f-11b8-4213-878b-770e8597ac16");
+            var doc = pdb.AddDocument(pdb.GetOrAddDocumentName(module.DocumentPath), pdb.GetOrAddGuid(hashAlg),
+                pdb.GetOrAddBlob(module.DocumentHash!), pdb.GetOrAddGuid(language));
+            for (int i = 0; i < methods.Count; i++) {
+                var info = debugMethods[i];
+                if (info.Points.Count == 0) { pdb.AddMethodDebugInformation(default, default); continue; }
+                var encoded = new BlobBuilder();
+                EncodePoints(encoded, info.LocalRid, info.Points);
+                pdb.AddMethodDebugInformation(doc, pdb.GetOrAddBlob(encoded));
+            }
+            // A scope with no names still needs the next scope's variable row. A zero there would
+            // end the previous run one row early (the reader treats the next row's list as the end).
+            int nextVariable = 1;
+            var variableStart = new int[methods.Count];
+            for (int i = 0; i < methods.Count; i++) {
+                if (debugMethods[i].Names.Count == 0) continue;
+                variableStart[i] = nextVariable;
+                nextVariable += debugMethods[i].Names.Count;
+            }
+            int sentinel = nextVariable == 1 ? 0 : nextVariable;
+            for (int i = methods.Count - 1; i >= 0; i--)
+                if (variableStart[i] == 0) variableStart[i] = i + 1 < methods.Count ? variableStart[i + 1] : sentinel;
+            for (int i = 0; i < methods.Count; i++) {
+                var info = debugMethods[i];
+                if (info.CodeSize <= 0) throw new InvalidDataException("empty method body");
+                foreach (var local in info.Names.OrderBy(n => n.Index))
+                    pdb.AddLocalVariable(LocalVariableAttributes.None, local.Index, pdb.GetOrAddString(local.Name));
+                var list = variableStart[i] == 0 ? default : MetadataTokens.LocalVariableHandle(variableStart[i]);
+                pdb.AddLocalScope(MetadataTokens.MethodDefinitionHandle(i + 1), default, list, default, 0, info.CodeSize);
+            }
+            var portable = new PortablePdbBuilder(pdb, md.GetRowCounts(), MetadataTokens.MethodDefinitionHandle(1), ContentId);
+            var pdbBlob = new BlobBuilder();
+            var contentId = portable.Serialize(pdbBlob);
+            pdbBytes = pdbBlob.ToArray();
+            debugDir = new DebugDirectoryBuilder();
+            debugDir.AddCodeViewEntry(pdbName!, contentId, 0x0100);
+        }
         var pe = new ManagedPEBuilder(new PEHeaderBuilder(imageCharacteristics: Characteristics.ExecutableImage | Characteristics.Dll),
-            new MetadataRootBuilder(md), body, entryPoint: MetadataTokens.MethodDefinitionHandle(1), flags: CorFlags.ILOnly);
+            new MetadataRootBuilder(md), body, debugDirectoryBuilder: debugDir, entryPoint: MetadataTokens.MethodDefinitionHandle(1), flags: CorFlags.ILOnly);
         var blob = new BlobBuilder(); pe.Serialize(blob);
         // The COFF timestamp is the wall clock. Zero it so the image depends only on the CIL.
+        // The debug-directory timestamp is the PDB content id, not the clock. Zeroing it makes
+        // the runtime omit source lines, so it stays as the assembler wrote it.
         var bytes = blob.ToArray();
         int lfanew = BitConverter.ToInt32(bytes, 0x3C);
         bytes[lfanew + 8] = bytes[lfanew + 9] = bytes[lfanew + 10] = bytes[lfanew + 11] = 0;
+        if (pdbBytes != null)
+            File.WriteAllBytes(Path.ChangeExtension(output, ".pdb"), pdbBytes);
         using var stream = new FileStream(output, FileMode.CreateNew, FileAccess.Write);
         stream.Write(bytes);
+    }
+    record Point(int Offset, int Line);
+    record DebugMethod(List<Point> Points, int LocalRid, int CodeSize, List<NamedSlot> Names);
+    // Portable PDB sequence-point blob. One document lives on the method-debug row, so no document
+    // record is required. A line of 0 is the hidden point (delta lines and columns both zero).
+    static void EncodePoints(BlobBuilder blob, int localRid, List<Point> points)
+    {
+        blob.WriteCompressedInteger(localRid);
+        int previousOffset = 0;
+        int previousLine = -1;
+        int previousColumn = 0;
+        for (int i = 0; i < points.Count; i++) {
+            var point = points[i];
+            int delta = point.Offset - previousOffset;
+            if (i > 0 && delta <= 0) throw new InvalidDataException("sequence point offsets must increase");
+            blob.WriteCompressedInteger(delta);
+            previousOffset = point.Offset;
+            if (point.Line == 0) {
+                blob.WriteCompressedInteger(0);
+                blob.WriteCompressedInteger(0);
+                continue;
+            }
+            blob.WriteCompressedInteger(0);
+            blob.WriteCompressedInteger(1);
+            if (previousLine < 0) {
+                blob.WriteCompressedInteger(point.Line);
+                blob.WriteCompressedInteger(1);
+            } else {
+                blob.WriteCompressedSignedInteger(point.Line - previousLine);
+                blob.WriteCompressedSignedInteger(1 - previousColumn);
+            }
+            previousLine = point.Line;
+            previousColumn = 1;
+        }
+    }
+    static BlobContentId ContentId(IEnumerable<Blob> blobs)
+    {
+        using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
+        foreach (var blob in blobs) hash.AppendData(blob.GetBytes().AsSpan());
+        var digest = hash.GetHashAndReset();
+        return new BlobContentId(new Guid(digest.AsSpan(0, 16)), BitConverter.ToUInt32(digest, 16));
     }
 }

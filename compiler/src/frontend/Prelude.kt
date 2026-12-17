@@ -734,6 +734,7 @@ fun withPrelude(src: String, p: Program): Program {
     val text = (if (ranges) INT_PROGRESSION + LONG_PROGRESSION + CHAR_PROGRESSION + (if (UNSIGNED_USE.containsMatchIn(src)) UNSIGNED_PROGRESSION else "") else "") + (if (exc) EXCEPTION_CLASSES else "") + (if (result) RESULT else "") + (if (pairs) PAIRS else "") + (if (zip) ZIP_EXT else "") + (if (sets) SETS else "") + (if (cmp) COMPARABLE else "") + (if (lists) LIST_EXT else "") + (if (arrx) ARRAY_EXT else "") + (if (lists && ranges) RANGE_LIST_EXT + (if (UNSIGNED_USE.containsMatchIn(src)) UNSIGNED_RANGE_LIST_EXT else "") else "") + (if (idx) INDICES else "") + (if (linit) LIST_INIT else "") + (if (scope) SCOPE_FUNS else "") + (if (aon) ARRAY_OF_NULLS else "") + (if (amore) ARRAY_MORE else "") + (if (lz) LAZY else "") + (if (anyObj) ANY_OBJ else "") + (if (mm) MIN_MAX else "") + (if (el) EMPTY_LIST else "") + (if (mmod) MEMORY_MODEL else "") + (if (kcls) KCLASS else "") + (if (strx || strm) STRING_EXT else "") + (if (strm) STRING_MORE else "") + (if (strx && STRING_NULLABLE_USE.containsMatchIn(src)) STRING_NULLABLE else "") + (if (coro) KOTLINX_COROUTINES else "") + (if (ser) KOTLINX_SERIALIZATION else "") + (if (bytes) BYTES else "") + (if (arcRefs) ARC_REFS else "")
     val lib = Parser(Lexer(text).lex()).program()
     compilationContext.libClasses.addAll(lib.classes.map { it.name })
+    compilationContext.libFuns.addAll(lib.funs.map { it.name })
     val taken = p.funs.map { it.name }.toSet() + p.classes.map { it.name }
     return Program(p.funs + lib.funs.filter { it.name !in taken }, p.classes + lib.classes.filter { it.name !in taken },
         p.ifaces + lib.ifaces.filter { i -> p.ifaces.none { it.name == i.name } }, p.globals + lib.globals, p.companions + lib.companions)
@@ -799,6 +800,8 @@ fun withAny(src: String, p: Program): Program {
         sb.append("    throw ClassCastException(\"not a Number\")\n}\n")
     }
     val lib = Parser(Lexer("interface Any\n" + sb).lex()).program()
+    compilationContext.libClasses.addAll(lib0.classes.map { it.name })
+    compilationContext.libFuns.addAll(lib.funs.map { it.name })
     fun withAnySuper(c: ClassD) = if ("Any" in c.supers) c else
         ClassD(c.name, c.fields, c.supers + "Any", c.methods, c.line, c.ctorParams, c.inits, c.superArgs, c.typeParams, c.enumEntries, c.isValue, c.superTypeArgs)
     return Program(p.funs + lib.funs, all.map { withAnySuper(it) }, p.ifaces + lib.ifaces, p.globals, p.companions)

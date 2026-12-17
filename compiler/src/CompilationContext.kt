@@ -32,11 +32,13 @@ class CompilationContext {
     var usesRef = false
     /** Classes declared by the prelude (not by the program): `--memory=arc` reports their possible cycles apart. */
     val libClasses = HashSet<String>()
+    /** Top-level functions declared by the prelude or `Any` support, not by the program. */
+    val libFuns = HashSet<String>()
     /** Basename used in `!DIFile` (and therefore zpit's `loc = "line L"` mapping). */
     var sourceFile: String = DEBUG_DEFAULT_FILE
     /** Directory component of `!DIFile`. */
     var sourceDir: String = DEBUG_DEFAULT_DIR
-    /** When true, NativeBackend emits line-tables-only `!DILocation` (CLI `--emit-llvm` / `-S`). */
+    /** When true, NativeBackend emits line-tables-only `!DILocation` (CLI `--emit-llvm` / `-S`, and the dotnet PDB). */
     var emitDebugInfo: Boolean = false
     /**
      * Dotnet standard-exception records ([ClrExc]) instead of native vtable objects.

@@ -74,6 +74,10 @@ class Inst(val res: String?, val op: String) {
     var callee: LValue? = null
     var fnTy: FuncT? = null
     var line = 0
+    /** Metadata id of a trailing `!dbg !N`, or 0 when the instruction has none. */
+    var dbg: Int = 0
+    /** Kotlin source line resolved from [dbg], or 0 when the instruction is unmapped. */
+    var srcLine: Int = 0
     override fun toString() = "${res?.let { "%$it = " } ?: ""}$op $ty ${ops.joinToString()}"
 }
 
@@ -572,11 +576,23 @@ class IrParser(src: String, private val distinguishZero: Boolean = false,
             else -> err("unsupported instruction '$op'")
         }
         // Trailing metadata, alignment, orderings: the rest of the line (switch/phi lines end where parsed).
-        if (t.line == line || (toks[p - 1].line == t.line)) skipToLineEnd(toks[p - 1].line)
+        if (t.line == line || (toks[p - 1].line == t.line)) skipToLineEnd(toks[p - 1].line, i)
         return i
     }
 
-    private fun skipToLineEnd(l: Int) { while (t.k != TK.EOF && t.line == l && !(t.k == TK.LABEL) && !isP("}")) p++ }
+    private fun skipToLineEnd(l: Int, inst: Inst) {
+        while (t.k != TK.EOF && t.line == l && !(t.k == TK.LABEL) && !isP("}")) {
+            if (t.k == TK.META && t.s == "dbg" && peek().k == TK.META && peek().line == l && peek().s.isNotEmpty() && peek().s.all { it.isDigit() }) {
+                val id = peek().s.toInt()
+                if (id <= 0) err("bad !dbg")
+                if (inst.dbg != 0 && inst.dbg != id) err("conflicting !dbg")
+                inst.dbg = id
+                p += 2
+                continue
+            }
+            p++
+        }
+    }
 
     private fun call(i: Inst) {
         while (t.k == TK.WORD && (t.s in INST_FLAGS || t.s in LINKAGE || t.s in PARAM_ATTRS || t.s in ATTR_ARG || t.s == "cc")) {

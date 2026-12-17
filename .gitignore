@@ -10,6 +10,11 @@ bench/kllvm/*
 /bench/cpu.txt
 .zig-cache/
 compiler/build/
+# Local `dotnet build` output beside the assembler and the PDB checker.
+compiler/runtime/dotnet/bin/
+compiler/runtime/dotnet/obj/
+compiler/tests/dotnet/**/bin/
+compiler/tests/dotnet/**/obj/
 .upstream-cache/
 
 # Former git submodule working tree (vendored to native/gc/c)

@@ -11,6 +11,7 @@ import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.io.TempDir
 import zkotlin.CompileError
 import zkotlin.dotnet.CilBackend
+import zkotlin.dotnet.CilSource
 
 class CilCfgTest {
     @TempDir lateinit var temp: Path
@@ -1032,4 +1033,56 @@ class CilCfgTest {
         assertTrue(cil.contains("ldc8 -7\nceq\nbrtrue"))
         assertEquals("4294967297\n-7\n3\n3\n4\n", execute(cil))
     }
+
+    @Test
+    fun debugLocationsSurviveLowering() {
+        val cil = CilBackend(debugIr("!DILocation(line: 2, column: 1, scope: !10)"), source = debugSource).generate()
+        assertTrue(cil.startsWith("zkotlin-cil-v1\ndocument "))
+        assertTrue(cil.contains("loc 2"))
+        assertTrue(cil.contains("param 0 left"))
+        assertTrue(cil.contains("local ") && cil.contains(" sum\n"))
+        assertEquals(cil, CilBackend(debugIr("!DILocation(line: 2, column: 1, scope: !10)"), source = debugSource).generate())
+    }
+
+    @Test
+    fun invalidDebugMetadataIsRejected() {
+        val badLine = assertThrows(CompileError::class.java) {
+            CilBackend(debugIr("!DILocation(line: 0, column: 1, scope: !10)"), source = debugSource).generate()
+        }
+        assertTrue(badLine.message.orEmpty().contains("invalid debug"))
+        val dangling = assertThrows(CompileError::class.java) {
+            CilBackend(debugIr("!DILocation(line: 2, column: 1, scope: !99)"), source = debugSource).generate()
+        }
+        assertTrue(dangling.message.orEmpty().contains("not in a subprogram"))
+    }
+
+    private val debugSource = CilSource("a.kt", "ab".repeat(32))
+
+    private fun debugIr(location: String) = """
+        define void @k.init.globals() {
+        entry:
+          ret void
+        }
+        define void @k.main() !dbg !20 {
+        entry:
+          call void @k.add(i32 1, i32 2), !dbg !21
+          ret void, !dbg !21
+        }
+        define void @k.add(i32 %a.left, i32 %a.right) !dbg !10 {
+        entry:
+          %l.sum.1 = alloca i32
+          store i32 %a.left, ptr %l.sum.1, !dbg !11
+          %v = load i32, ptr %l.sum.1, !dbg !12
+          ret void, !dbg !12
+        }
+        !10 = distinct !DISubprogram(name: "k.add", scope: !3, file: !3, line: 1, type: !4, scopeLine: 1, flags: DIFlagPrototyped, spFlags: DISPFlagDefinition, unit: !5, retainedNodes: !6)
+        !11 = $location
+        !12 = !DILocation(line: 3, column: 1, scope: !10)
+        !20 = distinct !DISubprogram(name: "k.main", scope: !3, file: !3, line: 4, type: !4, scopeLine: 4, flags: DIFlagPrototyped, spFlags: DISPFlagDefinition, unit: !5, retainedNodes: !6)
+        !21 = !DILocation(line: 5, column: 1, scope: !20)
+        !3 = !DIFile(filename: "a.kt", directory: ".")
+        !4 = !DISubroutineType(types: !6)
+        !5 = distinct !DICompileUnit(language: DW_LANG_C, file: !3, producer: "zkotlinc", isOptimized: false, runtimeVersion: 0, emissionKind: LineTablesOnly, enums: !6)
+        !6 = !{}
+    """.trimIndent()
 }

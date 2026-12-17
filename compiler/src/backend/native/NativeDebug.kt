@@ -6,6 +6,13 @@ internal const val DEBUG_DEFAULT_FILE = "input.kt"
 /** Default directory component of [DIFile] when the compilation has no path. */
 internal const val DEBUG_DEFAULT_DIR = "."
 
+/** Path recorded in `!DIFile` and the Portable PDB. A missing directory is the file name alone. */
+internal fun debugPath(dir: String, file: String) = when {
+    dir == "." -> file
+    dir.isEmpty() -> "/$file"
+    else -> "$dir/$file"
+}
+
 /** DWARF version written in `!llvm.module.flags`. */
 internal const val DEBUG_DWARF_VERSION = 4
 
@@ -42,8 +49,10 @@ internal fun NativeBackend.ensureDbgModule() {
     dbgNextId = DEBUG_ID_FIRST_USER
 }
 
-internal fun NativeBackend.beginFunctionDbg(name: String, fnLine: Int) {
-    if (!compilationContext.emitDebugInfo) {
+internal fun NativeBackend.beginFunctionDbg(name: String, fnLine: Int, user: Boolean = true) {
+    // Library functions keep their own line numbers. Attributing them to the user's file would make a
+    // stack trace point at the wrong source, so they stay unmapped.
+    if (!compilationContext.emitDebugInfo || !user || fnLine <= 0) {
         dbgSub = null
         dbgLocs.clear()
         return
