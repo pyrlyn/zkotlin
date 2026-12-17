@@ -18,26 +18,44 @@ static class MetaTypes
         var entry = Assembly.LoadFile(System.IO.Path.GetFullPath(args[0])).EntryPoint;
         if (entry == null || !entry.IsStatic || entry.Name != "Main" ||
             entry.ReturnType != typeof(void) || entry.GetParameters().Length != 0) return 1;
+        var host = entry.DeclaringType!.FullName;
+        if (host != "Program" && host != "ZKotlin.Program") return 1;
         var names = new System.Collections.Generic.HashSet<string>();
         foreach (var handle in reader.MethodDefinitions)
         {
             var method = reader.GetMethodDefinition(handle);
-            Console.WriteLine($"method {reader.GetString(method.Name)} {Convert.ToHexString(reader.GetBlobBytes(method.Signature))}");
+            var vis = (method.Attributes & MethodAttributes.MemberAccessMask) == MethodAttributes.Public ? "public" : "assembly";
+            Console.WriteLine($"method {vis} {reader.GetString(method.Name)} {Convert.ToHexString(reader.GetBlobBytes(method.Signature))}");
             if ((method.Attributes & MethodAttributes.PinvokeImpl) != 0)
             {
                 Console.Error.WriteLine("pinvoke");
                 return 1;
             }
         }
+        foreach (var handle in reader.AssemblyReferences)
+        {
+            var asm = reader.GetAssemblyReference(handle);
+            if (asm.PublicKeyOrToken.IsNil) continue;
+            var token = Convert.ToHexString(reader.GetBlobBytes(asm.PublicKeyOrToken)).ToLowerInvariant();
+            Console.WriteLine($"assemblyref {reader.GetString(asm.Name)} {asm.Version} {token}");
+        }
+        foreach (var handle in reader.MemberReferences)
+        {
+            var member = reader.GetMemberReference(handle);
+            if (member.Parent.Kind != HandleKind.TypeReference) continue;
+            var type = reader.GetTypeReference((TypeReferenceHandle)member.Parent);
+            Console.WriteLine($"memberref {reader.GetString(type.Namespace)}.{reader.GetString(type.Name)}.{reader.GetString(member.Name)}");
+        }
         foreach (var handle in reader.TypeDefinitions)
         {
             var type = reader.GetTypeDefinition(handle);
             var name = reader.GetString(type.Name);
-            if (!names.Add(name)) {
+            var fullName = type.Namespace.IsNil ? name : reader.GetString(type.Namespace) + "." + name;
+            if (!names.Add(fullName)) {
                 Console.Error.WriteLine("duplicate type " + name);
                 return 1;
             }
-            if (name == "<Module>" || name == entry.DeclaringType!.Name) continue;
+            if (name == "<Module>" || fullName == host) continue;
             if ((type.Attributes & TypeAttributes.VisibilityMask) != TypeAttributes.Public) return 1;
             if (type.GetFields().Any() || type.GetMethods().Any())
             {

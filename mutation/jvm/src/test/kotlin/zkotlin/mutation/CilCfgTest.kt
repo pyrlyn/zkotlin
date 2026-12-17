@@ -76,6 +76,14 @@ class CilCfgTest {
     """.trimIndent()).generate()
 
     @Test
+    fun approvedCallMustMatchDeclaration() {
+        val error = assertThrows(CompileError::class.java) {
+            lower("entry:\n  %n = call i32 @System_Math_Abs(i32 -1)\n  ret void", "declare i64 @System_Math_Abs(i64)")
+        }
+        assertTrue(error.message.orEmpty().contains("not an approved .NET API"))
+    }
+
+    @Test
     fun coroutinePreservesValueUsedOnlyByPhiAfterResume() {
         val cil = lower("""
             entry:
@@ -256,9 +264,9 @@ class CilCfgTest {
             foreach (var h in md.MethodDefinitions) {
                 var m = md.GetMethodDefinition(h);
                 var name = md.GetString(m.Name);
-                if (name is "k2" or "k3") {
+                if (name is "zk.2" or "mixed") {
                     Console.WriteLine(name + ":" + pe.GetMethodBody(m.RelativeVirtualAddress).MaxStack);
-                    if (name == "k3") Console.WriteLine(Convert.ToHexString(md.GetBlobBytes(m.Signature)));
+                    if (name == "mixed") Console.WriteLine(Convert.ToHexString(md.GetBlobBytes(m.Signature)));
                 }
             }
         """.trimIndent())
@@ -268,7 +276,7 @@ class CilCfgTest {
             "--disable-build-servers", "--nologo", "-o", "inspector/tool")
         // 00 static signature, argument count 07, I8 result (0A), four I4
         // arguments (08), I8 (0A), R4 (0C), R8 (0D). Callee maxstack=2.
-        assertEquals("k2:7\nk3:2\n00070A080808080A0C0D\n",
+        assertEquals("zk.2:7\nmixed:2\n00070A080808080A0C0D\n",
             run("dotnet", "inspector/tool/CilAssembler.dll", "program.dll").replace("\r\n", "\n"))
     }
 

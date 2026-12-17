@@ -774,15 +774,18 @@ class Parser(toks: List<Tok>) {
         }
     }
 
-    fun program(): Program {
+    fun program(visibility: MutableMap<String, MutableList<Boolean>>? = null): Program {
+        var publicDecl = true
         val globals = ArrayList<VarS>(); val funs = ArrayList<FunD>(); val classes = ArrayList<ClassD>(); val ifaces = ArrayList<InterfaceD>()
         collectAliases()
         while (true) {
             skipNL()
+            val visible = publicDecl
+            publicDecl = true
             val tk = peek()
             when {
                 tk.k == K.EOF -> break
-                tk.k == K.OP && tk.s == "@" -> skipLine()
+                tk.k == K.OP && tk.s == "@" -> { skipLine(); publicDecl = visible }
                 tk.k == K.ID && tk.s == "typealias" && t[p + 1].k == K.ID && t[p + 2].k == K.OP && t[p + 2].s == "=" -> { p += 3; type() }
                 tk.k == K.ID && tk.s == "typealias" && t[p + 1].k == K.ID && t[p + 1].s in genericAliases -> { p += 2; typeParams(); expectOp("="); type() }
                 tk.k == K.ID && tk.s == "typealias" -> fail("generic type aliases are not supported", tk)
@@ -807,7 +810,10 @@ class Parser(toks: List<Tok>) {
                     classes.add(ClassD(c.name, c.fields, c.supers, ms, c.line, c.ctorParams, c.inits, c.superArgs, c.typeParams, null, true, c.superTypeArgs))
                 }
                 tk.k == K.ID && tk.s == "data" && t[p + 1].k == K.ID && t[p + 1].s == "class" -> { p++; classes.add(dataClass(classDecl())) }
-                tk.k == K.ID && tk.s in setOf("private", "internal", "public", "inline", "data", "operator", "infix", "tailrec", "const", "open", "final", "abstract", "sealed", "suspend") -> p++
+                tk.k == K.ID && tk.s in setOf("private", "internal", "public", "inline", "data", "operator", "infix", "tailrec", "const", "open", "final", "abstract", "sealed", "suspend") -> {
+                    publicDecl = visible && tk.s != "private" && tk.s != "internal"
+                    p++
+                }
                 tk.k == K.ID && (tk.s == "val" || tk.s == "var") && topProperty(funs) -> { pendingGlobal?.let { globals.add(it) }; pendingGlobal = null }
                 tk.k == K.ID && (tk.s == "val" || tk.s == "var") && (t[p + 1].k == K.OP && (t[p + 1].s == "<" || t[p + 1].s == "(") ||
                     t[p + 1].k == K.ID && t[p + 2].k == K.OP && (t[p + 2].s == "." || t[p + 2].s == "<")) -> {
@@ -823,8 +829,12 @@ class Parser(toks: List<Tok>) {
                     if (f.body != null || f.exprBody != null || f.ret == null || f.typeParams.isNotEmpty() || f.recv != null) fail("an external fun needs an explicit return type and no body, type parameters or receiver", tk)
                     Externs.names.add(f.name); funs.add(f)
                 }
-                tk.k == K.ID && tk.s == "fun" -> funs.add(function())
-                isContextDecl() -> contextDecl()
+                tk.k == K.ID && tk.s == "fun" -> {
+                    val f = function()
+                    funs.add(f)
+                    if (f.recv == null) visibility?.getOrPut(f.name) { ArrayList() }?.add(visible)
+                }
+                isContextDecl() -> { contextDecl(); publicDecl = visible }
                 tk.k == K.ID && (tk.s == "val" || tk.s == "var" || tk.s == "class" || tk.s == "object" || tk.s == "interface") && pendingCtx != null -> noCtx()
                 tk.k == K.ID && tk.s == "class" -> classes.add(classDecl())
                 tk.k == K.ID && tk.s == "enum" && t[p + 1].k == K.ID && t[p + 1].s == "class" -> { p++; classes.add(classDecl(true)) }

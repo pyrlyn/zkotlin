@@ -23,12 +23,12 @@ bin/zkotlinc --target dotnet compiler/tests/dotnet/scalar.kt -o ./scalar.dll
 dotnet ./scalar.dll
 ```
 
-The output and matching `scalar.runtimeconfig.json` must not already exist in this prototype:
-both names are created exclusively. Temporary assembler project/build artifacts are private to the
-invocation and disposed after completion. The fresh two-file publication is not a production
+The output, `scalar.runtimeconfig.json` and `scalar.deps.json` must all have unused paths.
+The compiler creates each file exclusively. Temporary assembler project/build artifacts are private to the
+invocation and disposed after completion. Publication is not a production
 transaction across a crash; failure before publication (including unsupported lowering) creates no
 DLL or sidecar. If a concurrent writer claims the DLL pathname between exclusive publication
-of its sidecar and DLL, the newly created sidecar is deliberately retained rather than deleting
+of the sidecars and DLL, the newly created sidecars are deliberately retained rather than deleting
 a public pathname that may have been replaced. `-S` still emits the shared LLVM IR rather than CIL. Native collector/linking,
 `--minify`, optimization-tool and debug/emit options are not supported in this first CLR lane.
 `bin/zkotlinc` bypasses native GC setup for the dotnet target.
@@ -156,9 +156,22 @@ a public pathname that may have been replaced. `-S` still emits the shared LLVM 
   `delay` advances a virtual clock. An atomic or volatile load or store is the plain access.
   Compare-exchange, an atomic read-modify-write and a fence stay rejected. The frame is not a
   second garbage collector; retain and release in the IR stay as they are.
+- CLR10 publishes the program as assembly `ZKotlinProgram` 1.0.0.0. Reachable public top-level functions
+  become static methods on `Program` (`ZKotlin.Program` if Kotlin defines a class named `Program`).
+  The type initializer sets up globals once, even when a C# caller invokes an export before `Main`.
+  Overloads share the Kotlin name and must have distinct CLI parameter types. The compiler rejects
+  ambiguous exports, including methods differing only by return type. Private and internal
+  functions and compiler helpers stay assembly-visible. `external fun
+  System_Math_Abs` and `System_Math_AbsLong` are MemberRefs to `System.Math.Abs` on `System.Runtime`
+  10.0.0.0; any other external function is rejected and no PInvoke is emitted. The module id is a
+  hash of the CIL, so a program that does not use the private memory runtime publishes byte-identical
+  DLL, runtimeconfig and `deps.json` on a second compile. The manifest names `Microsoft.NETCore.App`
+  10.0.0 and, when memory is used, the private runtime assembly. The host still launches from the
+  DLL and runtimeconfig alone. A memory program's private runtime name includes the build token, so
+  those images are not byte-identical across runs.
   The translation rejects any unsupported reachable instruction or incompatible operand instead of
   silently emitting invalid code. Source-to-CIL debug mapping and wider standard-library formatting
-  are not established; no cross-runtime, cross-platform or performance claims are made yet.
+  are not established; no performance claims are made yet.
 
 The shared LLVM parser historically only consumed linked/optimized IR on JVM; raw program IR
 includes external globals with no initializer. The parser now tracks the current global's
@@ -169,7 +182,7 @@ regression tests still gate integration.
 
 `compiler/tests/dotnet/run.sh` compiles Kotlin fixtures through the actual driver, launches the
 managed DLL with dotnet, checks scalar, CFG, numeric, scalar globals, explicit heap, pointer globals, all primitive array kinds, strings/Unicode/raw bytes, floating formatting, reference arrays/varargs, arithmetic-zero cases, source try/catch/finally, class dispatch, monomorphized generics, closures, SAM and callable references, lists, sets, maps, ranges and enum values, and single-threaded coroutines (yield, virtual delay, cancellation, a value live across suspend) against the native stdout, validates independent sidecar publication and clean-directory execution, and requires unsupported
-native calls and custom exception classes to fail without a DLL/sidecar. The class fixture and the generics fixture are also checked with `System.Reflection.Metadata`: the Kotlin type names are present (including `$Lam`, `$Ref` and `$PRef` classes), those types have no fields or methods, a second compile prints the same names, and the assembly has no PInvoke. A reduced set of unmodified upstream box tests is copied, given a temporary `main`, and must print `OK`. The success fixture
+native calls and custom exception classes to fail without a DLL/sidecar. The interop fixture checks public overload exports, a second export, assembly-only compiler methods, `System.Math.Abs` member refs, framework assembly identity 10.0.0.0 with token `b03f5f7f11d50a3a`, a C# caller, a rejected external signature, and byte-identical DLL, runtimeconfig and dependency manifest. The class fixture and the generics fixture are also checked with `System.Reflection.Metadata`: the Kotlin type names are present (including `$Lam`, `$Ref` and `$PRef` classes), those types have no fields or methods, a second compile prints the same names, and the assembly has no PInvoke. A reduced set of unmodified upstream box tests is copied, given a temporary `main`, and must print `OK`. The success fixture
 is also compiled with the native backend (`--alloc malloc`) and the two stdouts must match.
 The Linux compiler CI lane installs .NET 10 and runs the tests
 without skipping unavailable CLR execution. The JVM testing lane separately uses .NET 10 to
@@ -192,7 +205,7 @@ The integrated K/N CLI and all four compiler CI jobs were later verified on the 
 [#268](https://github.com/pyrlyn/zkotlin/pull/268) ([CI](https://github.com/pyrlyn/zkotlin/actions/runs/47163223546));
 CLR01 was merged and #254 closed. CLR02 was also merged in [#269](https://github.com/pyrlyn/zkotlin/pull/269)
 ([CI](https://github.com/pyrlyn/zkotlin/actions/runs/47228340189)); #255 is closed. CLR03 was merged
-in [#270](https://github.com/pyrlyn/zkotlin/pull/270) ([CI](https://github.com/pyrlyn/zkotlin/actions/runs/47267788670)); #256 closed. CLR04 was merged in [#271](https://github.com/pyrlyn/zkotlin/pull/271); #257 is closed. CLR05 was merged in [#279](https://github.com/pyrlyn/zkotlin/pull/279); #258 is closed. CLR06 was merged in [#280](https://github.com/pyrlyn/zkotlin/pull/280); #259 is closed. CLR07 was merged in [#283](https://github.com/pyrlyn/zkotlin/pull/283); #260 is closed. CLR08 was merged in [#284](https://github.com/pyrlyn/zkotlin/pull/284); #261 is closed. The roadmap #253 remains open. CLR09 (#262) stays open until its pull request is merged.
+in [#270](https://github.com/pyrlyn/zkotlin/pull/270) ([CI](https://github.com/pyrlyn/zkotlin/actions/runs/47267788670)); #256 closed. CLR04 was merged in [#271](https://github.com/pyrlyn/zkotlin/pull/271); #257 is closed. CLR05 was merged in [#279](https://github.com/pyrlyn/zkotlin/pull/279); #258 is closed. CLR06 was merged in [#280](https://github.com/pyrlyn/zkotlin/pull/280); #259 is closed. CLR07 was merged in [#283](https://github.com/pyrlyn/zkotlin/pull/283); #260 is closed. CLR08 was merged in [#284](https://github.com/pyrlyn/zkotlin/pull/284); #261 is closed. CLR09 was merged in [#285](https://github.com/pyrlyn/zkotlin/pull/285); #262 is closed. The roadmap #253 remains open. CLR10 (#263) stays open until its pull request is merged.
 
 ## Stages
 

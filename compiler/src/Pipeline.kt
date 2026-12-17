@@ -11,7 +11,7 @@ private const val SUSPEND_MAIN_NAME = "kxSuspendMain"
  * merge the prelude and `Any` support, then generate code. The rewrites work on tokens, so string literals and
  * comments that merely contain `suspend fun main()` or `X.serializer()` are left alone.
  */
-fun compileToIr(src: String, sourceFile: String = DEBUG_DEFAULT_FILE, sourceDir: String = DEBUG_DEFAULT_DIR, emitDebugInfo: Boolean = false, clrExceptions: Boolean = false, clrObjects: Boolean = false): String {
+fun compileToIr(src: String, sourceFile: String = DEBUG_DEFAULT_FILE, sourceDir: String = DEBUG_DEFAULT_DIR, emitDebugInfo: Boolean = false, clrExceptions: Boolean = false, clrObjects: Boolean = false, clrExports: MutableSet<String>? = null): String {
     val previous = compilationContext
     compilationContext = CompilationContext()
     compilationContext.sourceFile = sourceFile
@@ -20,10 +20,10 @@ fun compileToIr(src: String, sourceFile: String = DEBUG_DEFAULT_FILE, sourceDir:
     compilationContext.clrExceptions = clrExceptions
     compilationContext.clrObjects = clrObjects
     // stripCombinedBindings is a source-load rewrite only (//@zk prefix, kn-block drop); prelude still uses Lexer directly.
-    return try { compileInContext(stripCombinedBindings(src)) } finally { compilationContext = previous }
+    return try { compileInContext(stripCombinedBindings(src), clrExports) } finally { compilationContext = previous }
 }
 
-private fun compileInContext(src: String): String {
+private fun compileInContext(src: String, clrExports: MutableSet<String>?): String {
     var toks = Lexer(src).lex()
     // Text whose words decide which prelude parts are merged (withPrelude / withAny scan it), with the generated code.
     var text = src
@@ -35,7 +35,20 @@ private fun compileInContext(src: String): String {
         toks = appendSource(rewritten, gen, text)
         text = "$text\n$gen"
     }
-    return compileGenerics(withAny(text, withPrelude(text, Parser(toks).program())))
+    // Match source visibility in declaration order against the names assigned by
+    // renameOverloads. Prelude functions and synthetic helpers stay internal.
+    val visibility = if (clrExports == null) null else mutableMapOf<String, MutableList<Boolean>>()
+    val program = Parser(toks).program(visibility)
+    val ir = compileGenerics(withAny(text, withPrelude(text, program)))
+    if (clrExports != null && visibility != null) for ((name, flags) in visibility) {
+        val overloads = Overloads.map[name]
+        if (overloads == null) {
+            if (flags.singleOrNull() == true) clrExports.add(name)
+        } else if (overloads.size == flags.size) {
+            for (i in flags.indices) if (flags[i]) clrExports.add(overloads[i].name)
+        }
+    }
+    return ir
 }
 
 /**
