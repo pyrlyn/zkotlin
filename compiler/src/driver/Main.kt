@@ -327,7 +327,13 @@ private fun compile(args: Array<String>) {
             st.removedRetains, st.removedReleases, st.acrossBlocks, st.retains, st.releases)
         optimized
     } else lowered
-    if (onlyIr) { writeFile(output, ir); return }
+    // The first tool reading the program IR determines its intrinsic signatures.
+    val optTool by lazy { findOpt(optPath, majorVersion(cc)) }
+    if (onlyIr) {
+        val reader = if (noOpt) cc else optTool ?: cc
+        writeFile(output, coroutineIr(ir, majorVersion(reader)))
+        return
+    }
     // Same IR for compact and rc (neither defers RC); only the linked collector differs.
     if (jsAutoGc && !allocatesCyclic(ir)) { gc = JS_ACYCLIC_GC; if (!checkGc(gc)) return }
     // wasm32 archives (wasm) and bitcode (js) live under their own prefix so they never replace the host ones in zig-out/lib.
@@ -382,13 +388,15 @@ private fun compile(args: Array<String>) {
     val defs = listOfNotNull(if (alloc == "pool") "-DRT_POOL" else null, if (alloc == "malloc") "-DRT_PLAIN_MALLOC" else null,
         if (leakCheck) "-DRT_LEAKCHECK" else null)
     if (target == Target.JVM) {
-        val opt = findOpt(optPath, majorVersion(cc)) ?: run { fprintf(stderr, "error: LLVM opt not found (--opt <path> or NK_OPT); the jvm target needs it\n"); exit(1); return }
-        try { linkJvm(ir, output, runtime, gcObjPath, defs + "-I$gcDir" + words(gcFlags), links, cc, opt, emitLl) }
+        val opt = optTool ?: run { fprintf(stderr, "error: LLVM opt not found (--opt <path> or NK_OPT); the jvm target needs it\n"); exit(1); return }
+        try { linkJvm(coroutineIr(ir, majorVersion(opt)), output, runtime, gcObjPath, defs + "-I$gcDir" + words(gcFlags), links, cc, opt, emitLl) }
         catch (e: CompileError) { fprintf(stderr, "%s: error: %s\n", input, e.message); exit(1) }
         return
     }
     val ll = "$output.ll"
-    writeFile(ll, if (wasm) wasmKeepHotCalls(ir) else ir)
+    val reader = if (noOpt) cc else optTool ?: cc
+    val programIr = coroutineIr(ir, majorVersion(reader))
+    writeFile(ll, if (wasm) wasmKeepHotCalls(programIr) else programIr)
     val link = if (alloc == "mimalloc") {
         val dir = findMimalloc() ?: run {
             remove(ll)
@@ -402,7 +410,7 @@ private fun compile(args: Array<String>) {
     val tmps = ArrayList<String>()
     fun cleanup() { if (!emitLl) { remove(ll); tmps.forEach { remove(it) } } }
     if (!noOpt) {
-        val opt = findOpt(optPath, majorVersion(cc)) ?: run {
+        val opt = optTool ?: run {
             cleanup()
             fprintf(stderr, "error: LLVM opt not found (or not executable). Pass --opt <path>, set NK_OPT, put opt on PATH, " +
                 "install LLVM (e.g. brew install llvm, or mise install in the repo), or use --no-opt\n")
