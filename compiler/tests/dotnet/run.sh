@@ -14,6 +14,7 @@ for fixture in scalar signed cfg numeric globals heap; do
     diff -u "$root/compiler/tests/dotnet/$fixture.out" "$tmp/$fixture.out"
     test -s "$tmp/$fixture.runtimeconfig.json"
     test -s "$tmp/$fixture.deps.json"
+    test -s "$tmp/$fixture.pdb"
     # Real PE header; CLR execution above checks the actual managed entry point.
     test "$(head -c2 "$tmp/$fixture.dll")" = MZ
 done
@@ -128,6 +129,7 @@ test "$before" = "$after"
 cmp "$tmp/interop.dll" "$tmp/again/interop.dll"
 cmp "$tmp/interop.runtimeconfig.json" "$tmp/again/interop.runtimeconfig.json"
 cmp "$tmp/interop.deps.json" "$tmp/again/interop.deps.json"
+cmp "$tmp/interop.pdb" "$tmp/again/interop.pdb"
 grep -q '"tfm":"net10.0"' "$tmp/interop.runtimeconfig.json"
 grep -q '"name":"Microsoft.NETCore.App","version":"10.0.0"' "$tmp/interop.runtimeconfig.json"
 grep -q '.NETCoreApp,Version=v10.0' "$tmp/interop.deps.json"
@@ -167,6 +169,7 @@ grep -q 'CLR export pick' "$tmp/ambiguous.err"
 test ! -e "$tmp/ambiguous.dll"
 test ! -e "$tmp/ambiguous.runtimeconfig.json"
 test ! -e "$tmp/ambiguous.deps.json"
+test ! -e "$tmp/ambiguous.pdb"
 # A mismatched allowlist signature is not an import, and it publishes nothing.
 cat > "$tmp/bad-abs.kt" <<'EOF'
 external fun System_Math_Abs(n: Long): Long
@@ -175,14 +178,14 @@ EOF
 if "$nkc" --target dotnet "$tmp/bad-abs.kt" -o "$tmp/bad-abs.dll" >"$tmp/bad-abs.out" 2>"$tmp/bad-abs.err"; then
     echo "mismatched BCL signature accepted" >&2; exit 1
 fi
-test ! -e "$tmp/bad-abs.dll" && test ! -e "$tmp/bad-abs.runtimeconfig.json" && test ! -e "$tmp/bad-abs.deps.json"
+test ! -e "$tmp/bad-abs.dll" && test ! -e "$tmp/bad-abs.runtimeconfig.json" && test ! -e "$tmp/bad-abs.deps.json" && test ! -e "$tmp/bad-abs.pdb"
 grep -q 'not an approved .NET API' "$tmp/bad-abs.err"
 printf 'existing\n' > "$tmp/held.deps.json"
 if "$nkc" --target dotnet "$root/compiler/tests/dotnet/interop.kt" -o "$tmp/held.dll" >"$tmp/held.out" 2>"$tmp/held.err"; then
     echo "existing dependency manifest overwritten" >&2; exit 1
 fi
 test "$(cat "$tmp/held.deps.json")" = existing
-test ! -e "$tmp/held.dll" && test ! -e "$tmp/held.runtimeconfig.json"
+test ! -e "$tmp/held.dll" && test ! -e "$tmp/held.runtimeconfig.json" && test ! -e "$tmp/held.pdb"
 # Native Char output preserves the raw three UTF-8 bytes of a surrogate
 # code unit; source String literal encoding separately replaces invalid units.
 cat > "$tmp/rawchar.kt" <<'EOF'
@@ -316,7 +319,7 @@ EOF
 if "$nkc" --target dotnet "$tmp/custom.kt" -o "$tmp/custom.dll" >"$tmp/custom.out" 2>"$tmp/custom.err"; then
     echo "custom exception class accepted" >&2; exit 1
 fi
-test ! -e "$tmp/custom.dll"
+test ! -e "$tmp/custom.dll" && test ! -e "$tmp/custom.pdb"
 grep -q 'not supported on the dotnet target' "$tmp/custom.err"
 # Member overloads share a slot by name. Never dispatch to a different
 # Kotlin signature just because both parameters lower to a pointer.
@@ -336,7 +339,7 @@ for fixture in class-overload interface-overload; do
     if "$nkc" --target dotnet "$tmp/$fixture.kt" -o "$tmp/$fixture.dll" >"$tmp/$fixture.out" 2>"$tmp/$fixture.err"; then
         echo "$fixture accepted" >&2; exit 1
     fi
-    test ! -e "$tmp/$fixture.dll" && test ! -e "$tmp/$fixture.runtimeconfig.json"
+    test ! -e "$tmp/$fixture.dll" && test ! -e "$tmp/$fixture.runtimeconfig.json" && test ! -e "$tmp/$fixture.pdb"
     grep -q 'overloads are not supported: Sub.f' "$tmp/$fixture.err"
 done
 # Empty tables during closure discovery must not let incomplete objects reach the CLR.
@@ -356,6 +359,7 @@ for fixture in missing-interface missing-abstract; do
     fi
     test ! -e "$tmp/$fixture.dll"
     test ! -e "$tmp/$fixture.runtimeconfig.json"
+    test ! -e "$tmp/$fixture.pdb"
     grep -q 'no dotnet implementation of f' "$tmp/$fixture.err"
 done
 cat > "$tmp/missing-key.kt" <<'EOF'
@@ -371,7 +375,7 @@ printf 'external fun unsupportedNative(): Int\nfun main() { println(unsupportedN
 if "$nkc" --target dotnet "$tmp/unsupported.kt" -o "$tmp/bad.dll" >"$tmp/bad.out" 2>"$tmp/bad.err"; then
     echo "unsupported native call accepted" >&2; exit 1
 fi
-test ! -e "$tmp/bad.dll" && test ! -e "$tmp/bad.runtimeconfig.json" && test ! -e "$tmp/bad.deps.json"
+test ! -e "$tmp/bad.dll" && test ! -e "$tmp/bad.runtimeconfig.json" && test ! -e "$tmp/bad.deps.json" && test ! -e "$tmp/bad.pdb"
 grep -q 'dotnet:' "$tmp/bad.err"
 printf 'existing\n' > "$tmp/existing.dll"
 if "$nkc" --target dotnet "$root/compiler/tests/dotnet/scalar.kt" -o "$tmp/existing.dll" >"$tmp/existing.out" 2>"$tmp/existing.err"; then
@@ -380,6 +384,7 @@ fi
 test "$(cat "$tmp/existing.dll")" = existing
 test ! -e "$tmp/existing.runtimeconfig.json"
 test ! -e "$tmp/existing.deps.json"
+test ! -e "$tmp/existing.pdb"
 # Reduced upstream tests. The files under compiler/tests/upstream stay byte-for-byte unmodified;
 # box() tests get a main only on the temporary copy.
 up="$root/compiler/tests/upstream/box/box"
@@ -417,4 +422,57 @@ for rel in "${reduced[@]}"; do
     got="$(tr -d '\r' < "$dir/out")"
     test "$got" = "OK" || { echo "upstream $rel printed [$got]" >&2; exit 1; }
 done
-echo "PASS .NET CLR PE, primitive arrays, exceptions, classes, generics, closures, collections, coroutines, exports and approved BCL calls"
+# Portable PDB: sequence points, a named parameter and local, a source checksum, and a
+# stack trace that names the Kotlin line. SourceLink is not embedded.
+"$nkc" --target dotnet "$root/compiler/tests/dotnet/debug.kt" -o "$tmp/debug.dll"
+dotnet "$tmp/debug.dll" > "$tmp/debug.out"
+diff -u "$root/compiler/tests/dotnet/debug.out" "$tmp/debug.out"
+mkdir -p "$tmp/debug-again"
+"$nkc" --target dotnet "$root/compiler/tests/dotnet/debug.kt" -o "$tmp/debug-again/debug.dll"
+cmp "$tmp/debug.dll" "$tmp/debug-again/debug.dll"
+cmp "$tmp/debug.pdb" "$tmp/debug-again/debug.pdb"
+dotnet build "$root/compiler/tests/dotnet/pdb/PdbCheck.csproj" --configuration Release \
+    --disable-build-servers --nologo --artifacts-path "$tmp/pdb-artifacts" -o "$tmp/pdbcheck" >"$tmp/pdbcheck-build.out"
+dotnet "$tmp/pdbcheck/PdbCheck.dll" "$tmp/debug.dll" "$root/compiler/tests/dotnet/debug.kt" 2 sum
+cat > "$tmp/trace.kt" <<'EOF'
+fun divide(n: Int, d: Int): Int = n / d
+fun main() {
+    println(divide(1, 0))
+}
+EOF
+"$nkc" --target dotnet "$tmp/trace.kt" -o "$tmp/trace.dll"
+if (ulimit -c 0; dotnet "$tmp/trace.dll") >"$tmp/trace.out" 2>"$tmp/trace.err"; then
+    echo "traced division returned" >&2; exit 1
+fi
+test ! -s "$tmp/trace.out"
+grep -q 'System.ArithmeticException: / by zero' "$tmp/trace.err"
+grep -q 'trace.kt:line 1' "$tmp/trace.err"
+# A bad document checksum or a sequence point with no instruction publishes nothing.
+# `dotnet run` does not accept the build-only flags; they would become the program's arguments.
+cat > "$tmp/bad-debug.cil" <<'EOF'
+zkotlin-cil-v1
+document 612e6b74 aa
+method 0 public Main void - -
+ret
+end
+EOF
+if dotnet run --project "$root/compiler/runtime/dotnet/CilAssembler.csproj" --configuration Release \
+    -- "$tmp/bad-debug.cil" "$tmp/bad-debug.dll" "bad-debug.pdb" >"$tmp/bad-debug.out" 2>"$tmp/bad-debug.err"; then
+    echo "invalid document accepted" >&2; exit 1
+fi
+grep -q 'invalid source document' "$tmp/bad-debug.err"
+test ! -e "$tmp/bad-debug.dll" && test ! -e "$tmp/bad-debug.pdb"
+cat > "$tmp/bad-point.cil" <<'EOF'
+zkotlin-cil-v1
+document 612e6b74 0000000000000000000000000000000000000000000000000000000000000000
+method 0 public Main void - -
+loc 1
+end
+EOF
+if dotnet run --project "$root/compiler/runtime/dotnet/CilAssembler.csproj" --configuration Release \
+    -- "$tmp/bad-point.cil" "$tmp/bad-point.dll" "bad-point.pdb" >"$tmp/bad-point.out" 2>"$tmp/bad-point.err"; then
+    echo "dangling sequence point accepted" >&2; exit 1
+fi
+grep -q 'sequence point past the last instruction' "$tmp/bad-point.err"
+test ! -e "$tmp/bad-point.dll" && test ! -e "$tmp/bad-point.pdb"
+echo "PASS .NET CLR PE, primitive arrays, exceptions, classes, generics, closures, collections, coroutines, exports, approved BCL calls and portable PDB"

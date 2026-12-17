@@ -11,7 +11,7 @@ import zkotlin.jvm.*
  * stack is empty at instruction/block boundaries.
  * The textual protocol is an internal CIL instruction stream, not C# source.
  */
-class CilBackend(ir: String, private val exports: Set<String>? = null) {
+class CilBackend(private val ir: String, private val exports: Set<String>? = null, private val source: CilSource? = null) {
     private val module = try { IrParser(ir, distinguishZero = true, strictMemory = true).parse() } catch (e: CompileError) {
         throw CompileError("dotnet: ${e.message}")
     }
@@ -387,6 +387,7 @@ class CilBackend(ir: String, private val exports: Set<String>? = null) {
 
     fun generate(): String {
         coroInits = lowerClrCoroutines(module)
+        bindClrDebug(module, ir, source)
         val roots = arrayListOf("k.init.globals", "k.main")
         if (module.funcs["k.uncaught"]?.isDecl == false) roots.add(0, "k.uncaught")
         for (name in roots) {
@@ -407,6 +408,7 @@ class CilBackend(ir: String, private val exports: Set<String>? = null) {
         if (usesMemory) validateMemoryLayout()
         return buildString {
             appendLine("zkotlin-cil-v1")
+            source?.let { appendLine("document ${hexUtf8(it.path)} ${it.sha256}") }
             if (usesMemory) appendLine("memory")
             // Metadata names of class records. Values stay logical handles inside Program; these types have no fields.
             for (name in module.types.keys.filter { it.startsWith("C.") }.map { it.removePrefix("C.") }.sorted()) {
@@ -576,7 +578,15 @@ class CilBackend(ir: String, private val exports: Set<String>? = null) {
                 err(i, message.removePrefix("dotnet: "))
             }
         }
+        private var openLine = -1
         private fun emit(op: String) { code.append(op).append('\n') }
+        /** A source line, or 0 to hide compiler-generated instructions from the previous line. */
+        private fun mark(i: Inst) {
+            if (source == null) return
+            if (i.srcLine == openLine) return
+            openLine = i.srcLine
+            emit("loc $openLine")
+        }
         private fun local(t: LType): Int {
             if (ty(t) == "void") fail("void local")
             return locals.size.also { locals.add(t) }
@@ -985,6 +995,7 @@ class CilBackend(ir: String, private val exports: Set<String>? = null) {
             if (i.ty !== VoidT) save(i)
         }
         private fun generateInst(i: Inst, block: Block) {
+            mark(i)
             // The scheduler is single-threaded, so an atomic or volatile load/store is the plain
             // access. atomicrmw, cmpxchg and fence are rejected before slot layout.
             if ((i.atomicAccess || i.volatileAccess) && i.op != "load" && i.op != "store")
@@ -1224,7 +1235,40 @@ class CilBackend(ir: String, private val exports: Set<String>? = null) {
             val meta = cli ?: "zk.$methodId"
             // Handles are Int64 in metadata. C# cannot disambiguate by return type.
             if (cli != null) noteExport(cli, types(f.params).replace("ptr", "i8"))
-            return "method $methodId $vis $meta ${ty(f.ret)} ${types(f.params)} ${types(locals)}\n$code" + "end\n"
+            val names = StringBuilder()
+            if (source != null) {
+                val params = f.paramNames.map { sourceParam(it) }
+                // A receiver and a receiver-lambda parameter can both be named this. The CLI name list
+                // has to be complete and unique, so a collision keeps the parameters unnamed.
+                if (params.isNotEmpty() && params.all { it != null } && params.distinct().size == params.size)
+                    params.forEachIndexed { i, n -> names.append("param $i $n\n") }
+                val seen = HashSet<String>()
+                for ((alloca, slot) in allocations.entries.sortedBy { it.value }) {
+                    val n = sourceLocal(alloca) ?: continue
+                    // Nested blocks may reuse a Kotlin name. One method-wide scope can show the first slot only.
+                    if (!seen.add(n)) continue
+                    names.append("local $slot $n\n")
+                }
+            }
+            return "method $methodId $vis $meta ${ty(f.ret)} ${types(f.params)} ${types(locals)}\n$names$code" + "end\n"
         }
     }
 }
+
+private val sourceIdent = Regex("[A-Za-z_][A-Za-z0-9_]*")
+
+private fun sourceParam(name: String): String? = when {
+    name == "this" -> name
+    name.startsWith("a.") && sourceIdent.matches(name.removePrefix("a.")) -> name.removePrefix("a.")
+    else -> null
+}
+
+/** `%l.<name>.<n>` is a source local. Numbered and synthetic slots stay out of the PDB. */
+private fun sourceLocal(name: String): String? {
+    val parts = name.split('.')
+    if (parts.size != 3 || parts[0] != "l" || parts[2].isEmpty() || !parts[2].all { it.isDigit() }) return null
+    return parts[1].takeIf { sourceIdent.matches(it) }
+}
+
+private fun hexUtf8(s: String): String =
+    s.encodeToByteArray().joinToString("") { (it.toInt() and 255).toString(16).padStart(2, '0') }

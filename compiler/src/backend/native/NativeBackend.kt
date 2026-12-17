@@ -40,6 +40,8 @@ class NativeBackend(internal val prog: Program, internal val genericClasses: Map
     /** The function being generated is a coroutine (suspend fun or suspend lambda): it may suspend and await. */
     internal var inCoroutine = false
     internal var line = 0
+    /** True while a prelude or `Any` function is being lowered, so closures it creates stay unmapped. */
+    internal var compilingLibrary = false
     /** Debug-info state: see NativeDebug.kt. */
     internal var dbgStarted = false
     internal var dbgNextId = 0
@@ -567,7 +569,7 @@ class NativeBackend(internal val prog: Program, internal val genericClasses: Map
         scopes.clear(); retTy = sup.ret
         scopes.add(Scope())
         line = classDecls[cn]?.methods?.firstOrNull { it.name == m }?.line ?: 0
-        beginFunctionDbg("br.$cn.$m", line)
+        beginFunctionDbg("br.$cn.$m", line, user = false)
         val ps = sup.params.mapIndexed { i, t -> "${t.llvm} %a$i" }
         val r = Val(emitT("call ${ms.ret.llvm} @m.$impl.$m(ptr %this${ps.joinToString("") { ", $it" }})"), ms.ret, ms.ret.isRef)
         emitReturn(r)
@@ -739,12 +741,19 @@ class NativeBackend(internal val prog: Program, internal val genericClasses: Map
         if (cls == null && instSig == null && f.name in Externs.names) { genExtern(f); return }
         if (cls != null && f.body == null && f.exprBody == null) fail("abstract method ${f.name} in class ${cls.name}")
         val sig = instSig ?: if (cls != null) methodSigs.getValue("${cls.name}.${f.name}") else sigs.getValue(f.name)
+        val user = !compilingLibrary && (if (cls != null) cls.name !in compilationContext.libClasses else f.name !in compilationContext.libFuns)
+        val savedLibrary = compilingLibrary
+        if (!user) compilingLibrary = true
+        try { genFunBody(f, cls, sig, instSym, user) } finally { compilingLibrary = savedLibrary }
+    }
+
+    private fun genFunBody(f: FunD, cls: ClassInfo?, sig: FunSig, instSym: String?, user: Boolean) {
         owner = cls; tryStack.clear(); finStack.clear()
         allocas = StringBuilder(); body = StringBuilder(); tmpN = 0; refVals.clear(); lblN = 0; cur = "entry"; term = false
         scopes.clear(); retTy = sig.ret; line = f.line; inCoroutine = sig.suspend
         scopes.add(Scope())
         val funName = if (instSym != null) instSym else if (cls != null) "m.${cls.name}.${f.name}" else if (f.name == "main") "k.main" else "k.${f.name}"
-        beginFunctionDbg(funName, f.line)
+        beginFunctionDbg(funName, f.line, user)
         val params = ArrayList<String>()
         if (cls != null) params.add("ptr %this")
         f.params.forEachIndexed { i, p ->
@@ -1059,7 +1068,7 @@ class NativeBackend(internal val prog: Program, internal val genericClasses: Map
      */
     internal fun genInit(c: ClassD, ci: ClassInfo) {
         beginBody(ci, Ty.Unit); line = c.line
-        beginFunctionDbg("init.${ci.name}", c.line)
+        beginFunctionDbg("init.${ci.name}", c.line, user = c.name !in compilationContext.libClasses && !compilingLibrary)
         val params = arrayListOf("ptr %this")
         for (p in c.ctorParams) {
             val t = resolve(p.type)
@@ -4264,6 +4273,7 @@ class NativeBackend(internal val prog: Program, internal val genericClasses: Map
         val ft = getter.t as Ty.Iface
         val gs = fnSig(ft)!!
         val cname = mangle("\$PRef", listOf(tyRef(ft)) + listOfNotNull(setter?.let { tyRef(it.t) }))
+        if (compilingLibrary) compilationContext.libClasses.add(cname)
         if (cname !in classes) {
             fun fwd(m: String, field: String, ps: List<Ty>, ret: Ty): FunD {
                 val names = ps.indices.map { "p$it" }
@@ -4431,6 +4441,7 @@ class NativeBackend(internal val prog: Program, internal val genericClasses: Map
         // A captured `Int?` stays nullable in its field ([tyRef] drops nullability, which would unbox a captured null).
         fun capRef(t: Ty) = if (t is Ty.NBox) tyRef(t.inner).let { TypeRef(it.name, it.args, true) } else tyRef(t)
         val name = mangle((if (susp) "\$LamS" else "\$Lam") + LamIds.id(b0), caps.map { capRef(it.second) } + (ptys + rt + usedTps.map { tenv.getValue(it) }).map { tyRef(it) })
+        if (compilingLibrary) compilationContext.libClasses.add(name)
         if (name !in classes) {
             // Implicit parameters are also context values (a lambda of a `context(A) () -> R` type).
             val m = FunD("invoke", pnames.mapIndexed { i, n -> Param(n, tyRef(ptys[i]), ctx = declared.isEmpty() && !asRecvFn) }, tyRef(rt), null,

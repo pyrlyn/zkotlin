@@ -232,8 +232,8 @@ private fun compile(args: Array<String>) {
         val sourceFile = input.substringAfterLast('/').ifEmpty { DEBUG_DEFAULT_FILE }
         val sourceDir = if ('/' in input) input.substringBeforeLast('/') else DEBUG_DEFAULT_DIR
         val exports = mutableSetOf<String>()
-        val ir = compileToIr(readFile(input), sourceFile, sourceDir, emitDebugInfo = o.onlyIr, clrExceptions = true, clrObjects = true, clrExports = exports)
-        if (o.onlyIr) writeFile(output, ir) else linkDotnet(ir, output, runtime, exports)
+        val ir = compileToIr(readFile(input), sourceFile, sourceDir, emitDebugInfo = true, clrExceptions = true, clrObjects = true, clrExports = exports)
+        if (o.onlyIr) writeFile(output, ir) else linkDotnet(ir, output, runtime, exports, input, debugPath(sourceDir, sourceFile))
         return
     }
     if (envZk("NO_BORROW_FIELD_LOCALS")?.let { it != "0" } == true) borrowFieldLocals = false
