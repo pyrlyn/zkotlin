@@ -209,6 +209,8 @@ static class CilAssembler
     {
         var stack = new List<string>();
         int maximum = 0;
+        // Main and the initializer set Console.OutputEncoding before any print. That call holds one reference.
+        if (m.Name is "Main" or ".cctor") maximum = 1;
         void Push(string t) { stack.Add(t); maximum = Math.Max(maximum, stack.Count); }
         string Pop()
         {
@@ -253,7 +255,8 @@ static class CilAssembler
                     break;
                 case "printi8": Expect("i8"); break;
                 case "printstr": Expect("str"); break;
-                case "newline": break;
+                // Write(char) of U+000A uses one stack slot. WriteLine would follow Environment.NewLine.
+                case "newline": maximum = Math.Max(maximum, stack.Count + 1); break;
                 case "objrel": break;
                 case "add": case "sub": case "mul": case "and": case "or": case "xor":
                 case "add_ovf": case "mul_ovf":
@@ -354,7 +357,20 @@ static class CilAssembler
         new BlobEncoder(constructorSig).MethodSignature(isInstanceMethod: true).Parameters(1,
             r => r.Void(), p => p.AddParameter().Type().String());
         var arithmeticCtor = md.AddMemberReference(arithmetic, md.GetOrAddString(".ctor"), md.GetOrAddBlob(constructorSig));
-        var newline = md.AddMemberReference(console, md.GetOrAddString("WriteLine"), Sig(md, "void", []));
+        // A line feed, on every host. Console.WriteLine follows Environment.NewLine (CR LF on Windows),
+        // which would make one program print different bytes than the native target.
+        var charWrite = new BlobBuilder();
+        new BlobEncoder(charWrite).MethodSignature().Parameters(1, r => r.Void(), p => p.AddParameter().Type().Char());
+        var newline = md.AddMemberReference(console, md.GetOrAddString("Write"), md.GetOrAddBlob(charWrite));
+        // Console encoding follows the host code page unless it is set. UTF-8 matches the native target
+        // and does not emit a BOM (Encoding.UTF8 in this runtime has an empty preamble).
+        var encoding = md.AddTypeReference(sys, md.GetOrAddString("System.Text"), md.GetOrAddString("Encoding"));
+        var utf8Get = new BlobBuilder();
+        new BlobEncoder(utf8Get).MethodSignature().Parameters(0, r => r.Type().Type(encoding, false), _ => { });
+        var getUtf8 = md.AddMemberReference(encoding, md.GetOrAddString("get_UTF8"), md.GetOrAddBlob(utf8Get));
+        var utf8Set = new BlobBuilder();
+        new BlobEncoder(utf8Set).MethodSignature().Parameters(1, r => r.Void(), p => p.AddParameter().Type().Type(encoding, false));
+        var setUtf8 = md.AddMemberReference(console, md.GetOrAddString("set_OutputEncoding"), md.GetOrAddBlob(utf8Set));
         var math = md.AddTypeReference(sys, md.GetOrAddString("System"), md.GetOrAddString("Math"));
         var bclMembers = new Dictionary<string, MemberReferenceHandle>();
         foreach (var token in new[] { "abs.i4", "abs.i8" }) {
@@ -411,6 +427,7 @@ static class CilAssembler
             var labels = new Dictionary<int, LabelHandle>();
             var points = new List<Point>();
             int pending = -1;
+            if (m.Name is "Main" or ".cctor") { il.Call(getUtf8); il.Call(setUtf8); }
             foreach (var w in m.Code) if (w[0] == "label") labels.Add(N(w[1]), il.DefineLabel());
             foreach (var w in m.Code) {
                 if (w[0] == "loc") {
@@ -463,7 +480,7 @@ static class CilAssembler
                         break;
                     case "printi8": il.Call(printi8); break;
                     case "printstr": il.Call(printstr); break;
-                    case "newline": il.Call(newline); break;
+                    case "newline": il.LoadConstantI4('\n'); il.Call(newline); break;
                     case "divzero":
                         il.LoadString(md.GetOrAddUserString("/ by zero"));
                         il.OpCode(ILOpCode.Newobj); il.Token(arithmeticCtor);

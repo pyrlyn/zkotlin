@@ -8,6 +8,8 @@ command -v dotnet >/dev/null || { echo "dotnet SDK missing" >&2; exit 1; }
 tmp="$(mktemp -d "${TMPDIR:-/tmp}/zkotlin-dotnet.XXXXXX")"
 trap 'rm -rf "$tmp"' EXIT
 export ZKOTLIN_RUNTIME="$root/compiler/runtime/runtime.c"
+python3 "$root/compiler/tests/dotnet/pecheck.py" --self-test >/dev/null
+pecheck() { python3 "$root/compiler/tests/dotnet/pecheck.py" --require-entry "$1"; }
 for fixture in scalar signed cfg numeric globals heap; do
     "$nkc" --target dotnet "$root/compiler/tests/dotnet/$fixture.kt" -o "$tmp/$fixture.dll"
     dotnet "$tmp/$fixture.dll" > "$tmp/$fixture.out"
@@ -15,8 +17,8 @@ for fixture in scalar signed cfg numeric globals heap; do
     test -s "$tmp/$fixture.runtimeconfig.json"
     test -s "$tmp/$fixture.deps.json"
     test -s "$tmp/$fixture.pdb"
-    # Real PE header; CLR execution above checks the actual managed entry point.
-    test "$(head -c2 "$tmp/$fixture.dll")" = MZ
+    # DOS/PE header, CLI runtime header, IL-only flag, metadata root, and entry point.
+    pecheck "$tmp/$fixture.dll"
 done
 # Only the memory-bearing fixture needs a managed helper DLL. Validate that
 # the DLL, runtimeconfig and helper alone work from another directory. The
@@ -65,7 +67,7 @@ diff -u "$root/compiler/tests/dotnet/cls.out" "$tmp/cls-native.out"
 "$nkc" --target dotnet "$root/compiler/tests/dotnet/cls.kt" -o "$tmp/cls.dll"
 dotnet "$tmp/cls.dll" > "$tmp/cls.out"
 diff -u "$root/compiler/tests/dotnet/cls.out" "$tmp/cls.out"
-test "$(head -c2 "$tmp/cls.dll")" = MZ
+pecheck "$tmp/cls.dll"
 dotnet build "$root/compiler/tests/dotnet/meta/MetaTypes.csproj" --configuration Release --disable-build-servers --nologo --artifacts-path "$tmp/artifacts" -o "$tmp/meta"
 dotnet "$tmp/meta/MetaTypes.dll" "$tmp/cls.dll" > "$tmp/cls.types"
 "$nkc" --target dotnet "$root/compiler/tests/dotnet/cls.kt" -o "$tmp/repeat.dll"
@@ -82,7 +84,7 @@ diff -u "$root/compiler/tests/dotnet/gen.out" "$tmp/gen-native.out"
 "$nkc" --target dotnet "$root/compiler/tests/dotnet/gen.kt" -o "$tmp/gen.dll"
 dotnet "$tmp/gen.dll" > "$tmp/gen.out"
 diff -u "$root/compiler/tests/dotnet/gen.out" "$tmp/gen.out"
-test "$(head -c2 "$tmp/gen.dll")" = MZ
+pecheck "$tmp/gen.dll"
 dotnet "$tmp/meta/MetaTypes.dll" "$tmp/gen.dll" > "$tmp/gen.types"
 "$nkc" --target dotnet "$root/compiler/tests/dotnet/gen.kt" -o "$tmp/gen-repeat.dll"
 dotnet "$tmp/meta/MetaTypes.dll" "$tmp/gen-repeat.dll" > "$tmp/gen-repeat.types"
@@ -114,8 +116,8 @@ if grep -a -q -e 'System.Threading.Tasks' -e 'System.Threading.Thread' "$tmp/cor
     echo "coroutine image references a CLR task or thread" >&2
     exit 1
 fi
-test "$(head -c2 "$tmp/coro.dll")" = MZ
-test "$(head -c2 "$tmp/exc.dll")" = MZ
+pecheck "$tmp/coro.dll"
+pecheck "$tmp/exc.dll"
 test -s "$tmp/exc.runtimeconfig.json"
 # Public exports, approved BCL member refs, and a byte-identical second compile.
 "$nkc" --target dotnet "$root/compiler/tests/dotnet/interop.kt" -o "$tmp/interop.dll"

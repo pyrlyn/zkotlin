@@ -1,6 +1,8 @@
 # ZKotlin compiler: macOS (Apple Silicon) build, compiler/test.sh, upstream tests (also under --leak-check, gated
 # against a baseline); Linux x86_64 build and golden tests; Linux arm64 with a cross-built compiler
 # (compiler/test.sh); the JVM build in mutation/jvm.
+# The CLR matrix runs real dotnet on Linux x86_64, Linux arm64 and macOS arm64. macOS x86_64 executes
+# those assemblies with the x64 runtime under Rosetta. Windows x86_64 executes the Linux x86_64 assemblies.
 name: compiler
 on:
   # Re-request this workflow on a branch when a hosted macOS job is dropped for capacity
@@ -70,6 +72,21 @@ jobs:
       # compiles in about 5s; under --jobs 3 that has crossed the 10s default once, so the cap is 20s.
       - name: Upstream tests under --leak-check (against the baseline)
         run: python3 compiler/tests/upstream/run.py --leak-check --nkc compiler/build/zkotlinc.kexe --jobs 3 --timeout 20 --baseline compiler/tests/upstream/leak-baseline-macos.txt
+      - uses: actions/setup-dotnet@v6
+        with:
+          # SDK 11 builds the tools. Offline net10.0 restore and execution need the 10.x packs and runtime.
+          dotnet-version: |
+            10.0.x
+            11.0.x
+      - name: Verify SDK selection and offline CLR restore
+        run: &check-dotnet |
+          dotnet --version | grep -E '^11\.0\.'
+          dotnet --list-runtimes | grep -E '^Microsoft\.NETCore\.App 10\.0\.'
+          dotnet restore compiler/runtime/dotnet/CilAssembler.csproj --configfile compiler/runtime/dotnet/NuGet.Config
+      - name: .NET compatibility matrix
+        run: python3 compiler/tests/dotnet/matrix.py --publish compiler/build/dotnet-matrix
+      - name: .NET compatibility matrix on macOS x64
+        run: bash compiler/tests/dotnet/osx-x64.sh compiler/build/dotnet-matrix
   # Binding-generator --kn output, compiled and run with stock Kotlin/Native 2.4.21. A missing
   # toolchain fails (KN_STRICT). This job is meant to be a required check of its own; the
   # repository ruleset is not writable from this PR, so it must be added there separately.
@@ -127,10 +144,7 @@ jobs:
             10.0.x
             11.0.x
       - name: Verify SDK selection and offline CLR restore
-        run: &check-dotnet |
-          dotnet --version | grep -E '^11\.0\.'
-          dotnet --list-runtimes | grep -E '^Microsoft\.NETCore\.App 10\.0\.'
-          dotnet restore compiler/runtime/dotnet/CilAssembler.csproj --configfile compiler/runtime/dotnet/NuGet.Config
+        run: *check-dotnet
       # ubuntu-26.04 images ship clang/opt 20–22. Picking the newest opt (LLVM 22)
       # leaves it ahead of clang / toolchain/cc (LLVM 21), which cannot read newer IR.
       # Pair NK_OPT to the same LLVM major as NK_CC, as the macOS job already does.
@@ -167,6 +181,14 @@ jobs:
       # The .NET target must produce and execute a genuine PE/CLI assembly; no skipped green check.
       - name: .NET scalar CIL golden and rejection
         run: compiler/tests/dotnet/run.sh
+      - name: .NET compatibility matrix
+        run: python3 compiler/tests/dotnet/matrix.py --publish compiler/build/dotnet-matrix
+      - uses: actions/upload-artifact@v7
+        with:
+          name: zkotlin-dotnet-matrix
+          path: compiler/build/dotnet-matrix
+          if-no-files-found: error
+          retention-days: 3
       - name: Upstream tests
         run: python3 compiler/tests/upstream/run.py --nkc compiler/build/zkotlinc.kexe --jobs 4
   # Linux arm64. Kotlin/Native runs on macOS and on Linux x86_64 only, so the compiler for this platform is
@@ -241,6 +263,17 @@ jobs:
       # its comparison check reports SKIP; the macOS and x86_64 jobs run it.
       - name: compiler/test.sh
         run: compiler/test.sh
+      - uses: actions/setup-dotnet@v6
+        with:
+          # SDK 11 builds the tools. Offline net10.0 restore and execution need the 10.x packs and runtime.
+          dotnet-version: |
+            10.0.x
+            11.0.x
+      - name: Verify SDK selection and offline CLR restore
+        run: *check-dotnet
+      # The cross-built compiler runs here, and dotnet executes the assemblies it produces.
+      - name: .NET compatibility matrix
+        run: python3 compiler/tests/dotnet/matrix.py
   mutation-jvm:
     runs-on: ubuntu-26.04
     timeout-minutes: 30
@@ -267,3 +300,31 @@ jobs:
           --tests 'zkotlin.mutation.GoldenTest.compilationOrderDoesNotAffectIr'
           --tests 'zkotlin.mutation.LlvmIrGlobalsTest'
           --tests 'zkotlin.mutation.CilCfgTest'
+  # Executes the assemblies built on Linux x86_64. This job does not build the compiler:
+  # Kotlin/Native has no Windows host in this workflow, and a missing runtime is not a skip.
+  dotnet-windows:
+    name: dotnet windows-x64
+    needs: linux
+    runs-on: windows-2025
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: actions/setup-dotnet@v6
+        with:
+          dotnet-version: |
+            10.0.x
+            11.0.x
+      - name: Verify SDK selection and offline CLR restore
+        run: *check-dotnet
+      - uses: actions/download-artifact@v8
+        with:
+          name: zkotlin-dotnet-matrix
+          path: compiler/build/dotnet-matrix
+      - name: .NET compatibility matrix
+        run: python3 compiler/tests/dotnet/matrix.py --execute compiler/build/dotnet-matrix
