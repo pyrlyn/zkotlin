@@ -33,6 +33,27 @@ a public pathname that may have been replaced. `-S` still emits the shared LLVM 
 `--minify` and optimization-tool options are not supported in this first CLR lane. Debug locations are the
 Portable PDB described under CLR11.
 `bin/zkotlinc` bypasses native GC setup for the dotnet target.
+A newline is U+000A via `Console.Write(char)` on every host. `Console.WriteLine` would follow
+`Environment.NewLine`, so the same program would print CR LF on Windows and LF on Unix.
+The entry point and the initializer set `Console.OutputEncoding` to UTF-8 before any print, so
+non-ASCII text does not follow the host code page. That encoding's preamble is empty.
+
+## Compatibility matrix
+
+`compiler/tests/dotnet/matrix.py` prints one verdict per case, prefixed by the host:
+
+`PASS`, `UNSUPPORTED` (the compiler rejected the program and published nothing), `MISCOMPILE`
+(stdout, exit, or acceptance disagreed with the verdict), or `CRASH` (the compiler or the runtime
+aborted, or the PE/CLI metadata is invalid). The expected verdicts are `compiler/tests/dotnet/matrix.txt`.
+Upstream box tests are read only; a `main` that prints `box()` is added on a temporary copy.
+
+Linux x86_64, Linux arm64, and macOS arm64 compile and execute the matrix. macOS x86_64 executes
+the arm64-produced assemblies with the x64 runtime under Rosetta. Windows x86_64 executes the
+assemblies produced on Linux x86_64. A missing `dotnet` fails the job. An unsupported host is
+`UNSUPPORTED` and a failure, not a skipped pass.
+
+`compiler/tests/dotnet/pecheck.py` checks the DOS and PE headers, the CLI runtime header, the
+IL-only flag, and the BSJB metadata root. A program assembly must name an entry point.
 
 ## Initial support and conservative boundary
 
@@ -200,8 +221,8 @@ regression tests still gate integration.
 managed DLL with dotnet, checks scalar, CFG, numeric, scalar globals, explicit heap, pointer globals, all primitive array kinds, strings/Unicode/raw bytes, floating formatting, reference arrays/varargs, arithmetic-zero cases, source try/catch/finally, class dispatch, monomorphized generics, closures, SAM and callable references, lists, sets, maps, ranges and enum values, and single-threaded coroutines (yield, virtual delay, cancellation, a value live across suspend) against the native stdout, validates independent sidecar publication and clean-directory execution, and requires unsupported
 native calls and custom exception classes to fail without a DLL/sidecar. The interop fixture checks public overload exports, a second export, assembly-only compiler methods, `System.Math.Abs` member refs, framework assembly identity 10.0.0.0 with token `b03f5f7f11d50a3a`, a C# caller, a rejected external signature, and byte-identical DLL, runtimeconfig, dependency manifest and Portable PDB. The debug fixture checks a sequence point, a parameter, a local, the source checksum, a non-zero debug-directory timestamp, the absence of SourceLink, and a stack trace that names the Kotlin file and line. An invalid document checksum or a sequence point with no following instruction publishes neither DLL nor PDB. The class fixture and the generics fixture are also checked with `System.Reflection.Metadata`: the Kotlin type names are present (including `$Lam`, `$Ref` and `$PRef` classes), those types have no fields or methods, a second compile prints the same names, and the assembly has no PInvoke. A reduced set of unmodified upstream box tests is copied, given a temporary `main`, and must print `OK`. The success fixture
 is also compiled with the native backend (`--alloc malloc`) and the two stdouts must match.
-The Linux compiler CI lane installs .NET 10 and runs the tests
-without skipping unavailable CLR execution. The JVM testing lane separately uses .NET 10 to
+The compiler CI lanes install .NET 10 and run the tests on Linux x86_64, Linux arm64, macOS arm64,
+macOS x86_64, and Windows x86_64 without skipping unavailable CLR execution. The JVM testing lane separately uses .NET 10 to
 execute raw LLVM cyclic-phi, sparse-switch/select and floating predicate fixtures as real managed PE.
 Full native/JS/JVM/Wasm/upstream regressions remain required before merge.
 
@@ -221,7 +242,7 @@ The integrated K/N CLI and all four compiler CI jobs were later verified on the 
 [#268](https://github.com/pyrlyn/zkotlin/pull/268) ([CI](https://github.com/pyrlyn/zkotlin/actions/runs/47163223546));
 CLR01 was merged and #254 closed. CLR02 was also merged in [#269](https://github.com/pyrlyn/zkotlin/pull/269)
 ([CI](https://github.com/pyrlyn/zkotlin/actions/runs/47228340189)); #255 is closed. CLR03 was merged
-in [#270](https://github.com/pyrlyn/zkotlin/pull/270) ([CI](https://github.com/pyrlyn/zkotlin/actions/runs/47267788670)); #256 closed. CLR04 was merged in [#271](https://github.com/pyrlyn/zkotlin/pull/271); #257 is closed. CLR05 was merged in [#279](https://github.com/pyrlyn/zkotlin/pull/279); #258 is closed. CLR06 was merged in [#280](https://github.com/pyrlyn/zkotlin/pull/280); #259 is closed. CLR07 was merged in [#283](https://github.com/pyrlyn/zkotlin/pull/283); #260 is closed. CLR08 was merged in [#284](https://github.com/pyrlyn/zkotlin/pull/284); #261 is closed. CLR09 was merged in [#285](https://github.com/pyrlyn/zkotlin/pull/285); #262 is closed. The roadmap #253 remains open. CLR10 was merged in [#286](https://github.com/pyrlyn/zkotlin/pull/286); #263 is closed. CLR11 (#264) stays open until its pull request is merged.
+in [#270](https://github.com/pyrlyn/zkotlin/pull/270) ([CI](https://github.com/pyrlyn/zkotlin/actions/runs/47267788670)); #256 closed. CLR04 was merged in [#271](https://github.com/pyrlyn/zkotlin/pull/271); #257 is closed. CLR05 was merged in [#279](https://github.com/pyrlyn/zkotlin/pull/279); #258 is closed. CLR06 was merged in [#280](https://github.com/pyrlyn/zkotlin/pull/280); #259 is closed. CLR07 was merged in [#283](https://github.com/pyrlyn/zkotlin/pull/283); #260 is closed. CLR08 was merged in [#284](https://github.com/pyrlyn/zkotlin/pull/284); #261 is closed. CLR09 was merged in [#285](https://github.com/pyrlyn/zkotlin/pull/285); #262 is closed. The roadmap #253 remains open. CLR10 was merged in [#286](https://github.com/pyrlyn/zkotlin/pull/286); #263 is closed. CLR11 was merged in [#291](https://github.com/pyrlyn/zkotlin/pull/291). CLR12 (#265) stays open until its pull request is merged.
 
 ## Stages
 
