@@ -242,7 +242,26 @@ The integrated K/N CLI and all four compiler CI jobs were later verified on the 
 [#268](https://github.com/pyrlyn/zkotlin/pull/268) ([CI](https://github.com/pyrlyn/zkotlin/actions/runs/47163223546));
 CLR01 was merged and #254 closed. CLR02 was also merged in [#269](https://github.com/pyrlyn/zkotlin/pull/269)
 ([CI](https://github.com/pyrlyn/zkotlin/actions/runs/47228340189)); #255 is closed. CLR03 was merged
-in [#270](https://github.com/pyrlyn/zkotlin/pull/270) ([CI](https://github.com/pyrlyn/zkotlin/actions/runs/47267788670)); #256 closed. CLR04 was merged in [#271](https://github.com/pyrlyn/zkotlin/pull/271); #257 is closed. CLR05 was merged in [#279](https://github.com/pyrlyn/zkotlin/pull/279); #258 is closed. CLR06 was merged in [#280](https://github.com/pyrlyn/zkotlin/pull/280); #259 is closed. CLR07 was merged in [#283](https://github.com/pyrlyn/zkotlin/pull/283); #260 is closed. CLR08 was merged in [#284](https://github.com/pyrlyn/zkotlin/pull/284); #261 is closed. CLR09 was merged in [#285](https://github.com/pyrlyn/zkotlin/pull/285); #262 is closed. The roadmap #253 remains open. CLR10 was merged in [#286](https://github.com/pyrlyn/zkotlin/pull/286); #263 is closed. CLR11 was merged in [#291](https://github.com/pyrlyn/zkotlin/pull/291). CLR12 (#265) stays open until its pull request is merged.
+in [#270](https://github.com/pyrlyn/zkotlin/pull/270) ([CI](https://github.com/pyrlyn/zkotlin/actions/runs/47267788670)); #256 closed. CLR04 was merged in [#271](https://github.com/pyrlyn/zkotlin/pull/271); #257 is closed. CLR05 was merged in [#279](https://github.com/pyrlyn/zkotlin/pull/279); #258 is closed. CLR06 was merged in [#280](https://github.com/pyrlyn/zkotlin/pull/280); #259 is closed. CLR07 was merged in [#283](https://github.com/pyrlyn/zkotlin/pull/283); #260 is closed. CLR08 was merged in [#284](https://github.com/pyrlyn/zkotlin/pull/284); #261 is closed. CLR09 was merged in [#285](https://github.com/pyrlyn/zkotlin/pull/285); #262 is closed. The roadmap #253 remains open. CLR10 was merged in [#286](https://github.com/pyrlyn/zkotlin/pull/286); #263 is closed. CLR11 was merged in [#291](https://github.com/pyrlyn/zkotlin/pull/291). CLR12 was merged in [#292](https://github.com/pyrlyn/zkotlin/pull/292); #265 is closed. CLR13 (#266) stays open until its pull request is merged.
+
+## Measurements
+
+`compiler/tests/dotnet/bench.py` repeats the same two workloads, `scalar` and `list`, and
+alternates the CLR, a C# equivalent, the JVM, native, and JS. Each trial records the SHA-256
+of the source it compiled. `ZKOTLIN_CLR_PHASES=1` makes the compiler print `frontend_ns`,
+`lower_ns`, `assemble_ns`, and `link_ns` on stderr. Those lines are absent unless the variable
+is set, and they do not change the assembly.
+
+CLR and C# entries are called twice in one process. A full GC runs before each call and is
+outside the timed interval. The first call is cold: it includes the type initializer and JIT.
+The second is warm. The
+host records allocated bytes, collection counts, and the working set. JVM, native, and JS
+times are the whole process. RSS is the peak `VmHWM` sampled while the process is alive.
+Artifact bytes include the program, its sidecars, a private runtime DLL when one is published,
+and the size of the installed `Microsoft.NETCore.App` 10.0 directory. The script prints every
+sample's min, median, max, and spread. It does not rank the targets. JS needs LLVM opt 22 and
+node; when either is absent the trial is `toolchain`, which is recorded and is not a pass.
+`--rounds` must be at least 2.
 
 ## Stages
 
