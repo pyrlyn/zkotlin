@@ -11,7 +11,8 @@ private fun clrPhasesOn(): Boolean = getenv("ZKOTLIN_CLR_PHASES")?.toKString() =
 
 private fun monoNs(): Long = memScoped {
     val ts = alloc<timespec>()
-    if (clock_gettime(CLOCK_MONOTONIC, ts.ptr) != 0) 0L
+    // Darwin's clockid_t is unsigned. Linux's is signed. convert() follows the parameter.
+    if (clock_gettime(CLOCK_MONOTONIC.convert(), ts.ptr) != 0) 0L
     else ts.tv_sec * 1_000_000_000L + ts.tv_nsec
 }
 
