@@ -180,6 +180,9 @@ lit_err param-comma 'fun f(a: Int b: Int) = a
 fun main() { println(f(1)) }' "expected ',' or ')'"
 lit_err print-arity 'fun main() { println(1, 2) }' 'expects at most one argument'
 lit_err long-overflow 'fun main() { println(9223372036854775808L) }' 'integer literal out of range'
+lit_err long-overflow-no-suffix 'fun main() { println(9223372036854775808) }' 'integer literal out of range'
+lit_err long-min-parens 'fun main() { println(-(9223372036854775808L)) }' 'integer literal out of range'
+lit_err long-min-underflow 'fun main() { println(-9223372036854775809L) }' 'integer literal out of range'
 lit_err hex-long-overflow 'fun main() { println(0xFFFF_FFFF_FFFF_FFFFL) }' 'integer literal out of range'
 lit_err binary-long-overflow 'fun main() { println(0b10000000_00000000_00000000_00000000_00000000_00000000_00000000_00000000L) }' 'integer literal out of range'
 lit_err char-eof "fun main() { println('" 'line 1: bad char literal'

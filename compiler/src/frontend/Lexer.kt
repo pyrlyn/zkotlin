@@ -14,6 +14,7 @@ class Tok(
     val k: K, val s: String, val line: Int,
     val num: Long = 0, val isLong: Boolean = false, val unsigned: Boolean = false,
     val dbl: Double = 0.0, val flt: Boolean = false, val parts: List<Any> = emptyList(),
+    val minLongOnly: Boolean = false,
 )
 
 private val OPS = listOf(
@@ -174,14 +175,20 @@ class Lexer(private val src: String, private var line: Int = 1) {
         }
         val digits = src.substring(st, i).replace("_", "")
         val v = digits.toULongOrNull()?.toLong() ?: throw CompileError("line $line: integer literal out of range: $digits")
-        suffix(v, st)
+        suffix(v, st, allowMinLong = true)
     }
 
-    private fun suffix(v: Long, st: Int) {
+    private fun suffix(v: Long, st: Int, allowMinLong: Boolean = false) {
         var long = false; var unsigned = false
         if (i < src.length && (src[i] == 'u' || src[i] == 'U')) { unsigned = true; i++ }
         if (i < src.length && src[i] == 'L') { long = true; i++ }
-        if (!unsigned && v < 0) throw CompileError("line $line: integer literal out of range: ${src.substring(st, i)}")
+        if (!unsigned && v < 0) {
+            if (allowMinLong && v == Long.MIN_VALUE) {
+                out.add(Tok(K.INT, src.substring(st, i), line, num = v, isLong = true, unsigned = false, minLongOnly = true))
+                return
+            }
+            throw CompileError("line $line: integer literal out of range: ${src.substring(st, i)}")
+        }
         out.add(Tok(K.INT, src.substring(st, i), line, num = v, isLong = long, unsigned = unsigned))
     }
 

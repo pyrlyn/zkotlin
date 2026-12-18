@@ -1,0 +1,17 @@
+fun main() {
+    val neg1: Byte = (-1).toByte()
+    val minB: Byte = (-128).toByte()
+    val zero: Byte = 0.toByte()
+    val pos: Byte = 42.toByte()
+    val maxB: Byte = 127.toByte()
+    println(neg1.toUByte())
+    println(minB.toUByte())
+    println(zero.toUByte())
+    println(pos.toUByte())
+    println(maxB.toUByte())
+    println(neg1.toUShort())
+    println(minB.toUShort())
+    println(zero.toUShort())
+    println(pos.toUShort())
+    println(maxB.toUShort())
+}

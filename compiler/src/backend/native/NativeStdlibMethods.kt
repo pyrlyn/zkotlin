@@ -285,7 +285,11 @@ internal fun NativeBackend.method(r: Val, n: String, e0: CallE): Val {
     val res: Val = when {
         t.isNum && !t.isFp && (n == "toUByte" || n == "toUShort") -> {
             val w = if (n == "toUByte") "i8" else "i16"
-            Val(emitT("zext $w ${emitT("trunc ${t.llvm} ${r.v} to $w")} to i32"), Ty.U32)
+            val narrow = when (t) {
+                Ty.I8 -> if (w == "i8") r.v else emitT("sext i8 ${r.v} to i16")
+                else -> emitT("trunc ${t.llvm} ${r.v} to $w")
+            }
+            Val(emitT("zext $w $narrow to i32"), Ty.U32)
         }
         (t.isNum || t == Ty.Char) && n == "toShort" -> {
             val i = if (t == Ty.Char) Val(r.v, Ty.I32) else if (t.isFp) fpToInt(r, Ty.I32) else coerce(r, Ty.I32)
@@ -321,19 +325,23 @@ internal fun NativeBackend.method(r: Val, n: String, e0: CallE): Val {
         t == Ty.Char && (n == "toInt" || n == "code") -> Val(r.v, Ty.I32)
         t.isInt && n == "toChar" -> Val(emitT("and i32 ${coerce(r, Ty.I32).v}, 65535"), Ty.Char)
         t == Ty.SB && n == "append" -> {
-            val v = genExpr(e.args.single())
-            appendVal("rt_sb_", "ptr ${r.v}, ", v)
-            Val(r.v, Ty.SB, false)
+            withPendingTemp(r) {
+                val v = genExpr(e.args.single())
+                appendVal("rt_sb_", "ptr ${r.v}, ", v)
+            }
+            return r
         }
         t == Ty.SB && n == "appendLine" && e.args.size <= 1 -> {
-            if (e.args.isNotEmpty()) appendVal("rt_sb_", "ptr ${r.v}, ", genExpr(e.args[0]))
-            appendVal("rt_sb_", "ptr ${r.v}, ", Val("10", Ty.Char))
-            Val(r.v, Ty.SB, false)
+            withPendingTemp(r) {
+                if (e.args.isNotEmpty()) appendVal("rt_sb_", "ptr ${r.v}, ", genExpr(e.args[0]))
+                appendVal("rt_sb_", "ptr ${r.v}, ", Val("10", Ty.Char))
+            }
+            return r
         }
         t == Ty.SB && (n == "setLength" && e.args.size == 1 || n == "clear" && e.args.isEmpty()) -> {
-            val len = if (n == "clear") "0" else coerce(genExpr(e.args[0]), Ty.I64).v
+            val len = if (n == "clear") "0" else withPendingTemp(r) { coerce(genExpr(e.args[0]), Ty.I64).v }
             emit("call void @rt_sb_set_length(ptr ${r.v}, i64 $len)")
-            if (n == "clear") r else Val("", Ty.Unit)
+            if (n == "clear") return r else Val("", Ty.Unit)
         }
         t == Ty.SB && n == "toString" -> Val(emitT("call ptr @rt_sb_tostring(ptr ${r.v})"), Ty.Str, true)
         t is Ty.MapTy && e.args.isEmpty() && e.lambda == null && n in setOf("isEmpty", "isNotEmpty", "clear") -> when (n) {
@@ -353,7 +361,7 @@ internal fun NativeBackend.method(r: Val, n: String, e0: CallE): Val {
             // String keys are retained by the map; an owned temporary key is released after the call.
             when (n) {
                 "containsKey" -> Val(emitT("icmp ne i32 ${emitT("call i32 @rt_map_contains(ptr ${r.v}, i64 $k)")}, 0"), Ty.I1)
-                "get" -> Val(fromSlot(emitT("call i64 @rt_map_get(ptr ${r.v}, i64 $k)"), t.v), t.v)
+                "get" -> Val(fromSlot(emitT("call i64 @rt_map_get(ptr ${r.v}, i64 $k)"), t.v), t.v).let { v -> if (r.owned) consume(v) else v }
                 "getOrDefault" -> if (t.v.isRef) {
                     // Result is owned: the default is consumed; a found value is retained and the default released.
                     val d = consume(coerce(genArg(e.args[1]), t.v))
