@@ -1,0 +1,9 @@
+{
+  "useMarkdownLinks": true,
+  "newLinkFormat": "relative",
+  "newFileLocation": "folder",
+  "newFileFolderPath": "docs",
+  "attachmentFolderPath": "docs/assets",
+  "alwaysUpdateLinks": true,
+  "userIgnoreFilters": ["compiler/build/", "target/", ".zig-cache/", "zig-out/", "native/gc/pkg/", "native/gc/zig-pkg/", "native/gc/zig-out-pkg/", ".tools/", "zbmk-out/", ".upstream-cache/", "bench/data/", "__pycache__/"]
+}

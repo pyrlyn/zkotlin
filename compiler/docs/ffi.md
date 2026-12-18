@@ -1,3 +1,10 @@
+---
+title: "FFI: calling C from ZKotlin"
+tags:
+  - zkotlin
+  - guide
+---
+
 # FFI: calling C from ZKotlin (prototype)
 
 ## Usage

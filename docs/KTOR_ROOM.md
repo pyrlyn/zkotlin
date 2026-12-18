@@ -1,3 +1,10 @@
+---
+title: What Ktor and Room need from the ZKotlin compiler
+tags:
+  - zkotlin
+  - research
+---
+
 # What Ktor and Room need from the ZKotlin compiler
 
 Analysis for PLAN.md P5 (2026-11-04). ZKotlin compiles one Kotlin source file (plus generated preludes) to LLVM IR

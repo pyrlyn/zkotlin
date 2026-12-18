@@ -133,6 +133,7 @@ Rules, the C ABI, threads, platforms and limits: [compiler/docs/arc.md](compiler
 
 ## Documentation
 
+- [Documentation map](docs/Home.md): every note, grouped by purpose.
 - [Usage](docs/usage.md): every `zkotlinc` option, environment variable and exit code.
 - [ARC mode](compiler/docs/arc.md): `--memory=arc`, ownership rules, weak references, cycles, the C ABI.
 - [Experimental .NET scalar target](compiler/docs/dotnet.md): managed CIL/PE output and tracked roadmap.
