@@ -1,3 +1,10 @@
+---
+title: "ZKotlin compiler: architecture map for contributors"
+tags:
+  - zkotlin
+  - architecture
+---
+
 # ZKotlin compiler: architecture map for contributors
 
 A short map of `zkotlinc` so a feature can be added without re-reading the whole compiler. Function names are

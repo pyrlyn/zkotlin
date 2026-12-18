@@ -1,3 +1,10 @@
+---
+title: Benchmarks
+tags:
+  - zkotlin
+  - reference
+---
+
 # Benchmarks
 
 The committed ZKotlin vs stock Kotlin/Native 2.5.0 comparison lives in [`docs/benchmarks/`](benchmarks/):

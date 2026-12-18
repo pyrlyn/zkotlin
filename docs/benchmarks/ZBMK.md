@@ -1,3 +1,10 @@
+---
+title: Running the ZKotlin benchmarks with zbmk
+tags:
+  - zkotlin
+  - guide
+---
+
 # Running the ZKotlin benchmarks with zbmk
 
 The published charts at the top of the [README](../../README.md) still come from

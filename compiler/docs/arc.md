@@ -1,3 +1,10 @@
+---
+title: ARC mode (--memory=arc)
+tags:
+  - zkotlin
+  - reference
+---
+
 # ARC mode (`--memory=arc`)
 
 `zkotlinc main.kt -o main --memory=arc` compiles Kotlin to a native executable whose memory is managed by

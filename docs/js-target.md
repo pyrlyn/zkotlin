@@ -1,3 +1,10 @@
+---
+title: JavaScript target (--target=js)
+tags:
+  - zkotlin
+  - reference
+---
+
 # `--target=js`: Kotlin -> LLVM IR -> JavaScript
 
 `zkotlinc --target=js Main.kt -o main.js` writes one JavaScript file that runs under node (`node main.js`).

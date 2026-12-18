@@ -1,3 +1,10 @@
+---
+title: "Charts to draw: ZKotlin vs Kotlin/Native 2.5.0"
+tags:
+  - zkotlin
+  - spec
+---
+
 # Charts to draw: ZKotlin vs Kotlin/Native 2.5.0
 
 > **Status.** Drawn by [`charts/zkotlin_charts.py`](charts/zkotlin_charts.py) (shared style

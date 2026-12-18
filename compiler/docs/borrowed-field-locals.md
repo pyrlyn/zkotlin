@@ -1,3 +1,10 @@
+---
+title: Borrowed field-read locals
+tags:
+  - zkotlin
+  - reference
+---
+
 # Borrowed field-read locals
 
 `val p = e.f` normally retains the loaded reference and releases it after the last use of `p`. Under

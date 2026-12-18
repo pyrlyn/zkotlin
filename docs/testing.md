@@ -1,3 +1,10 @@
+---
+title: Testing
+tags:
+  - zkotlin
+  - guide
+---
+
 # Testing
 
 Nothing here is optional at runtime: the checks below are always on. There is no flag to disable them.

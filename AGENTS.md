@@ -31,3 +31,21 @@ generation is `compiler/src/backend/native/NativeArc.kt` and `ArcOpt.kt`.
   cycles on purpose.
 - New runtime tests are Zig (`compiler/runtime/arc/src/tests.zig`); fixtures that need a C side go in
   `compiler/tests/arc/abi`.
+
+## Documentation
+
+Docs and specs are kept in Obsidian format. The repository root is the vault (`.obsidian/`);
+notes live in `docs/` and start from `docs/Home.md`.
+
+- Every note starts with YAML frontmatter: `title` and `tags` (the repository name plus the note
+  type: `moc`, `overview`, `architecture`, `module`, `guide`, `reference`, `spec`, `research` or
+  `adr`).
+- Link notes with relative Markdown links (`[Usage](docs/usage.md#options)`), not wiki-links:
+  `scripts/test_docs.py` checks the Markdown links of the contributor documents, and the README
+  links into `docs/` and `compiler/docs/` by path. `.obsidian/app.json` sets `useMarkdownLinks` so
+  Obsidian writes them this way.
+- Every new note is linked from `docs/Home.md` or from a note it links to. No orphan notes and no
+  broken links.
+- `README.md`, `AGENTS.md`, `CONTRIBUTING.md`, the changelog and the plan files stay plain GitHub
+  Markdown.
+- A change that alters behavior a note describes updates that note in the same pull request.
