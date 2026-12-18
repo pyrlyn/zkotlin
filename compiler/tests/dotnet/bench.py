@@ -162,12 +162,21 @@ def tree_bytes(path):
 def framework(dotnet):
     proc = subprocess.run([dotnet, "--list-runtimes"], capture_output=True, text=True)
     chosen = None
+    chosen_key = None
     for line in proc.stdout.splitlines():
-        m = re.match(r"^Microsoft\.NETCore\.App (\S+) \[(.*)\]\s*$", line.strip())
-        if not m or not m.group(1).startswith("10.0."):
+        m = re.fullmatch(r"Microsoft\.NETCore\.App (10\.0\.(\d+)(?:-([\w.-]+))?) \[(.*)\]", line.strip())
+        if not m:
             continue
-        if chosen is None or m.group(1) > chosen[0]:
-            chosen = (m.group(1), m.group(2))
+        version, patch, prerelease, base = m.groups()
+        # Compare patch levels numerically; a release sorts after its prereleases.
+        suffix = tuple(
+            (0, int(part)) if part.isascii() and part.isdecimal() else (1, part)
+            for part in prerelease.split(".")
+        ) if prerelease else ()
+        key = (int(patch), prerelease is None, suffix)
+        if chosen_key is None or key > chosen_key:
+            chosen = (version, base)
+            chosen_key = key
     if chosen is None:
         return {"version": None, "directory": None, "bytes": None}
     version, base = chosen
@@ -379,6 +388,23 @@ def self_test():
     assert host == {"cold_ns": 5, "warm_alloc": 7}
     assert TOOL_RE.search("error: LLVM opt 22+ not found")
     assert not TOOL_RE.search("unknown name nope")
+    from unittest.mock import patch
+
+    runtimes = (
+        "Microsoft.NETCore.App 9.0.19 [/dotnet]\n"
+        "Microsoft.NETCore.App 10.0.10 [/dotnet]\n"
+        "Microsoft.NETCore.App 10.0.10-rc.2 [/dotnet]\n"
+        "Microsoft.NETCore.App 10.0.9 [/dotnet]\n"
+    )
+    with patch.object(subprocess, "run", return_value=subprocess.CompletedProcess([], 0, runtimes, "")):
+        assert framework("dotnet")["version"] == "10.0.10"
+
+    try:
+        main(["--cases", ","])
+    except SystemExit as error:
+        assert str(error) == "--cases must select at least one benchmark"
+    else:
+        raise AssertionError("empty case list was accepted")
     print("bench self-test PASS")
     return 0
 
@@ -405,6 +431,8 @@ def main(argv):
             raise SystemExit(f"unknown argument {a}")
     if rounds < 2:
         raise SystemExit("--rounds must be at least 2")
+    if not cases:
+        raise SystemExit("--cases must select at least one benchmark")
     unknown = [c for c in cases if c not in EXPECT]
     if unknown:
         raise SystemExit("unknown case " + ",".join(unknown))
