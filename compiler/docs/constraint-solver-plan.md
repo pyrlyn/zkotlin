@@ -1,3 +1,10 @@
+---
+title: "Plan: a type-constraint solver for generic calls and builder inference"
+tags:
+  - zkotlin
+  - spec
+---
+
 # Plan: a type-constraint solver for generic calls and builder inference
 
 Status: in progress. Order agreed: step 2, then 3, then 1, then 4-6 (step 1 alone unblocks nothing: the nullable

@@ -1,3 +1,10 @@
+---
+title: Experimental .NET target
+tags:
+  - zkotlin
+  - reference
+---
+
 # Experimental .NET target
 
 Roadmap [#253](https://github.com/pyrlyn/zkotlin/issues/253), first slice [CLR01 / #254](https://github.com/pyrlyn/zkotlin/issues/254).

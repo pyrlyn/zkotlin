@@ -52,3 +52,7 @@ native/gc/zig-pkg/
 zbmk-out/
 compiler/runtime/arc/zig-out/
 bench/arc/build/
+
+# Obsidian per-user state (the vault settings in .obsidian/app.json are tracked)
+.obsidian/workspace*.json
+.obsidian/cache

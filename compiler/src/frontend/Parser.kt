@@ -2853,6 +2853,10 @@ class Parser(toks: List<Tok>) {
         val tk = peek()
         if (tk.k == K.OP && (tk.s == "-" || tk.s == "!" || tk.s == "+")) {
             p++
+            if (tk.s == "-" && peek().k == K.INT && peek().minLongOnly && !(t[p + 1].k == K.OP && (t[p + 1].s == "." || t[p + 1].s == "?."))) {
+                next()
+                return IntL(Long.MIN_VALUE, long = true, unsigned = false)
+            }
             val e = prefix()
             return if (tk.s == "+" && (e is IntL || e is DblL)) e else UnE(when (tk.s) { "-" -> UnOp.NEG; "!" -> UnOp.NOT; else -> UnOp.PLUS }, e, line = tk.line)
         }
@@ -3006,7 +3010,7 @@ class Parser(toks: List<Tok>) {
         }
         val tk = next()
         val e: E = when (tk.k) {
-            K.INT -> IntL(tk.num, tk.isLong, tk.unsigned)
+            K.INT -> if (tk.minLongOnly) fail("integer literal out of range: ${tk.s}", tk) else IntL(tk.num, tk.isLong, tk.unsigned)
             K.CHAR -> CharL(tk.num)
             K.DBL -> DblL(tk.dbl, tk.flt)
             K.STR -> StrL(tk.parts.map {
