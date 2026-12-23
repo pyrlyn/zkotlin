@@ -3,6 +3,7 @@
 # (compiler/test.sh); the JVM build in mutation/jvm.
 # The CLR matrix runs real dotnet on Linux x86_64, Linux arm64 and macOS arm64. macOS x86_64 executes
 # those assemblies with the x64 runtime under Rosetta. Windows x86_64 executes the Linux x86_64 assemblies.
+# Linux x86_64 also runs compiler/tests/dotnet/bench.py (phases, cold/warm, RSS, sizes).
 name: compiler
 on:
   # Re-request this workflow on a branch when a hosted macOS job is dropped for capacity
@@ -189,6 +190,17 @@ jobs:
           path: compiler/build/dotnet-matrix
           if-no-files-found: error
           retention-days: 3
+      - name: .NET speed, size and memory measurements
+        run: |
+          if ! command -v node >/dev/null; then
+            sudo apt-get update
+            sudo apt-get install -y nodejs || echo "nodejs package unavailable"
+          fi
+          if ! [ -x /usr/lib/llvm-22/bin/opt ]; then
+            sudo apt-get update
+            sudo apt-get install -y llvm-22 || echo "llvm-22 package unavailable"
+          fi
+          python3 compiler/tests/dotnet/bench.py --rounds 2 --out compiler/build/clr13-report.json
       - name: Upstream tests
         run: python3 compiler/tests/upstream/run.py --nkc compiler/build/zkotlinc.kexe --jobs 4
   # Linux arm64. Kotlin/Native runs on macOS and on Linux x86_64 only, so the compiler for this platform is
