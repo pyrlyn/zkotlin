@@ -1973,9 +1973,9 @@ class NativeBackend(internal val prog: Program, internal val genericClasses: Map
                     else -> fail("unknown unary ${e.op}")
                 }
             }
-            is IfE -> commonType(listOfNotNull(tailOf(e.th), tailOf(e.el)).takeIf { e.el != null && expected.none { x -> x.first === tailOf(e.th) } } ?: emptyList())
+            is IfE -> commonType(listOfNotNull(e.th, e.el).takeIf { e.el != null && expected.none { x -> x.first === tailOf(e.th) } } ?: emptyList())
                 ?.let { t -> withExpected(e, t) { genIf(e) } } ?: genIf(e)
-            is WhenE -> commonType(e.branches.mapNotNull { tailOf(it.body) }.takeIf { l -> l.none { x -> expected.any { it.first === x } } } ?: emptyList())
+            is WhenE -> commonType(e.branches.map { it.body }.takeIf { l -> l.none { x -> expected.any { it.first === tailOf(x) } } } ?: emptyList())
                 ?.let { t -> withExpected(e, t) { genWhen(e) } } ?: genWhen(e)
             is TryE -> genTry(e, true)
         }
@@ -2232,6 +2232,11 @@ class NativeBackend(internal val prog: Program, internal val genericClasses: Map
             startBlock(lj)
             return Val(emitT("phi ptr [ null, %$from ], [ ${bx.v}, %$bEnd ]"), Ty.NBox(t), true)
         }
+        // `if (c) x else 5` with `x: Int?`: an `Int?`.
+        (typed.firstOrNull { it.first.t is Ty.NBox }?.first?.t as? Ty.NBox)?.let { nb ->
+            if (exhaustive && canBox(nb.inner) && typed.any { it.first.t != nb } && typed.all { it.first.t == nb || it.first.t == nb.inner })
+                return mergeAs(res.map { (v, l) -> (if (v.v == "null") Val("null", nb) else v) to l }, nb) { coerce(it, nb) }
+        }
         if (exhaustive && typed.any { it.first.t != t }) commonIface(typed.map { it.first.t })?.let { t = it }
         if (exhaustive && res.size > 1 && res.none { it.first.v == "null" } && res.any { it.first.t != t } && "Any" in ifaces &&
             res.all { (v, _) -> v.t is Ty.Cls || v.t is Ty.Iface || (v.t !is Ty.NBox && anyBoxName(v.t) != null) } &&
@@ -2261,12 +2266,14 @@ class NativeBackend(internal val prog: Program, internal val genericClasses: Map
     internal var mixedJoin: Val? = null
     internal fun usedValue(v: Val): Val { if (v === mixedJoin) throw NeedAny(); return v }
 
+    /** Branches of different types (e.g. `String` and `Long`) joined as `Any`. */
+    internal fun mergeAsAny(res: List<Pair<Val, String>>): Val = Ty.Iface("Any").let { any -> mergeAs(res, any) { toAny(it, any) } }
+
     /**
-     * Branches of different types (e.g. `String` and `Long`) joined as `Any`: one phi per branch type (undef from the
-     * other branches) and a phi of the branch index; the index selects the block that views its value as `Any`.
+     * Branches of different types joined as [target]: one phi per branch type (undef from the other branches) and a phi
+     * of the branch index; the index selects the block that converts its value with [convert].
      */
-    internal fun mergeAsAny(res: List<Pair<Val, String>>): Val {
-        val any = Ty.Iface("Any")
+    internal fun mergeAs(res: List<Pair<Val, String>>, target: Ty, convert: (Val) -> Val): Val {
         val types = res.map { it.first.t }.distinct()
         val idx = emitT("phi i32 " + res.joinToString(", ") { "[ ${types.indexOf(it.first.t)}, %${it.second} ]" })
         val raws = types.map { ty -> emitT("phi ${ty.llvm} " + res.joinToString(", ") { "[ ${if (it.first.t == ty) it.first.v else "undef"}, %${it.second} ]" }) }
@@ -2277,14 +2284,14 @@ class NativeBackend(internal val prog: Program, internal val genericClasses: Map
             val lb = label("mix.ty")
             if (next != null) condBr(emitT("icmp eq i32 $idx, $k"), lb, next) else br(lb)
             startBlock(lb)
-            // Branch results are owned (as for a same-typed join); the `Any` view keeps or boxes them.
-            val a = consume(toAny(Val(raws[k], ty, ty.isRef), any))
+            // Branch results are owned (as for a same-typed join); the conversion keeps or boxes them.
+            val a = consume(convert(Val(raws[k], ty, ty.isRef)))
             ins.add(a.v to cur)
             br(join)
             if (next != null) startBlock(next)
         }
         startBlock(join)
-        return Val(emitT("phi ptr " + ins.joinToString(", ") { "[ ${it.first}, %${it.second} ]" }), any, true)
+        return Val(emitT("phi ptr " + ins.joinToString(", ") { "[ ${it.first}, %${it.second} ]" }), target, true)
     }
 
     /** The single interface all branch types (classes or that interface) implement, if any; Cls -> Iface is free. */
@@ -3373,7 +3380,7 @@ class NativeBackend(internal val prog: Program, internal val genericClasses: Map
                 else if (n == "ArrayList" && e.args.isNotEmpty()) fail("ArrayList(collection) is not supported")
                 // Elements typed only together (`listOf(build { set(x) }, build {})`, also packed varargs): their common type.
                 val exp = (expected.lastOrNull { it.first === e }?.second as? Ty.ListTy)?.elem
-                val ct = if (capOnly || e.typeArgs.isNotEmpty() || exp != null) null else commonType(e.args)
+                val ct = if (capOnly || e.typeArgs.isNotEmpty() || exp != null) null else commonType(e.args.map { Block(listOf(ExprS(it, line = line))) })
                 // `val x: List<Shape> = listOf(Circle(), Square())`: explicit or expected element type.
                 val known = e.typeArgs.singleOrNull()?.let { resolve(it) } ?: exp
                 // `listOf(bar<Char> {}, bar {})` (kt35914): a bare call takes the explicit type arguments of a sibling call
@@ -4919,7 +4926,7 @@ class NativeBackend(internal val prog: Program, internal val genericClasses: Map
                 val lr = label("elvis.rhs"); val ln = label("elvis.lhs"); val le = label("elvis.end")
                 condBr(emitT("icmp ne ptr ${a.v}, null"), ln, lr)
                 startBlock(lr)
-                val b0 = genExpr(e.r)
+                val b0 = if (a.t is Ty.NBox) genExpr(e.r) else withExpected(e.r, a.t) { genExpr(e.r) }
                 var b: Val? = null
                 if (!term) {
                     b = coerce(b0, a.t)
