@@ -45,6 +45,56 @@ internal fun NativeBackend.mapFor(coll: Val, t: Ty.MapTy, s: ForS, lc: String, l
     releaseIfOwned(coll)
 }
 
+/** Runs [body] with every key and value (borrowed) of the non-null map [m], in insertion order. */
+internal fun NativeBackend.mapEach(m: Val, t: Ty.MapTy, body: (k: Val, v: Val) -> Unit) {
+    val idx = "%l.idx.${tmpN++}"
+    allocas.append("  $idx = alloca i64\n")
+    emit("store i64 0, ptr $idx")
+    val lc = label("meach.cond"); val lb = label("meach.body"); val ll = label("meach.live"); val ls = label("meach.step"); val le = label("meach.end")
+    br(lc); startBlock(lc)
+    val i = emitT("load i64, ptr $idx")
+    condBr(emitT("icmp slt i64 $i, ${emitT("call i64 @rt_map_end(ptr ${m.v})")}"), lb, le)
+    startBlock(lb)
+    condBr(emitT("icmp ne i32 ${emitT("call i32 @rt_map_live(ptr ${m.v}, i64 $i)")}, 0"), ll, ls)
+    startBlock(ll)
+    val k = Val(fromSlot(emitT("call i64 @rt_map_key_at(ptr ${m.v}, i64 $i)"), t.k), t.k)
+    body(k, Val(fromSlot(emitT("call i64 @rt_map_val_at(ptr ${m.v}, i64 $i)"), t.v), t.v))
+    br(ls); startBlock(ls)
+    emit("store i64 ${emitT("add i64 ${emitT("load i64, ptr $idx")}, 1")}, ptr $idx")
+    br(lc)
+    startBlock(le)
+}
+
+/** `a == b` of maps of one type: the same size, and every key of `a` has an equal value in `b` (null-safe). */
+internal fun NativeBackend.mapEq(op: BinOp, a: Val, b: Val, t: Ty.MapTy): Val {
+    val res = "%l.meq.${tmpN++}"
+    allocas.append("  $res = alloca i1\n")
+    val le = label("meq.end"); val ln = label("meq.nn"); val ls = label("meq.size"); val lc = label("meq.cmp")
+    emit("store i1 true, ptr $res")
+    condBr(emitT("icmp eq ptr ${a.v}, ${b.v}"), le, ln)
+    startBlock(ln)
+    emit("store i1 false, ptr $res")
+    condBr(emitT("or i1 ${emitT("icmp eq ptr ${a.v}, null")}, ${emitT("icmp eq ptr ${b.v}, null")}"), le, ls)
+    startBlock(ls)
+    condBr(emitT("icmp eq i64 ${emitT("call i64 @rt_map_size(ptr ${a.v})")}, ${emitT("call i64 @rt_map_size(ptr ${b.v})")}"), lc, le)
+    startBlock(lc)
+    mapEach(a, t) { k, v ->
+        val key = mapKey(k, t)
+        val has = label("meq.has"); val same = label("meq.same")
+        condBr(emitT("icmp ne i32 ${emitT("call i32 @rt_map_contains(ptr ${b.v}, i64 $key)")}, 0"), has, le)
+        startBlock(has)
+        val w = Val(fromSlot(emitT("call i64 @rt_map_get(ptr ${b.v}, i64 $key)"), t.v), t.v)
+        val asInt = { x: Val -> if (x.t == Ty.Char) Val(x.v, Ty.I32) else x }
+        condBr(compare(BinOp.EQ, asInt(v), asInt(w)).v, same, le)
+        startBlock(same)
+    }
+    emit("store i1 true, ptr $res")
+    br(le); startBlock(le)
+    val r = emitT("load i1, ptr $res")
+    releaseIfOwned(a); releaseIfOwned(b)
+    return Val(if (op == BinOp.EQ) r else emitT("xor i1 $r, true"), Ty.I1)
+}
+
 /** `m.keys` / `m.values`: a new list of the map's keys or values in insertion order. */
 internal fun NativeBackend.mapToList(m: Val, t: Ty.MapTy, keys: Boolean): Val {
     val et = if (keys) t.k else t.v
@@ -131,28 +181,56 @@ internal fun NativeBackend.dataMethod(r: Val, n: String, e: CallE): Val? {
         startBlock(lb)
         val et = t.elem
         val ev = Val(fromSlot(emitT("call i64 @rt_list_get(ptr ${r.v}, i64 $i)"), et), et, false)
-        val eh = if (et.llvm == "ptr") {
-            val ln = label("lh.nn"); val lj = label("lh.join"); val from = cur
-            condBr(emitT("icmp eq ptr ${ev.v}, null"), lj, ln)
-            startBlock(ln)
-            val x = coerce(method(ev, "hashCode", CallE(e.callee, emptyList(), emptyList(), null, line = line)), Ty.I32)
-            val fromN = cur
-            br(lj); startBlock(lj)
-            emitT("phi i32 [ 0, %$from ], [ ${x.v}, %$fromN ]")
-        } else coerce(method(ev, "hashCode", CallE(e.callee, emptyList(), emptyList(), null, line = line)), Ty.I32).v
+        val eh = hashOrZero(ev, e)
         emit("store i32 ${emitT("add i32 ${emitT("mul i32 ${emitT("load i32, ptr $h")}, 31")}, $eh")}, ptr $h")
         emit("store i64 ${emitT("add i64 $i, 1")}, ptr $idx")
         br(lc); startBlock(le)
         val v = Val(emitT("load i32, ptr $h"), Ty.I32)
         releaseIfOwned(r); return v
     }
+    if (t is Ty.MapTy && e.args.isEmpty() && e.lambda == null) when (n) {
+        "toString" -> return sbMsg(r)
+        // The sum of `key.hashCode() xor value.hashCode()`, so the order of the entries does not matter.
+        "hashCode" -> {
+            val h = "%l.mh.${tmpN++}"
+            allocas.append("  $h = alloca i32\n")
+            emit("store i32 0, ptr $h")
+            mapEach(r, t) { k, v ->
+                val x = emitT("xor i32 ${hashOrZero(k, e)}, ${hashOrZero(v, e)}")
+                emit("store i32 ${emitT("add i32 ${emitT("load i32, ptr $h")}, $x")}, ptr $h")
+            }
+            val v = Val(emitT("load i32, ptr $h"), Ty.I32)
+            releaseIfOwned(r); return v
+        }
+    }
     if (t is Ty.ListTy && e.args.isEmpty() && n.startsWith("component") && n.removePrefix("component").toIntOrNull() != null)
         return method(r, "get", CallE(e.callee, emptyList(), listOf(IntL(n.removePrefix("component").toLong() - 1, false)), null, line = line))
     return null
 }
 
+/** `hashCode()` of the borrowed [v] (0 for null), as an i32. */
+private fun NativeBackend.hashOrZero(v: Val, e: CallE): String {
+    fun hash() = coerce(method(v, "hashCode", CallE(e.callee, emptyList(), emptyList(), null, line = line)), Ty.I32).v
+    if (v.t.llvm != "ptr") return hash()
+    val ln = label("lh.nn"); val lj = label("lh.join"); val from = cur
+    condBr(emitT("icmp eq ptr ${v.v}, null"), lj, ln)
+    startBlock(ln)
+    val x = hash()
+    val fromN = cur
+    br(lj); startBlock(lj)
+    return emitT("phi i32 [ 0, %$from ], [ $x, %$fromN ]")
+}
+
 internal fun NativeBackend.method(r: Val, n: String, e0: CallE): Val {
     val t = r.t
+    // `equals`/`hashCode`/`toString` that a supertype does not declare are the object's own: dispatch as `Any`.
+    if (n in ANY_MEMBERS && e0.lambda == null && e0.args.size == (if (n == "equals") 1 else 0) && overriddenBelow(t, n)) {
+        if (n == "equals") return compare(BinOp.EQ, r, genExpr(e0.args[0]))
+        if (n == "toString") return sbMsg(r)
+        // A null property of a data class hashes to 0.
+        val h = hashOrZero(Val(r.v, Ty.Iface("Any"), false), e0)
+        releaseIfOwned(r); return Val(h, Ty.I32)
+    }
     if (t is Ty.NBox && t.inner.isNum && n == "\$bits" && e0.args.isEmpty()) {
         // Data class equality on `Double?`: canonical bits, null -> a pattern no canonical Double has.
         val from = cur; val lv = label("nb.val"); val le = label("nb.end")

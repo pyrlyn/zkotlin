@@ -166,6 +166,25 @@ class NativeBackend(internal val prog: Program, internal val genericClasses: Map
     }
 
     internal fun isAny(t: Ty) = t is Ty.Iface && t.name == "Any"
+
+    internal val ANY_MEMBERS = setOf("equals", "hashCode", "toString")
+    private val overriddenBelowMemo = HashMap<Pair<String, String>, Boolean>()
+
+    /**
+     * Does a value of the interface or class type [t] need its dynamic type for the `Any` member [n]: [t] itself does
+     * not declare it, but a class below it does (data classes, value classes, overrides)? Needs the `Any` support.
+     */
+    internal fun overriddenBelow(t: Ty, n: String): Boolean {
+        val tn = when (t) { is Ty.Iface -> t.name; is Ty.Cls -> t.name; else -> return false }
+        if ("Any" !in ifaces || tn == "Any" || tn.startsWith("\$Fn") || tn.startsWith("AnyBox")) return false
+        return overriddenBelowMemo.getOrPut(tn to n) {
+            fun has(c: ClassInfo) = c.methods.containsKey(n) || (n == "equals" && "\$equals" in c.methods) || classDecls[c.name]?.isValue == true
+            if (t is Ty.Cls) { if (tn.substringBefore('$') in genericClasses || classDecls[tn]?.enumEntries != null || has(classes.getValue(tn))) return@getOrPut false }
+            else if (n != "equals" && ifaces[tn]?.methods?.containsKey(n) == true) return@getOrPut false
+            classes.values.any { c -> c.name != tn && c.name.substringBefore('$') !in genericClasses && has(c) &&
+                (tn in c.ancestors || (listOf(c.name) + c.ancestors).any { a -> classes[a]?.supers?.contains(tn) == true }) }
+        }
+    }
     internal fun boxName(t: Ty): String? = when (t) {
         Ty.I32 -> "Int"; Ty.I64 -> "Long"; Ty.F64 -> "Double"; Ty.F32 -> "Float"; Ty.I1 -> "Boolean"; Ty.Char -> "Char"; Ty.Str -> "String"
         Ty.U32 -> "UInt"; Ty.U64 -> "ULong"; Ty.I8 -> "Byte"
@@ -2208,15 +2227,18 @@ class NativeBackend(internal val prog: Program, internal val genericClasses: Map
 
     /**
      * `when (s) { is A -> ...; is B -> ... }` over a class or interface without `else`: exhaustive when every class of
-     * the (closed) program below the subject's type is covered by an `is` branch (sealed hierarchies; Kotlin rejects
-     * the `when` otherwise).
+     * the (closed) program below the subject's type is covered by an `is` branch or, for an object, by its name (sealed
+     * hierarchies; Kotlin rejects the `when` otherwise).
      */
     internal fun sealedExhaustive(e: WhenE, subj: Val?): Boolean {
         val tn = when (val t = subj?.t) { is Ty.Cls -> t.name; is Ty.Iface -> t.name; else -> return false }
         if (e.branches.any { it.conds == null } || classDecls[tn]?.enumEntries?.isNotEmpty() == true) return false
         val conds = e.branches.flatMap { it.conds!! }
-        if (conds.any { !(it is IsE && !it.neg && isSubjCond(it)) }) return false
-        val covered = conds.map { (it as IsE).type.name }
+        val covered = conds.map { when {
+            it is IsE && !it.neg && isSubjCond(it) -> it.type.name
+            it is NameE && it.n in classes && isTopGetter(it) -> it.n
+            else -> return false
+        } }
         fun sub(c: ClassInfo, t: String): Boolean = c.name == t || t in c.ancestors ||
             (listOf(c.name) + c.ancestors).any { a -> classes[a]?.supers?.contains(t) == true }
         val below = classes.values.filter { it.name != tn && sub(it, tn) && !it.name.startsWith("\$") }
@@ -2286,7 +2308,7 @@ class NativeBackend(internal val prog: Program, internal val genericClasses: Map
 
     /** Calls `<prefix>{str,i64,f64,bool}(<lead> value)` for printing / string building. */
     internal fun appendVal(prefix: String, lead: String, v: Val, checked: Boolean = false) {
-        if (!checked && v.v != "null" && (v.t is Ty.Cls || v.t is Ty.ListTy || v.t is Ty.Arr || v.t is Ty.NBox || (v.t is Ty.Iface && !isAny(v.t)))) {
+        if (!checked && v.v != "null" && (v.t is Ty.Cls || v.t is Ty.ListTy || v.t is Ty.MapTy || v.t is Ty.Arr || v.t is Ty.NBox || (v.t is Ty.Iface && !isAny(v.t)))) {
             // A nullable object prints as "null".
             val ln = label("ts.null"); val lv = label("ts.val"); val le = label("ts.end")
             condBr(emitT("icmp eq ptr ${v.v}, null"), ln, lv)
@@ -2345,6 +2367,26 @@ class NativeBackend(internal val prog: Program, internal val genericClasses: Map
                 startBlock(le)
                 emit("call void @${prefix}str($lead ptr ${cstr("]")})")
             }
+            // "{k=v, k2=v2}"
+            v.t is Ty.MapTy -> {
+                emit("call void @${prefix}str($lead ptr ${cstr("{")})")
+                val first = "%l.ts.${tmpN++}"
+                allocas.append("  $first = alloca i1\n")
+                emit("store i1 true, ptr $first")
+                mapEach(v, v.t) { k, x ->
+                    val ls = label("mts.sep"); val lv = label("mts.val")
+                    condBr(emitT("load i1, ptr $first"), lv, ls)
+                    startBlock(ls); emit("call void @${prefix}str($lead ptr ${cstr(", ")})"); br(lv)
+                    startBlock(lv)
+                    emit("store i1 false, ptr $first")
+                    appendVal(prefix, lead, k)
+                    emit("call void @${prefix}str($lead ptr ${cstr("=")})")
+                    appendVal(prefix, lead, x)
+                }
+                emit("call void @${prefix}str($lead ptr ${cstr("}")})")
+            }
+            // Any other interface: the object's own `toString()`, dispatched over the classes.
+            (v.t is Ty.Iface && "Any" in ifaces) || overriddenBelow(v.t, "toString") -> appendVal(prefix, lead, toAny(Val(v.v, v.t, false), Ty.Iface("Any")))
             v.t is Ty.Cls && classDecls[v.t.name]?.enumEntries != null -> {
                 val ci = classes.getValue(v.t.name)
                 val np = emitT("load ptr, ptr ${emitT("getelementptr ${ci.llType}, ptr ${v.v}, i32 0, i32 2")}")
@@ -4986,7 +5028,10 @@ class NativeBackend(internal val prog: Program, internal val genericClasses: Map
         return r
     }
 
-    internal fun compare(op: BinOp, a: Val, b: Val): Val {
+    internal fun compare(op: BinOp, a0: Val, b0: Val): Val {
+        // Operands typed by a supertype compare with the equality of their dynamic types.
+        fun dynamic(v: Val, other: Val) = if ((op == BinOp.EQ || op == BinOp.NE) && v.v != "null" && other.v != "null" && overriddenBelow(v.t, "equals")) Val(v.v, Ty.Iface("Any"), v.owned) else v
+        val a = dynamic(a0, b0); val b = dynamic(b0, a0)
         // Values of different primitive types are never equal (`equals` of boxed values). Kotlin rejects this for
         // non-literal operands outside generic code, so it only shows up through type parameters (`fun <A, B: Any> f(a: A, b: B) = a == b`).
         if ((op == BinOp.EQ || op == BinOp.NE) && tenv.isNotEmpty() && a.t != b.t && a.t in NUMERIC && b.t in NUMERIC && !CONST_RE.matches(a.v) && !CONST_RE.matches(b.v))
@@ -5062,6 +5107,7 @@ class NativeBackend(internal val prog: Program, internal val genericClasses: Map
             releaseIfOwned(a); releaseIfOwned(b)
             return Val(if (op == BinOp.EQ) r else emitT("xor i1 $r, true"), Ty.I1)
         }
+        if (a.t is Ty.MapTy && a.t == b.t && a.v != "null" && b.v != "null" && (op == BinOp.EQ || op == BinOp.NE)) return mapEq(op, a, b, a.t)
         if (a.t is Ty.ListTy && b.t is Ty.ListTy && (op == BinOp.EQ || op == BinOp.NE)) {
             // Structural list equality: same size and pairwise-equal elements (null-safe).
             val res = "%l.leq.${tmpN++}"; val idx = "%l.leqi.${tmpN++}"

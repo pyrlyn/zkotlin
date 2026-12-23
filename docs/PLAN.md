@@ -50,7 +50,8 @@ Polar Quest / GC status refreshed 2026-12-04 against main `b7013f8` and zgc main
 - Maps: insertion-ordered runtime map (iteration as LinkedHashMap / mutableMapOf), `for ((k, v) in m)`, `for (e in m)` with `key`/`value`, `keys`, `values`, `remove`, `clear`, `isEmpty`/`isNotEmpty`, `mapOf`/`mutableMapOf`/`hashMapOf`/`linkedMapOf(k to v, ...)`, `LinkedHashMap`.
 - Empty `listOf()` / `mutableMapOf()` typed by the expected type.
 - Sorting: `sorted`, `sortedDescending`, `sortedBy`, `sortedByDescending`, `sortBy`, `sortByDescending`.
-- `when` over a sealed class/interface without `else` (exhaustive `is` branches, smart casts kept).
+- `when` over a sealed class/interface without `else` (exhaustive `is` branches and object names, smart casts kept).
+- `==`, `hashCode` and `toString` of values typed by an interface or a superclass use the dynamic type (`equality_dynamic_type`); maps compare, hash and print by content (`map_equality`).
 - Strings: `isEmpty`, `isNotEmpty`, `indexOf(String)`, `lastIndexOf`, `contains`, `startsWith`, `endsWith`, `trim`, `isBlank`, `lowercase`/`uppercase` (ASCII), `replace`, `split(String)`, `repeat`, `lines`, `encodeToByteArray`, `ByteArray.decodeToString`.
 - Coroutines: Flow `take`/`drop`/`onEach`/`transform`/`fold`/`count`/`first`, `Channel.receiveAsFlow`, `withTimeout`/`withTimeoutOrNull` (virtual time), `withContext`, `Dispatchers.Default/IO/Main/Unconfined` (single-threaded), `List<Job>.joinAll()`, `List<Deferred>.awaitAll()`.
 - Serialization: `@Serializable` enums (by name), `@SerialName`, default values for missing keys, nested lists, `Json.decodeFromString<T>(s)` / `encodeToString<T>(v)`.

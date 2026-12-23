@@ -749,12 +749,16 @@ val ANY_BOXED_ARRAYS = listOf("IntArray", "LongArray", "DoubleArray", "FloatArra
 // Channels and the flows built on them need it for `ChannelResult<T>.getOrNull()`.
 private val ANY_USE = Regex("""\bAny\b|\b(Int|Long|Double|Float|Boolean|Char|UInt|ULong|Byte|Short|UByte|UShort)\?|\?\.|\b[A-Z]\?|\bResult\b|\brunCatching\b|\bNumber\b|\.to(Int|Long)OrNull\(|\bkotlin\.coroutines\b|\bContinuation\b|\bkotlinx\.coroutines\.(channels|flow)\b|\bChannel<|\bflow(Of)?\s*[<{(]""")
 
+// Data classes behind an interface or a superclass: `==`, `hashCode` and `toString` dispatch on the dynamic type.
+private val DATA_DECL = Regex("""\bdata\s+(class|object)\b""")
+private val SUPER_DECL = Regex("""\binterface\s+\w|\b(sealed|abstract|open)\s+class\b""")
+
 /**
  * `Any`: a built-in interface with no methods that every class implements. Primitives and strings are boxed into
  * `AnyBox<T>` classes. `anyToString__` / `anyEquals__` dispatch over the concrete (non-generic) classes.
  */
 fun withAny(src: String, p: Program): Program {
-    if (!ANY_USE.containsMatchIn(src)) return p
+    if (!ANY_USE.containsMatchIn(src) && !(DATA_DECL.containsMatchIn(src) && SUPER_DECL.containsMatchIn(src))) return p
     // Lists (and `Array<T>`, also a list here) as `Any`: a box per primitive/String element type, and one for lists of
 // objects with the element type erased (as on the JVM).
     val boxes = (ANY_BOXED + ANY_BOXED_ARRAYS).joinToString("\n") { "class AnyBox$it(val v: $it)" } + "\nclass AnyBoxList(val v: ArrayList<Any>)\n" +
