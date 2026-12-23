@@ -211,7 +211,7 @@ internal fun NativeBackend.dataMethod(r: Val, n: String, e: CallE): Val? {
             "toString" -> return sbMsg(r)
         }
     }
-    if (n == "compareTo" && e.args.size == 1 && (t == Ty.Str || t.isNum || t == Ty.Char)) {
+    if (n == "compareTo" && e.args.size == 1 && (t == Ty.Str || t.isNum || t == Ty.Char || t == Ty.I1)) {
         val o = genExpr(e.args[0])
         if (t == Ty.Str) { val c = emitT("call i32 @rt_str_cmp(ptr ${r.v}, ptr ${coerce(o, Ty.Str).v})"); releaseIfOwned(r); releaseIfOwned(o); return Val(c, Ty.I32) }
         if (t.isFp || o.t.isFp) {
@@ -419,6 +419,16 @@ internal fun NativeBackend.method(r: Val, n: String, e0: CallE): Val {
         if (n == "inv" && e0.args.isEmpty())
             return withTemps(listOf(r)) { (x) -> genExpr(BinE(BinOp.XOR, x, UnE(UnOp.NEG, IntL(1, t == Ty.I64 || t == Ty.U64), line = line), line = line)) }
     }
+    // Enum entries compare by position.
+    if (n == "compareTo" && isEnumTy(t) && !hasMember(t, n) && e0.args.size == 1) return withTemps(listOf(r)) { (x) ->
+        genExpr(BinE(BinOp.MINUS, MemberE(x, "ordinal", false, line = line), MemberE(e0.args[0], "ordinal", false, line = line), line = line)) }
+    // `sortedWith { a, b -> }`: SAM conversion to the library's `Comparator`.
+    if (n in COMPARATOR_FUN_NAMES && t is Ty.ListTy && "Comparator" in compilationContext.libFuns && (e0.lambda != null || e0.args.singleOrNull() is LambdaE))
+        return method(r, n, CallE(e0.callee, e0.typeArgs, listOf(CallE(NameE("Comparator", line = line), emptyList(), e0.args, e0.lambda, line = line)), null, line = line))
+    // `filterIsInstance<R>()` is `mapNotNull { it as? R }`.
+    if (n == "filterIsInstance" && e0.typeArgs.size == 1 && allArgs(e0).isEmpty() && "mapNotNull" in extFuns)
+        return method(r, "mapNotNull", CallE(e0.callee, emptyList(), emptyList(), compilationContext.instanceFilters.getOrPut(e0) { Block(listOf(ExprS(AsE(NameE("it", line = line), e0.typeArgs[0], true, line = line), line = line))) }, line = line))
+    if (n == "toMutableList" && e0.args.isEmpty() && t is Ty.Cls && t.name in compilationContext.libClasses && !hasMember(t, n) && hasMember(t, "toList")) return method(r, "toList", e0)
     // `split(",", ";", limit = 2)`: several delimiters or a limit.
     if (t == Ty.Str && n == "split" && "kxSplit" in extFuns && e0.args.size > 1 && e0.args.all { it !is NamedE || it.name == "limit" }) {
         val delims = e0.args.filter { it !is NamedE }.map { if (probeType(it) == Ty.Char) strL(it) else it }

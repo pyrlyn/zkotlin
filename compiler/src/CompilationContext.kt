@@ -27,6 +27,8 @@ class CompilationContext {
     val nestedClasses = HashMap<String, String>()
     val ctxRecvFnTypes = ArrayList<Pair<List<TypeRef>, Int>>()
     val recvCallNames = HashMap<CallE, NameE>()
+    /** The lambda of each `filterIsInstance<R>()` call: one per call, as a lambda class is found by its block. */
+    val instanceFilters = HashMap<CallE, Block>()
     var nextLambda = 0
     var nextArg = 0
     var usesRef = false

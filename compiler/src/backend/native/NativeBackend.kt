@@ -3058,6 +3058,13 @@ class NativeBackend(internal val prog: Program, internal val genericClasses: Map
         if (n in classDecls && lookup(n) == null) secondaryFor(n, e0)?.let { return genNamedCall(it, e0) }
         owner?.let { o -> val i = o.index(n); if (i >= 0 && n !in o.methods && fnSig(o.fields[i].second) != null) return invokeFn(property(Val("%this", Ty.Cls(o.name)), n), e0) }
         owner?.let { o -> if (n in o.methods) return callMethod(Val("%this", Ty.Cls(o.name)), o, n, e0) }
+        // `compareBy<T> { }` names only the element type; further selectors are `thenBy`.
+        if ((n == "compareBy" || n == "compareByDescending") && funDecls[n]?.name in compilationContext.libFuns) {
+            if (e0.typeArgs.size == 1) return withExpected(e0, resolve(TypeRef("Comparator", e0.typeArgs, false))) { genNamedCall(n, CallE(e0.callee, emptyList(), e0.args, e0.lambda, line = line)) }
+            if (n == "compareBy" && e0.args.size > 1)
+                return e0.args.drop(1).fold(genNamedCall(n, CallE(e0.callee, e0.typeArgs, e0.args.take(1), null, line = line))) { c, a ->
+                    method(c, "thenBy", CallE(MemberE(e0.callee, "thenBy", false, line = line), emptyList(), listOf(a), null, line = line)) }
+        }
         // `maxOf(a, b, c)`: the library has the form with two arguments.
         if ((n == "maxOf" || n == "minOf") && e0.args.size > 2 && e0.args.none { it is NamedE } && funDecls[n]?.let { it.name in compilationContext.libFuns && it.params.size == 2 } == true)
             return genNamedCall(n, CallE(e0.callee, e0.typeArgs, listOf(CallE(e0.callee, e0.typeArgs, e0.args.dropLast(1), null, line = line), e0.args.last()), null, line = line))
@@ -3555,7 +3562,7 @@ class NativeBackend(internal val prog: Program, internal val genericClasses: Map
     /** Builder-style receivers of standard collections: method name -> parameter types over the receiver's type parameters. */
     internal val BUILDER_STD: Map<String, Pair<List<String>, Map<String, List<TypeRef>>>> by lazy {
         fun r(n: String) = TypeRef(n, emptyList(), false)
-        val list = listOf("E") to mapOf("add" to listOf(r("E")))
+        val list = listOf("E") to mapOf("add" to listOf(r("E")), "addAll" to listOf(TypeRef("ArrayList", listOf(r("E")), false)))
         mapOf("MutableList" to list, "ArrayList" to list, "MutableCollection" to list, "MutableSet" to list,
             "MutableMap" to (listOf("K", "V") to mapOf("put" to listOf(r("K"), r("V")))))
     }
@@ -5051,6 +5058,9 @@ class NativeBackend(internal val prog: Program, internal val genericClasses: Map
         return r
     }
 
+    /** Is [t] an enum class (or the class of an entry with a body)? */
+    internal fun isEnumTy(t: Ty): Boolean = t is Ty.Cls && (listOf(t.name) + classes[t.name]?.ancestors.orEmpty()).any { classDecls[it]?.enumEntries != null }
+
     internal fun numType(a: Val, b: Val): Ty {
         if (!a.t.isNum || !b.t.isNum) fail("operator on non-numeric types ${a.t}, ${b.t}")
         val r = maxOf(a.t.rank, b.t.rank, 2)
@@ -5236,7 +5246,10 @@ class NativeBackend(internal val prog: Program, internal val genericClasses: Map
             releaseIfOwned(a); releaseIfOwned(b)
             return compare(op, Val(c, Ty.I32), Val("0", Ty.I32))
         }
-        if (a.t is Ty.Cls && op in setOf(BinOp.LT, BinOp.GT, BinOp.LE, BinOp.GE) && "compareTo" in classes.getValue(a.t.name).methods) {
+        // false < true
+        if (a.t == Ty.I1 && b.t == Ty.I1 && op in setOf(BinOp.LT, BinOp.GT, BinOp.LE, BinOp.GE))
+            return compare(op, Val(emitT("zext i1 ${a.v} to i32"), Ty.I32), Val(emitT("zext i1 ${b.v} to i32"), Ty.I32))
+        if (a.t is Ty.Cls && op in setOf(BinOp.LT, BinOp.GT, BinOp.LE, BinOp.GE) && ("compareTo" in classes.getValue(a.t.name).methods || isEnumTy(a.t))) {
             val c = withTemps(listOf(a, b)) { (x, y) -> genExpr(CallE(MemberE(x, "compareTo", false, line = line), emptyList(), listOf(y), null, line = line)) }
             return compare(op, c, Val("0", Ty.I32))
         }

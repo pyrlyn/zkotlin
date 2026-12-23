@@ -183,7 +183,18 @@ internal fun NativeBackend.genAs(e0: AsE): Val {
         }
         return genAsChecked(v, e0.type, target)
     }
-    if (unboxing && (e.safe || e.type.nullable)) fail("nullable cast from Any to $target is not supported")
+    // `x as? Int`, `x as String?` from Any: null, or the checked value (a nullable primitive is the box itself).
+    if (unboxing && (e.safe || e.type.nullable)) {
+        val rt = if (target.llvm == "ptr") target else Ty.NBox(target)
+        val lok = label("as.val"); val lno = label("as.null"); val le = label("as.end")
+        condBr(if (e.safe) isCheck(v, TypeRef(e.type.name, e.type.args, false)) else emitT("icmp ne ptr ${v.v}, null"), lok, lno)
+        startBlock(lno); releaseIfOwned(v); val nFrom = cur; br(le)
+        startBlock(lok)
+        val r = if (e.safe && rt is Ty.NBox) Val(v.v, rt, v.owned) else if (e.safe) unbox(v, target) else coerce(genAsChecked(v, TypeRef(e.type.name, e.type.args, false), target), rt)
+        val vFrom = cur; br(le)
+        startBlock(le)
+        return Val(emitT("phi ptr [ null, %$nFrom ], [ ${r.v}, %$vFrom ]"), rt, r.owned)
+    }
     // A safe cast of a reference to a primitive type would need a nullable primitive result (was invalid IR).
     if (e.safe && target.llvm != "ptr") fail("safe cast from ${v.t} to $target is not supported")
     if (!e.safe) return genAsChecked(v, e.type, target)

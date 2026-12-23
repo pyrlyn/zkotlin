@@ -473,7 +473,7 @@ fun <T> linkedSetOf(vararg xs: T): HashSet<T> { val s = HashSet<T>(); for (x in 
 fun <T> ArrayList<T>.toSet(): HashSet<T> { val s = HashSet<T>(); for (x in this) s.add(x); return s }
 fun <T> ArrayList<T>.toMutableSet(): HashSet<T> { val s = HashSet<T>(); for (x in this) s.add(x); return s }
 """
-private val SETS_USE = Regex("""\b(Set|MutableSet|HashSet|LinkedHashSet|emptySet|setOf|mutableSetOf|hashSetOf|linkedSetOf|toSet|toMutableSet)\b""")
+private val SETS_USE = Regex("""\b(Set|MutableSet|HashSet|LinkedHashSet|emptySet|setOf|mutableSetOf|hashSetOf|linkedSetOf|toSet|toMutableSet|buildSet)\b""")
 /** `zip` of two lists into pairs (needs the pair prelude). */
 const val ZIP_EXT = """
 fun <T, R> ArrayList<T>.zip(o: ArrayList<R>): ArrayList<Pair<T, R>> { val r = ArrayList<Pair<T, R>>(); val n = if (size < o.size) size else o.size; var i = 0; while (i < n) { r.add(Pair(get(i), o.get(i))); i++ }; return r }
@@ -629,7 +629,62 @@ fun <K, V, R> HashMap<K, V>.mapKeys(transform: (MapEntry__<K, V>) -> R): HashMap
 /** Functions of lists that the backend implements itself or that are in [LIST_EXT]: also reached through `toList()`. */
 private val LIST_MEMBER_NAMES = setOf("map", "filter", "forEach", "forEachIndexed", "count", "sumOf", "sum", "indexOfFirst", "indexOfLast", "first", "last", "firstOrNull", "lastOrNull", "sorted", "sortedDescending", "sortedBy", "sortedByDescending", "reversed")
 val COLLECTION_FUN_NAMES: Set<String> = LIST_MEMBER_NAMES + Regex("""fun <[^>]*> ArrayList<.*?>\??\.(?:kxp_)?(\w+)\(""").findAll(COLLECTION_FUNS).map { it.groupValues[1] }.toSet()
-private val COLLECTION_FUNS_USE = Regex("""\.(${(COLLECTION_FUN_NAMES - "forEach" + listOf("filterKeys", "filterValues", "mapValues", "mapKeys")).joinToString("|")})\s*[({]|\.entries\b""")
+private val COLLECTION_FUNS_USE = Regex("""\.(${(COLLECTION_FUN_NAMES - "forEach" + listOf("filterIsInstance", "filterKeys", "filterValues", "mapValues", "mapKeys")).joinToString("|")})\s*[({<]|\.entries\b""")
+
+/** `Comparator`, `compareBy` and the list functions that take a comparator. `Comparator { a, b -> }` is a function here. */
+const val COMPARATORS = """
+interface Comparator<T> { fun compare(a: T, b: T): Int }
+class KxComparator__<T>(val comparison: (T, T) -> Int) : Comparator<T> { override fun compare(a: T, b: T): Int = comparison(a, b) }
+fun <T> Comparator(comparison: (T, T) -> Int): Comparator<T> = KxComparator__<T>(comparison)
+fun <K> compareValues(a: K, b: K): Int { if (a == null) return if (b == null) 0 else -1; if (b == null) return 1; return a.compareTo(b) }
+fun <T, K> compareValuesBy(a: T, b: T, selector: (T) -> K): Int = compareValues(selector(a), selector(b))
+fun <T, K> compareBy(selector: (T) -> K): Comparator<T> = KxComparator__<T>({ a, b -> compareValues(selector(a), selector(b)) })
+fun <T, K> compareByDescending(selector: (T) -> K): Comparator<T> = KxComparator__<T>({ a, b -> compareValues(selector(b), selector(a)) })
+fun <T> naturalOrder(): Comparator<T> = KxComparator__<T>({ a, b -> a.compareTo(b) })
+fun <T> reverseOrder(): Comparator<T> = KxComparator__<T>({ a, b -> b.compareTo(a) })
+fun <T, K> Comparator<T>.thenBy(selector: (T) -> K): Comparator<T> { val c = this; return KxComparator__<T>({ a, b -> val x = c.compare(a, b); if (x != 0) x else compareValues(selector(a), selector(b)) }) }
+fun <T, K> Comparator<T>.thenByDescending(selector: (T) -> K): Comparator<T> { val c = this; return KxComparator__<T>({ a, b -> val x = c.compare(a, b); if (x != 0) x else compareValues(selector(b), selector(a)) }) }
+fun <T> Comparator<T>.then(comparator: Comparator<T>): Comparator<T> { val c = this; return KxComparator__<T>({ a, b -> val x = c.compare(a, b); if (x != 0) x else comparator.compare(a, b) }) }
+fun <T> Comparator<T>.thenDescending(comparator: Comparator<T>): Comparator<T> { val c = this; return KxComparator__<T>({ a, b -> val x = c.compare(a, b); if (x != 0) x else comparator.compare(b, a) }) }
+fun <T> Comparator<T>.thenComparator(comparison: (T, T) -> Int): Comparator<T> { val c = this; return KxComparator__<T>({ a, b -> val x = c.compare(a, b); if (x != 0) x else comparison(a, b) }) }
+fun <T> Comparator<T>.reversed(): Comparator<T> { val c = this; return KxComparator__<T>({ a, b -> c.compare(b, a) }) }
+// In-place stable merge sort.
+fun <T> ArrayList<T>.kxMergeSortWith(tmp: ArrayList<T>, lo: Int, hi: Int, c: Comparator<T>) {
+    if (hi - lo < 2) return
+    val mid = (lo + hi) / 2
+    kxMergeSortWith(tmp, lo, mid, c); kxMergeSortWith(tmp, mid, hi, c)
+    var i = lo; var j = mid; var k = lo
+    while (k < hi) {
+        if (j >= hi || (i < mid && c.compare(get(i), get(j)) <= 0)) { tmp[k] = get(i); i++ } else { tmp[k] = get(j); j++ }
+        k++
+    }
+    k = lo
+    while (k < hi) { this[k] = tmp[k]; k++ }
+}
+fun <T> ArrayList<T>.sortWith(comparator: Comparator<T>) { val tmp = ArrayList<T>(); for (x in this) tmp.add(x); kxMergeSortWith(tmp, 0, size, comparator) }
+fun <T> ArrayList<T>.sortedWith(comparator: Comparator<T>): ArrayList<T> { val r = ArrayList<T>(); for (x in this) r.add(x); r.sortWith(comparator); return r }
+fun <T> ArrayList<T>.maxWith(comparator: Comparator<T>): T { if (size == 0) throw NoSuchElementException(); var m = get(0); var i = 1; while (i < size) { val x = get(i); if (comparator.compare(m, x) < 0) m = x; i++ }; return m }
+fun <T> ArrayList<T>.minWith(comparator: Comparator<T>): T { if (size == 0) throw NoSuchElementException(); var m = get(0); var i = 1; while (i < size) { val x = get(i); if (comparator.compare(m, x) > 0) m = x; i++ }; return m }
+"""
+private const val COMPARATORS_NULLABLE = """
+fun <T> ArrayList<T>.maxWithOrNull(comparator: Comparator<T>): T? = if (size == 0) null else maxWith(comparator)
+fun <T> ArrayList<T>.minWithOrNull(comparator: Comparator<T>): T? = if (size == 0) null else minWith(comparator)
+"""
+private val COMPARATORS_USE = Regex("""\b(Comparator|compareBy\w*|compareValues\w*|thenBy\w*|sort(ed)?With|(max|min)With\w*|naturalOrder|reverseOrder)\b""")
+/** List functions whose lambda argument is a comparator (SAM conversion). */
+val COMPARATOR_FUN_NAMES = setOf("sortWith", "sortedWith", "maxWith", "minWith", "maxWithOrNull", "minWithOrNull")
+
+/** `buildString { }`, `buildList { }`, `buildSet { }`, `buildMap { }`. */
+private val BUILDERS = listOf(
+    "buildString" to """
+fun buildString(builderAction: StringBuilder.() -> Unit): String { val r = StringBuilder(); r.builderAction(); return r.toString() }
+""", "buildList" to """
+fun <E> buildList(builderAction: MutableList<E>.() -> Unit): List<E> { val r = ArrayList<E>(); r.builderAction(); return r }
+""", "buildSet" to """
+fun <E> buildSet(builderAction: MutableSet<E>.() -> Unit): Set<E> { val r = HashSet<E>(); r.builderAction(); return r }
+""", "buildMap" to """
+fun <K, V> buildMap(builderAction: MutableMap<K, V>.() -> Unit): Map<K, V> { val r = HashMap<K, V>(); r.builderAction(); return r }
+""")
 
 /** `indices` / `lastIndex` of lists, arrays and strings as extension properties. */
 const val INDICES = """
@@ -803,7 +858,7 @@ fun <K, V> HashMap<K, V>.minusAssign(key: K) { remove(key) }
 fun <K, V> HashMap<K, V>.toMap(): HashMap<K, V> { val m = HashMap<K, V>(); m.putAll(this); return m }
 fun <K, V> HashMap<K, V>.toMutableMap(): HashMap<K, V> { val m = HashMap<K, V>(); m.putAll(this); return m }
 """
-private val MAP_FUNS_USE = Regex("""\bmapOf\b|\bemptyMap\b|\b\w+[mM]apOf\b|\b(Hash|LinkedHash|Mutable)?Map\s*[<(]|\.(groupBy|associate\w*|to(Mutable)?Map|mapValues|mapKeys)\s*[({]""")
+private val MAP_FUNS_USE = Regex("""\bmapOf\b|\bbuildMap\b|\bemptyMap\b|\b\w+[mM]apOf\b|\b(Hash|LinkedHash|Mutable)?Map\s*[<(]|\.(groupBy|associate\w*|to(Mutable)?Map|mapValues|mapKeys)\s*[({]""")
 
 /** What a delegate sees of its property (only the name), the delegate interfaces and `Delegates`. */
 const val PROPERTIES = """
@@ -1390,12 +1445,13 @@ fun <T : Any> CPointer.asStableRef(): StableRef<T> = StableRef<T>(this)
 private val ARC_REFS_USE = Regex("""\bWeakReference\b|\bStableRef\b|\bstableRefOf\b|\basStableRef\b""")
 
 fun withPrelude(src: String, p: Program): Program {
-    val idx = INDICES_USE.containsMatchIn(src); val ranges = idx || RANGE_USE.containsMatchIn(src); val result = RESULT_USE.containsMatchIn(src) || COROUTINES_USE.containsMatchIn(src); val strx = STRING_EXT_USE.containsMatchIn(src) || COLLECTION_FUNS_USE.containsMatchIn(src) || STRING_FORMAT_USE.containsMatchIn(src); val text = TEXT_FUNS_USE.containsMatchIn(src); val exc = result || text || MAP_FUNS_USE.containsMatchIn(src) || SETS_USE.containsMatchIn(src) || STRING_FORMAT_USE.containsMatchIn(src) || MAP_GET_VALUE_USE.containsMatchIn(src) || PROPERTIES_USE.containsMatchIn(src) || COLLECTION_FUNS_USE.containsMatchIn(src) || COROUTINES_USE.containsMatchIn(src) || SERIALIZATION_USE.containsMatchIn(src) || EXC_USE.containsMatchIn(src); val zip = ZIP_USE.containsMatchIn(src); val sets = SETS_USE.containsMatchIn(src); val maps = sets || COLLECTION_FUNS_USE.containsMatchIn(src) || MAP_FUNS_USE.containsMatchIn(src); val pairs = zip || maps || COLLECTION_FUNS_USE.containsMatchIn(src) || PAIR_USE.containsMatchIn(src)
-    val cmp = COMPARABLE_USE.containsMatchIn(src); val arrx = sets || COLLECTION_FUNS_USE.containsMatchIn(src) || ARRAY_EXT_USE.containsMatchIn(src); val lists = arrx || LIST_USE.containsMatchIn(src); val linit = LIST_INIT_USE.containsMatchIn(src); val scope = COROUTINES_USE.containsMatchIn(src) || SCOPE_USE.containsMatchIn(src); val aon = ARRAY_OF_NULLS_USE.containsMatchIn(src); val amore = ARRAY_MORE_USE.containsMatchIn(src); val lz = LAZY_USE.containsMatchIn(src); val anyObj = ANY_OBJ_USE.containsMatchIn(src); val mm = MIN_MAX_USE.containsMatchIn(src); val el = EMPTY_LIST_USE.containsMatchIn(src); val mmod = MEMORY_MODEL_USE.containsMatchIn(src); val kcls = KCLASS_USE.containsMatchIn(src)
+    val builders = BUILDERS.filter { Regex("\\b${it.first}\\b").containsMatchIn(src) }
+    val idx = INDICES_USE.containsMatchIn(src); val ranges = idx || RANGE_USE.containsMatchIn(src); val result = RESULT_USE.containsMatchIn(src) || COROUTINES_USE.containsMatchIn(src); val strx = STRING_EXT_USE.containsMatchIn(src) || COLLECTION_FUNS_USE.containsMatchIn(src) || STRING_FORMAT_USE.containsMatchIn(src); val text = TEXT_FUNS_USE.containsMatchIn(src); val comps = COMPARATORS_USE.containsMatchIn(src); val exc = result || text || comps || MAP_FUNS_USE.containsMatchIn(src) || SETS_USE.containsMatchIn(src) || STRING_FORMAT_USE.containsMatchIn(src) || MAP_GET_VALUE_USE.containsMatchIn(src) || PROPERTIES_USE.containsMatchIn(src) || COLLECTION_FUNS_USE.containsMatchIn(src) || COROUTINES_USE.containsMatchIn(src) || SERIALIZATION_USE.containsMatchIn(src) || EXC_USE.containsMatchIn(src); val zip = ZIP_USE.containsMatchIn(src); val sets = SETS_USE.containsMatchIn(src); val maps = sets || COLLECTION_FUNS_USE.containsMatchIn(src) || MAP_FUNS_USE.containsMatchIn(src); val pairs = zip || maps || COLLECTION_FUNS_USE.containsMatchIn(src) || PAIR_USE.containsMatchIn(src)
+    val cmp = COMPARABLE_USE.containsMatchIn(src); val arrx = sets || COLLECTION_FUNS_USE.containsMatchIn(src) || ARRAY_EXT_USE.containsMatchIn(src); val lists = builders.isNotEmpty() || arrx || LIST_USE.containsMatchIn(src); val linit = LIST_INIT_USE.containsMatchIn(src); val scope = COROUTINES_USE.containsMatchIn(src) || SCOPE_USE.containsMatchIn(src); val aon = ARRAY_OF_NULLS_USE.containsMatchIn(src); val amore = ARRAY_MORE_USE.containsMatchIn(src); val lz = LAZY_USE.containsMatchIn(src); val anyObj = ANY_OBJ_USE.containsMatchIn(src); val mm = MIN_MAX_USE.containsMatchIn(src); val el = EMPTY_LIST_USE.containsMatchIn(src); val mmod = MEMORY_MODEL_USE.containsMatchIn(src); val kcls = KCLASS_USE.containsMatchIn(src)
     val coro = COROUTINES_USE.containsMatchIn(src); val ser = SERIALIZATION_USE.containsMatchIn(src); val bytes = BYTES_USE.containsMatchIn(src); val strm = STRING_MORE_USE.containsMatchIn(src); val fmt = STRING_FORMAT_USE.containsMatchIn(src); val colls = COLLECTION_FUNS_USE.containsMatchIn(src); val mgv = MAP_GET_VALUE_USE.containsMatchIn(src); val props = PROPERTIES_USE.containsMatchIn(src)
     val arcRefs = ARC_REFS_USE.containsMatchIn(src)
-    if (!text && !arcRefs && !colls && !mgv && !maps && !props && !fmt && !strm && !bytes && !strx && !coro && !ser && !sets && !arrx && !kcls && !ranges && !exc && !pairs && !cmp && !lists && !linit && !scope && !aon && !amore && !lz && !anyObj && !mm && !el && !mmod) return p
-    val source = (if (ranges) INT_PROGRESSION + LONG_PROGRESSION + CHAR_PROGRESSION + (if (UNSIGNED_USE.containsMatchIn(src)) UNSIGNED_PROGRESSION else "") else "") + (if (exc) EXCEPTION_CLASSES else "") + (if (result) RESULT else "") + (if (pairs) PAIRS else "") + (if (zip) ZIP_EXT else "") + (if (sets) SETS else "") + (if (cmp) COMPARABLE else "") + (if (lists) LIST_EXT else "") + (if (arrx) ARRAY_EXT else "") + (if (lists && ranges) RANGE_LIST_EXT + (if (UNSIGNED_USE.containsMatchIn(src)) UNSIGNED_RANGE_LIST_EXT else "") else "") + (if (idx) INDICES else "") + (if (linit) LIST_INIT else "") + (if (scope) SCOPE_FUNS else "") + (if (aon) ARRAY_OF_NULLS else "") + (if (amore) ARRAY_MORE else "") + (if (lz) LAZY else "") + (if (anyObj) ANY_OBJ else "") + (if (mm) MIN_MAX else "") + (if (el) EMPTY_LIST else "") + (if (mmod) MEMORY_MODEL else "") + (if (kcls) KCLASS else "") + (if (strx || strm || text) STRING_EXT else "") + (if (strm || text) STRING_MORE else "") + (if (text) TEXT_FUNS else "") + (if (text && TEXT_NULLABLE_USE.containsMatchIn(src)) TEXT_FUNS_NULLABLE else "") + (if (text && ranges) COERCE_RANGE else "") + (if (fmt) STRING_FORMAT else "") + (if (mgv) MAP_GET_VALUE else "") + (if (maps) OBJECT_MAP + MAP_FUNS else "") + (if (colls) COLLECTION_FUNS else "") + (if (props) PROPERTIES else "") + (if (strx && STRING_NULLABLE_USE.containsMatchIn(src)) STRING_NULLABLE else "") + (if (coro) KOTLINX_COROUTINES else "") + (if (ser) KOTLINX_SERIALIZATION else "") + (if (bytes) BYTES else "") + (if (arcRefs) ARC_REFS else "")
+    if (!text && !comps && builders.isEmpty() && !arcRefs && !colls && !mgv && !maps && !props && !fmt && !strm && !bytes && !strx && !coro && !ser && !sets && !arrx && !kcls && !ranges && !exc && !pairs && !cmp && !lists && !linit && !scope && !aon && !amore && !lz && !anyObj && !mm && !el && !mmod) return p
+    val source = (if (ranges) INT_PROGRESSION + LONG_PROGRESSION + CHAR_PROGRESSION + (if (UNSIGNED_USE.containsMatchIn(src)) UNSIGNED_PROGRESSION else "") else "") + (if (exc) EXCEPTION_CLASSES else "") + (if (result) RESULT else "") + (if (pairs) PAIRS else "") + (if (zip) ZIP_EXT else "") + (if (sets) SETS else "") + (if (cmp) COMPARABLE else "") + (if (lists) LIST_EXT else "") + (if (arrx) ARRAY_EXT else "") + (if (lists && ranges) RANGE_LIST_EXT + (if (UNSIGNED_USE.containsMatchIn(src)) UNSIGNED_RANGE_LIST_EXT else "") else "") + (if (idx) INDICES else "") + (if (linit) LIST_INIT else "") + (if (comps) COMPARATORS else "") + (if (comps && "WithOrNull" in src) COMPARATORS_NULLABLE else "") + builders.joinToString("") { it.second } + (if (scope) SCOPE_FUNS else "") + (if (aon) ARRAY_OF_NULLS else "") + (if (amore) ARRAY_MORE else "") + (if (lz) LAZY else "") + (if (anyObj) ANY_OBJ else "") + (if (mm) MIN_MAX else "") + (if (el) EMPTY_LIST else "") + (if (mmod) MEMORY_MODEL else "") + (if (kcls) KCLASS else "") + (if (strx || strm || text) STRING_EXT else "") + (if (strm || text) STRING_MORE else "") + (if (text) TEXT_FUNS else "") + (if (text && TEXT_NULLABLE_USE.containsMatchIn(src)) TEXT_FUNS_NULLABLE else "") + (if (text && ranges) COERCE_RANGE else "") + (if (fmt) STRING_FORMAT else "") + (if (mgv) MAP_GET_VALUE else "") + (if (maps) OBJECT_MAP + MAP_FUNS else "") + (if (colls) COLLECTION_FUNS else "") + (if (props) PROPERTIES else "") + (if (strx && STRING_NULLABLE_USE.containsMatchIn(src)) STRING_NULLABLE else "") + (if (coro) KOTLINX_COROUTINES else "") + (if (ser) KOTLINX_SERIALIZATION else "") + (if (bytes) BYTES else "") + (if (arcRefs) ARC_REFS else "")
     val lib = Parser(Lexer(source).lex()).program()
     compilationContext.libClasses.addAll(lib.classes.map { it.name })
     compilationContext.libFuns.addAll(lib.funs.map { it.name })
