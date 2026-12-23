@@ -785,9 +785,14 @@ suspend fun kxYield() { KxSched.wake(KxSched.me()); kxSuspend() }
 suspend fun yield() { kxYield() }
 suspend fun delay(ms: Long) {
     val j = KxSched.me()
-    j.wakeAt = KxSched.now + ms
+    val until = KxSched.now + ms
+    j.wakeAt = until
     KxSched.addTimer(j)
     kxSuspend()
+    // A wait that was given up (a receive() cut off by withTimeout) leaves the job registered, so something else may
+    // resume it before the time is up.
+    while (KxSched.now < until) kxSuspend()
+    KxSched.dropTimer(j)
 }
 fun currentTimeVirtual(): Long = KxSched.now
 suspend fun joinAll(jobs: List<Job>) { for (j in jobs) j.join() }

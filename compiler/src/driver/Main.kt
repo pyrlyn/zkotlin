@@ -232,7 +232,9 @@ private fun compile(args: Array<String>) {
         val sourceFile = input.substringAfterLast('/').ifEmpty { DEBUG_DEFAULT_FILE }
         val sourceDir = if ('/' in input) input.substringBeforeLast('/') else DEBUG_DEFAULT_DIR
         val exports = mutableSetOf<String>()
+        val frontend = clrMark()
         val ir = compileToIr(readFile(input), sourceFile, sourceDir, emitDebugInfo = true, clrExceptions = true, clrObjects = true, clrExports = exports)
+        clrPhase("frontend_ns", frontend)
         if (o.onlyIr) writeFile(output, ir) else linkDotnet(ir, output, runtime, exports, input, debugPath(sourceDir, sourceFile))
         return
     }

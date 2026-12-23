@@ -6,6 +6,23 @@ import platform.posix.*
 import zkotlin.dotnet.CilBackend
 import zkotlin.dotnet.CilSource
 
+/** `ZKOTLIN_CLR_PHASES=1` prints frontend, lower, assemble, and link durations on stderr. */
+private fun clrPhasesOn(): Boolean = getenv("ZKOTLIN_CLR_PHASES")?.toKString() == "1"
+
+private fun monoNs(): Long = memScoped {
+    val ts = alloc<timespec>()
+    // Darwin's clockid_t is unsigned. Linux's is signed. convert() follows the parameter.
+    if (clock_gettime(CLOCK_MONOTONIC.convert(), ts.ptr) != 0) 0L
+    else ts.tv_sec * 1_000_000_000L + ts.tv_nsec
+}
+
+internal fun clrMark(): Long = if (clrPhasesOn()) monoNs() else 0L
+
+internal fun clrPhase(name: String, start: Long) {
+    if (!clrPhasesOn()) return
+    fprintf(stderr, "clr-phase %s\n", "$name=${monoNs() - start}")
+}
+
 /** Scalar CLR lane requires the SDK only at build time, and the framework at run time. */
 internal fun linkDotnet(ir: String, output: String, runtime: String, exports: Set<String>, source: String, sourcePath: String) {
     if (!output.endsWith(".dll")) throw CompileError("dotnet output must end in .dll")
@@ -16,8 +33,11 @@ internal fun linkDotnet(ir: String, output: String, runtime: String, exports: Se
         throw CompileError("dotnet output, runtimeconfig, dependency manifest and pdb paths must be unused")
     // Lower before running an external tool or publishing anything.
     val bytes = readBytes(source)
+    val lower = clrMark()
     val protocol = CilBackend(ir, exports, CilSource(sourcePath, sha256Hex(bytes))).generate()
+    clrPhase("lower_ns", lower)
     val usesMemory = protocol.lineSequence().any { it == "memory" }
+    val assemble = clrMark()
     val dotnet = onPath("dotnet") ?: throw CompileError(".NET SDK 10 is required on PATH")
     val rt = runtime.substringBeforeLast('/', ".") + "/dotnet"
     for (n in listOf("Program.cs", "CilAssembler.csproj", "NuGet.Config"))
@@ -52,8 +72,10 @@ internal fun linkDotnet(ir: String, output: String, runtime: String, exports: Se
         }
         val dllName = output.substringAfterLast('/')
         val pdbName = dllName.removeSuffix(".dll") + ".pdb"
-        val assemble = listOf(dotnet, "$tmp/tool/CilAssembler.dll", "$tmp/program.cil", "$tmp/program.dll")
-        execChecked((if (memoryAssembly == null) assemble else assemble + memoryAssembly) + pdbName)
+        val assembleArgs = listOf(dotnet, "$tmp/tool/CilAssembler.dll", "$tmp/program.cil", "$tmp/program.dll")
+        execChecked((if (memoryAssembly == null) assembleArgs else assembleArgs + memoryAssembly) + pdbName)
+        clrPhase("assemble_ns", assemble)
+        val linkMark = clrMark()
         writeFile("$tmp/runtimeconfig.json", """
             {"runtimeOptions":{"tfm":"net10.0","framework":{"name":"Microsoft.NETCore.App","version":"10.0.0"}}}
         """.trimIndent() + "\n")
@@ -73,6 +95,7 @@ internal fun linkDotnet(ir: String, output: String, runtime: String, exports: Se
         if (link("$tmp/program.pdb", pdb) != 0) throw CompileError("cannot publish $pdb")
         if (link("$tmp/program.dll", output) != 0)
             throw CompileError("cannot publish $output (fresh sidecars retained at $config, $manifest and $pdb)")
+        clrPhase("link_ns", linkMark)
         // Do not delete a public pathname after a race; only our private stage is disposable.
     } finally {
         removeTree(tmp)
