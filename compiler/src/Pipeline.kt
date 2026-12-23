@@ -12,17 +12,23 @@ private const val SUSPEND_MAIN_NAME = "kxSuspendMain"
  * comments that merely contain `suspend fun main()` or `X.serializer()` are left alone.
  */
 fun compileToIr(src: String, sourceFile: String = DEBUG_DEFAULT_FILE, sourceDir: String = DEBUG_DEFAULT_DIR, emitDebugInfo: Boolean = false, clrExceptions: Boolean = false, clrObjects: Boolean = false, clrExports: MutableSet<String>? = null): String {
-    fun attempt(forceAny: Boolean) = compileOnce(src, sourceFile, sourceDir, emitDebugInfo, clrExceptions, clrObjects, clrExports, forceAny)
-    return try { attempt(false) } catch (x: NeedAny) { attempt(true) }
+    var any = false; var nonLocal = false
+    while (true) try {
+        return compileOnce(src, sourceFile, sourceDir, emitDebugInfo, clrExceptions, clrObjects, clrExports, any, nonLocal)
+    } catch (x: NeedAny) { if (any) throw x; any = true } catch (x: NeedNonLocal) { if (nonLocal) throw x; nonLocal = true }
 }
 
 /** Thrown by the backend when values of unrelated types share a list or a map and the `Any` support is not loaded. */
 class NeedAny : Exception("Any")
 
-private fun compileOnce(src: String, sourceFile: String, sourceDir: String, emitDebugInfo: Boolean, clrExceptions: Boolean, clrObjects: Boolean, clrExports: MutableSet<String>?, forceAny: Boolean): String {
+/** Thrown by the backend when a `return` leaves a lambda compiled to a class and [KX_NON_LOCAL] is not loaded. */
+class NeedNonLocal : Exception("non-local return")
+
+private fun compileOnce(src: String, sourceFile: String, sourceDir: String, emitDebugInfo: Boolean, clrExceptions: Boolean, clrObjects: Boolean, clrExports: MutableSet<String>?, forceAny: Boolean, forceNonLocal: Boolean): String {
     val previous = compilationContext
     compilationContext = CompilationContext()
     compilationContext.forceAny = forceAny
+    compilationContext.forceNonLocal = forceNonLocal
     compilationContext.sourceFile = sourceFile
     compilationContext.sourceDir = sourceDir
     compilationContext.emitDebugInfo = emitDebugInfo

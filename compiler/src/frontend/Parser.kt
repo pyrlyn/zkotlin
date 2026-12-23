@@ -381,7 +381,7 @@ class Parser(toks: List<Tok>) {
         }, srw = { st ->
             when {
                 st is VarS && st.type != null && isLit(st.init) -> VarS(st.name, st.isVar, st.type, lit(st.type, st.init), line = st.line)
-                st is RetS && isLit(st.e) -> RetS(lit(ret, st.e!!), line = st.line)
+                st is RetS && isLit(st.e) -> RetS(lit(ret, st.e!!), line = st.line).like(st)
                 else -> null
             }
         })
@@ -2177,7 +2177,59 @@ class Parser(toks: List<Tok>) {
     private fun takeCtx(): List<Param> { val c = pendingCtx ?: emptyList(); pendingCtx = null; return c }
     private fun noCtx() { if (pendingCtx != null) { pendingCtx = null; fail("context parameters are only supported on functions") } }
 
+    /** The lambdas around the current token inside the function being parsed, and that function's name. */
+    private var lambdas = ArrayList<LabeledReturns>()
+    private var curFun: String? = null
+
+    /** The label of the lambda starting at the current `{`: `l@ {`, else the name of the function it is passed to. */
+    private fun lambdaLabel(): String? {
+        var i = p - 1
+        fun op(s: String) = i >= 0 && t[i].k == K.OP && t[i].s == s
+        /** Moves before the bracket [open] matching the [close] at `i`. */
+        fun skip(open: String, close: String) { var d = 0; while (i >= 0) { if (op(close)) d++ else if (op(open) && --d == 0) { i--; return }; i-- } }
+        if (op("@") && i > 0 && t[i - 1].k == K.ID) return t[i - 1].s
+        if (op("(") || op(",") || op("=")) {
+            // An argument in parentheses: back to the `(` of the call.
+            while (i >= 0 && !op("(")) { if (op(")")) skip("(", ")") else if (op("}")) skip("{", "}") else if (op("{")) return null else i-- }
+            i--
+        } else if (op(")")) skip("(", ")")
+        if (op(">")) skip("<", ">")
+        return if (i >= 0 && t[i].k == K.ID) t[i].s else null
+    }
+
+    /** `l@ {` at the current token. */
+    private fun labeledLambda(): Boolean = t[p].k == K.ID && t[p + 1].k == K.OP && t[p + 1].s == "@" && t[p + 2].k == K.OP && t[p + 2].s == "{"
+
+    /** The lambda after a call's arguments, if any, with its optional label (read by [lambdaLabel]). */
+    private fun trailingLambda(): Block? {
+        if (noBraceCall) return null
+        if (labeledLambda()) p += 2
+        return if (t[p].k == K.OP && t[p].s == "{") block(lambda = true) else null
+    }
+
+    private fun returnStmt(): RetS {
+        val at = next()
+        var target: LabeledReturns? = null
+        if (isOp("@") && t[p + 1].k == K.ID) {
+            next(); val l = ident()
+            target = lambdas.lastOrNull { it.label == l }
+            if (target == null && l != anonLabel && l != curFun) fail("unknown label '$l'", at)
+        }
+        val tk = t[p]
+        val r = if (tk.k == K.NL || tk.k == K.EOF || (tk.k == K.OP && (tk.s == "}" || tk.s == ";" || tk.s == ")")) || (tk.k == K.ID && tk.s == "else")) RetS(null) else RetS(expr())
+        r.target = target; target?.used = true
+        if (target == null) r.depth = lambdas.size
+        if (r.depth > 0) r.id = ++compilationContext.nextReturn
+        return r
+    }
+
     private fun function(): FunD {
+        val outer = lambdas; val outerFun = curFun
+        lambdas = ArrayList()
+        return try { functionDecl() } finally { lambdas = outer; curFun = outerFun }
+    }
+
+    private fun functionDecl(): FunD {
         val ctxPs = takeCtx()
         // `suspend` is one of the modifiers right before `fun` (the callers skip modifiers).
         var mp = p - 1; var isSusp = false
@@ -2205,6 +2257,7 @@ class Parser(toks: List<Tok>) {
             else if (rt.args.isEmpty() && rt.name.contains('.')) { recv = TypeRef(rt.name.substringBeforeLast('.'), emptyList(), false); rt.name.substringAfterLast('.') }
             else fail("expected '('")
         } else { p = save; ident() }
+        curFun = name
         expectOp("(")
         val params = nested(1) {
             val ps = ArrayList<Param>(ctxPs)
@@ -2334,7 +2387,7 @@ class Parser(toks: List<Tok>) {
                     x is NameE && x.n in members -> MemberE(NameE("\$self", line = x.line), x.n, false, line = x.line)
                     else -> null
                 }
-            }, srw = { x -> if (x is RetS && x.e == null) RetS(NameE("\$self", line = x.line), line = x.line) else null })
+            }, srw = { x -> if (x is RetS && x.e == null) RetS(NameE("\$self", line = x.line), line = x.line).like(x) else null })
             val stmts = ArrayList<S>()
             stmts.add(VarS("\$self", false, null, CallE(NameE(name, line = sc.line), emptyList(), sc.args, null, line = sc.line), line = sc.line))
             sc.body?.let { stmts.addAll(sub.block(it).stmts) }
@@ -2546,11 +2599,13 @@ class Parser(toks: List<Tok>) {
     }
 
     private fun block(lambda: Boolean = false): Block {
+        val returns = if (lambda) LabeledReturns(lambdaLabel()) else null
         expectOp("{")
         val params = ArrayList<String>(); val ptypes = ArrayList<TypeRef?>()
         val outerDecls = pendingDecls; pendingDecls = ArrayList(); bodyLevel++
         val pre = ArrayList<S>()
         if (lambda) lambdaDepth++
+        returns?.let { lambdas.add(it) }
         val stmts = try { nested(0) {
             if (lambda) {
                 // `x, y: T ->` parameter list (backtracks if it is not one).
@@ -2593,9 +2648,9 @@ class Parser(toks: List<Tok>) {
                 if (!(tk.k == K.NL || (tk.k == K.OP && (tk.s == ";" || tk.s == "}")))) fail("expected end of statement")
             }
             ss
-        } } finally { pendingDecls = outerDecls; bodyLevel--; if (lambda) lambdaDepth-- }
+        } } finally { pendingDecls = outerDecls; bodyLevel--; if (lambda) lambdaDepth--; if (returns != null) lambdas.removeAt(lambdas.size - 1) }
         expectOp("}")
-        return Block(stmts, params, ptypes)
+        return Block(if (returns?.used == true) returns.lower(stmts) else stmts, params, ptypes)
     }
 
     private fun controlBody(): Block { skipNLOnly(); return if (isOp("{")) block() else Block(listOf(stmt())) }
@@ -2782,10 +2837,7 @@ class Parser(toks: List<Tok>) {
                 if (t[p].k == K.OP && t[p].s == "@" && t[p + 1].k == K.ID) { next(); j.label = next().s }
             }
             isId("return") -> {
-                next()
-                if (anonLabel != null && isOp("@") && t[p + 1].k == K.ID && t[p + 1].s == anonLabel) p += 2
-                val tk = t[p]
-                if (tk.k == K.NL || tk.k == K.EOF || (tk.k == K.OP && (tk.s == "}" || tk.s == ";"))) RetS(null) else RetS(expr())
+                returnStmt()
             }
             else -> {
                 val e = expr()
@@ -2951,6 +3003,8 @@ class Parser(toks: List<Tok>) {
                 if (t[j].k == K.OP && (t[j].s == "." || t[j].s == "?.")) p = j
             }
             val tk = peek()
+            // `f l@ { ... }`
+            if (labeledLambda() && !noBraceCall && (e is MemberE || (e is NameE && e.n !in NO_TRAILING))) { p += 2; e = CallE(e, emptyList(), emptyList(), block(lambda = true), line = tk.line); continue }
             if (tk.k != K.OP) break
             val line = tk.line
             e = when (tk.s) {
@@ -2968,13 +3022,13 @@ class Parser(toks: List<Tok>) {
                     // `recv.f<Int>(args)`: explicit type arguments of a member call.
                     explicitTypeArgs()?.let { ta ->
                         val a = if (isOp("(")) args() else emptyList()
-                        val lam = if (!noBraceCall && t[p].k == K.OP && t[p].s == "{") block(lambda = true) else null
+                        val lam = trailingLambda()
                         CallE(m, ta, a, lam)
                     } ?: m
                 }
                 "(" -> {
                     val a = args()
-                    val lam = if (!noBraceCall && t[p].k == K.OP && t[p].s == "{") block(lambda = true) else null
+                    val lam = trailingLambda()
                     foldStr(e, a, lam) ?: inSourceOrder(e, a, lam)
                 }
                 "[" -> { p++
@@ -3007,7 +3061,7 @@ class Parser(toks: List<Tok>) {
     private fun primary(): E {
         // `context(c: C) fun R.() = ...`: an anonymous function with context parameters (function() takes them).
         if (isContextDecl()) { contextDecl(); if (!isId("fun")) fail("expected an anonymous function after 'context(...)'") }
-        val label = if (peek().k == K.ID && t[p + 1].k == K.OP && t[p + 1].s == "@" && t[p + 2].k == K.ID && t[p + 2].s == "fun") ident().also { next() } else null
+        val label = if (peek().k == K.ID && t[p + 1].k == K.OP && t[p + 1].s == "@" && t[p + 2].k == K.ID && t[p + 2].s == "fun" || labeledLambda()) ident().also { next() } else null
         if (isOp("::")) {
             // `::name`: a reference without receiver (NullL stands for "none").
             val l = next().line
@@ -3063,7 +3117,7 @@ class Parser(toks: List<Tok>) {
                     } ?: explicitTypeArgs()?.let { ta ->
                         // `f<T>(args) { lambda }` or `f<T> { lambda }`
                         val a = if (isOp("(")) args() else emptyList()
-                        val lam = if (!noBraceCall && t[p].k == K.OP && t[p].s == "{") block(lambda = true) else null
+                        val lam = trailingLambda()
                         // Constructor through a generic type alias: `ST<Int>(...)` -> the aliased class with substituted arguments.
                         val al = genericAliases[tk.s]?.takeIf { it.first.size == ta.size }?.let { (tps, rhs) -> Subst(tps.zip(ta).toMap()).ty(rhs) }
                         if (al != null) CallE(NameE(al.name, line = tk.line), al.args, a, lam)

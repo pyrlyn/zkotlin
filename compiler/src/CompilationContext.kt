@@ -38,6 +38,14 @@ class CompilationContext {
     val libFuns = HashSet<String>()
     /** The program needs `Any` though its text does not show it ([NeedAny]). */
     var forceAny = false
+    /** Last [RetS.id] given out. */
+    var nextReturn = 0
+    /** A `return` leaves a lambda compiled to a class, so the program needs [KX_NON_LOCAL] ([NeedNonLocal]). */
+    var forceNonLocal = false
+    /** Returns (by [RetS.id] and the depth of the call) that leave a lambda compiled to a class, found by earlier passes. */
+    val nonLocalReturns = HashSet<Pair<Int, Int>>()
+    /** Calls rewritten for such a return, by lambda and return type: later passes must meet the same lambda blocks. */
+    val nonLocalCalls = HashMap<Pair<Block, Ty>, E>()
     /** Basename used in `!DIFile` (and therefore zpit's `loc = "line L"` mapping). */
     var sourceFile: String = DEBUG_DEFAULT_FILE
     /** Directory component of `!DIFile`. */

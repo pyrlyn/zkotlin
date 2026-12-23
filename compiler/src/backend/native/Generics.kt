@@ -82,6 +82,7 @@ fun compileGenerics(p00: Program): String {
                 val args = x.args.map { if (it.name == "Nothing" && !it.nullable && it.args.isEmpty()) TypeRef("Nothing", emptyList(), true) else it }
                 inst[m] = Subst(cd.typeParams.zip(args).toMap()).cls(cd, m)
             }
+            is NonLocalReturn -> {}
             else -> throw x
         }
     }
@@ -336,7 +337,7 @@ class Subst(val env: Map<String, TypeRef>, val rw: ((E) -> E?)? = null, val srw:
         is IncS -> IncS(e(x.target), x.op)
         is WhileS -> WhileS(e(x.cond), block(x.body), x.isDo).also { it.label = x.label }
         is ForS -> ForS(x.name, e(x.iter), block(x.body)).also { it.label = x.label }
-        is RetS -> RetS(x.e?.let { e(it) })
+        is RetS -> RetS(x.e?.let { e(it) }).like(x)
         is ExprS -> ExprS(e(x.e))
         is JumpS -> JumpS(x.isBreak).also { it.label = x.label }
         // Left as is: callers that care (Parser.liftLocals) handle local declarations in [srw].

@@ -1293,8 +1293,10 @@ class NativeBackend(internal val prog: Program, internal val genericClasses: Map
     /** Label of each entry in [loops]; [pendingLabel] is taken by the next loop pushed. */
     internal val loopLabels = ArrayList<String?>()
     internal var pendingLabel: String? = null
-    internal fun pushLoop(x: Triple<String, String, Int>) { loops.add(x); loopLabels.add(pendingLabel); pendingLabel = null }
-    internal fun popLoop() { loops.removeAt(loops.size - 1); loopLabels.removeAt(loopLabels.size - 1) }
+    /** Size of [argTemps] at the start of each loop: a jump out of a nested `forEach { }` releases the later ones (its receiver). */
+    private val loopTemps = ArrayList<Int>()
+    internal fun pushLoop(x: Triple<String, String, Int>) { loops.add(x); loopLabels.add(pendingLabel); loopTemps.add(argTemps.size); pendingLabel = null }
+    internal fun popLoop() { loops.removeAt(loops.size - 1); loopLabels.removeAt(loopLabels.size - 1); loopTemps.removeAt(loopTemps.size - 1) }
 
     internal fun emitReturn(v0: Val) {
         if (retTy == Ty.Unit) { releaseIfOwned(v0); runFinally(0); if (term) return; releaseArgTemps(); releaseAll(); emit("ret void"); term = true; return }
@@ -1551,6 +1553,7 @@ class NativeBackend(internal val prog: Program, internal val genericClasses: Map
                 val (lc, le, depth) = loops.getOrNull(li) ?: fail("'${if (s.isBreak) "break" else "continue"}' outside a loop")
                 runFinally(depth)
                 if (term) return
+                releaseArgTemps(loopTemps[li])
                 for (k in scopes.size - 1 downTo depth) releaseScope(scopes[k])
                 br(if (s.isBreak) le else lc)
             }
@@ -2143,7 +2146,10 @@ class NativeBackend(internal val prog: Program, internal val genericClasses: Map
             if ("Throwable" !in classes.getValue(ct.name).ancestors + ct.name) fail("catch needs a Throwable subclass, found ${ct.name}")
             val exc = emitT("load ptr, ptr @rt_exc")
             val lm = label("catch.match"); val ln = label("catch.next")
-            condBr(isInstance(exc, ct.name), lm, ln)
+            var hit = isInstance(exc, ct.name)
+            // `catch (e: Throwable)` does not stop a non-local return.
+            if (ct.name == "Throwable" && NON_LOCAL in classes) hit = emitT("and i1 $hit, ${emitT("xor i1 ${isInstance(exc, NON_LOCAL)}, true")}")
+            condBr(hit, lm, ln)
             startBlock(lm)
             emit("store ptr null, ptr @rt_exc")
             e.fin?.let { finStack.add(it to depth) }
@@ -2790,6 +2796,7 @@ class NativeBackend(internal val prog: Program, internal val genericClasses: Map
     }
 
     internal fun genCall(e: CallE): Val {
+        nonLocalCall(e)?.let { return genExpr(it) }
         val callee = e.callee
         if (callee is MemberE && !callee.safe && callee.recv is NameE && (callee.recv).n == "super") return superCall(callee.n, e)
         val qn = flatten(callee)
@@ -3566,7 +3573,6 @@ class NativeBackend(internal val prog: Program, internal val genericClasses: Map
                 val ptn = baseFn(pt.name)
                 val isFn = ptn == "\$Fn" || ptn == "\$FnR"
                 if (f.name == "with" && hasReturn(a.body.stmts) && all.size == 2 && i == 1 && a.body.params.isEmpty() && rawN[0] != null) return inlineWith(rawN[0]!!, a.body)
-                if (f.name in SCOPE_FUN_NAMES && hasReturn(a.body.stmts)) fail("non-local return from a '${f.name}' lambda is not supported")
                 // `build { it.yield(this) }` for `UserKlass.(Buildee<FT>) -> Unit`: the builder is the parameter. Its
                 // calls are read as receiver calls, `this` (the bound receiver) as a value of the receiver's type.
                 if (ptn == "\$FnR" && pt.args.size == 3 && isBound(pt.args[0]) && !isBound(pt.args[1]) && a.body.params.size <= 1) {
@@ -4001,8 +4007,6 @@ class NativeBackend(internal val prog: Program, internal val genericClasses: Map
         scopes.removeAt(scopes.size - 1)
         return if (v.t.isRef) Val(v.v, v.t, true) else v
     }
-
-    internal val SCOPE_FUN_NAMES = setOf("ext\$T\$apply", "ext\$T\$also", "ext\$T\$let", "ext\$T\$run", "with")
 
     /** Does a block contain an unlabeled `return` outside nested lambdas (a non-local return if the lambda were inline)? */
     internal fun hasReturn(ss: List<S>): Boolean {
@@ -4572,6 +4576,7 @@ class NativeBackend(internal val prog: Program, internal val genericClasses: Map
 
     internal fun genLambda(e: LambdaE, ps: List<Ty>?, ret: Ty?, receiver: Boolean = false, asRecvFn: Boolean = false, susp: Boolean = false): Val {
         val b0 = e.body
+        requireLocalReturns(b0)
         val declared = b0.params
         // The parser's unbound inner-constructor reference (`Outer::Inner`) names its receiver `rp$o`: it is a plain
         // lambda with the receiver first, which is what a receiver function type's value is at run time.
