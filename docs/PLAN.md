@@ -105,7 +105,7 @@ Rule for every step: one change -> `compiler/test.sh` green, upstream 3093/3093,
 
 ### P4 - language and stdlib
 22. Real type inference instead of local builder-inference heuristics (accumulated debt).
-23. Done: `Set` (existed), `LinkedHashMap`/ordered maps, sorting, common String functions. Left: `Regex` (needs a regex engine in the runtime), `String.format`, `indexOf(Char)` overload (overloads of extensions are not supported).
+23. Done: `Set` (existed), `LinkedHashMap`/ordered maps, sorting, common String functions (also with `Char` arguments: `indexOf`, `contains`, `replace`, `split`, ...), `String.format` (golden `string_format`, output as on the JVM). Left: `Regex` (needs a regex engine in the runtime), lists and maps printed as `Any`.
 24. Done: sealed/enum exhaustiveness; `inline`/`reified` `is T` works; `by lazy` works. Left: `by map` (needs `KProperty.name` in delegates).
 25. Done: [`--target=js`](js-target.md) emits JavaScript for Node.js and [`--target=jvm`](jvm.md) produces an executable JAR. [`--target=wasm`](usage.md#wasm-target) uses the native LLVM backend for wasm32-wasi.
 

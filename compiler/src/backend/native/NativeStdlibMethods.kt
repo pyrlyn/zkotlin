@@ -3,6 +3,8 @@ package zkotlin
 // Built-in members of standard types (strings, collections, data classes, ranges, chars) and their lowering.
 // Members of [NativeBackend], split out by concern (extension functions on the backend instance).
 
+private val CHAR_AS_STRING = setOf("indexOf", "lastIndexOf", "contains", "startsWith", "endsWith", "replace", "split")
+
 /**
  * `for ((k, v) in m)` / `for (e in m)` (`e.key`, `e.value`) over a map, in insertion order: the destructured
  * components and the entry's key/value read the entry at the current position (borrowed from the map).
@@ -328,6 +330,11 @@ internal fun NativeBackend.method(r: Val, n: String, e0: CallE): Val {
         if (n == "inv" && e0.args.isEmpty())
             return withTemps(listOf(r)) { (x) -> genExpr(BinE(BinOp.XOR, x, UnE(UnOp.NEG, IntL(1, t == Ty.I64 || t == Ty.U64), line = line), line = line)) }
     }
+    // The library's String functions take strings: a Char argument (`s.indexOf(',')`) is passed as a string.
+    if (t == Ty.Str && n in CHAR_AS_STRING &&
+        extFuns[n]?.firstOrNull { extMatches(t, it.params[0].type, it.typeParams) }?.let { it.name in compilationContext.libFuns && it.params.getOrNull(1)?.type?.name == "String" } == true &&
+        e0.args.any { it !is NamedE && probeType(it) == Ty.Char })
+        return withTemps(listOf(r)) { (x) -> method(genExpr(x), n, CallE(e0.callee, e0.typeArgs, e0.args.map { if (it !is NamedE && probeType(it) == Ty.Char) strL(it) else it }, e0.lambda, line = line)) }
     if (!hasMember(t, n)) extFuns[n]?.firstOrNull { extMatches(t, it.params[0].type, it.typeParams) && !(nn && it.params[0].type.nullable && t.llvm != "ptr") }?.let { f ->
         return withTemps(listOf(r)) { (x) -> genNamedCall(f.name, CallE(NameE(f.name), e0.typeArgs, listOf(x) + e0.args, e0.lambda, line = line)) }
     }

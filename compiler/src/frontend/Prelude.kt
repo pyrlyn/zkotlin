@@ -645,8 +645,9 @@ fun String.indexOf(s: String, startIndex: Int = 0): Int {
     while (i <= last) { if (kxMatchAt(s, i)) return i; i++ }
     return -1
 }
-fun String.lastIndexOf(s: String): Int {
+fun String.lastIndexOf(s: String, startIndex: Int = this.length): Int {
     var i = kxStrBytes(this) - kxStrBytes(s)
+    if (startIndex < i) i = startIndex
     while (i >= 0) { if (kxMatchAt(s, i)) return i; i-- }
     return -1
 }
@@ -689,6 +690,162 @@ fun String.lines(): List<String> = replace("\r\n", "\n").split("\n")
 """
 private val STRING_MORE_USE = Regex("""\.(isEmpty|isNotEmpty|indexOf|lastIndexOf|contains|startsWith|endsWith|trim|isBlank|lowercase|uppercase|replace|split|repeat|lines)\(""")
 
+/**
+ * `String.format`: the conversions `d x X o f e E s S b c n %` with flags, width, precision and `%n$` positions, as in
+ * `java.util.Formatter` with the root locale. Doubles are rounded half up from their shortest decimal form.
+ */
+const val STRING_FORMAT = """
+fun kxFmtInsert(digits: String, point: Int, prec: Int): String {
+    val sb = StringBuilder()
+    if (point <= 0) sb.append('0')
+    var i = 0
+    while (i < point) { sb.append(if (i < digits.length) digits[i] else '0'); i++ }
+    if (prec > 0) {
+        sb.append('.')
+        i = point
+        val end = point + prec
+        while (i < end) { sb.append(if (i >= 0 && i < digits.length) digits[i] else '0'); i++ }
+    }
+    return sb.toString()
+}
+fun kxFmtRound(digits: String, keep: Int): String {
+    if (keep >= digits.length) return digits
+    if (keep < 0) return ""
+    val up = digits[keep] >= '5'
+    if (!up) return digits.substring(0, keep)
+    var i = keep - 1
+    while (i >= 0 && digits[i] == '9') i--
+    val sb = StringBuilder()
+    if (i < 0) sb.append('1') else { sb.append(digits.substring(0, i)); sb.append(digits[i] + 1) }
+    var z = if (i < 0) 0 else i + 1
+    while (z < keep) { sb.append('0'); z++ }
+    return sb.toString()
+}
+fun kxFmtDouble(v: Double, prec: Int, exp: Boolean): String {
+    val s = v.toString()
+    val digits = StringBuilder()
+    var point = 0; var seen = false; var i = 0; var e = 0
+    while (i < s.length && s[i] != 'E' && s[i] != 'e') {
+        if (s[i] == '.') seen = true else { digits.append(s[i]); if (!seen) point++ }
+        i++
+    }
+    if (i < s.length) e = s.substring(if (s[i + 1] == '+') i + 2 else i + 1).toInt()
+    point += e
+    var d = digits.toString()
+    var lead = 0
+    while (lead < d.length && d[lead] == '0') lead++
+    d = d.substring(lead); point -= lead
+    if (!exp) {
+        val keep = point + prec
+        val r = kxFmtRound(d, keep)
+        if (keep >= 0 && r.length > (if (keep < d.length) keep else d.length)) point++
+        return kxFmtInsert(r, point, prec)
+    }
+    if (d.length == 0) point = 1
+    val r = kxFmtRound(d, prec + 1)
+    if (r.length > prec + 1) point++
+    val x = point - 1
+    val a = if (x < 0) -x else x
+    return kxFmtInsert(r, 1, prec) + (if (x < 0) "e-" else "e+") + (if (a < 10) "0" else "") + a
+}
+fun kxFmtRadix(v: Long, bits: Int, shift: Int): String {
+    val sb = StringBuilder()
+    var x = if (bits == 64) v else v and ((1L shl bits) - 1L)
+    val mask = (1L shl shift) - 1L
+    while (true) { sb.append("0123456789abcdef"[(x and mask).toInt()]); x = x ushr shift; if (x == 0L) break }
+    val s = sb.toString()
+    val r = StringBuilder()
+    var i = s.length - 1
+    while (i >= 0) { r.append(s[i]); i-- }
+    return r.toString()
+}
+fun kxFmtGroup(s: String): String {
+    var n = 0
+    while (n < s.length && s[n] != '.') n++
+    val sb = StringBuilder()
+    var i = 0
+    while (i < n) { if (i > 0 && (n - i) % 3 == 0) sb.append(','); sb.append(s[i]); i++ }
+    sb.append(s.substring(n))
+    return sb.toString()
+}
+fun kxFmtUpper(s: String): String { val sb = StringBuilder(); for (c in s) sb.append(if (c >= 'a' && c <= 'z') c - 32 else c); return sb.toString() }
+/** A number: sign, grouping, zero padding between the sign and the digits. */
+fun kxFmtSigned(neg: Boolean, body: String, flags: String, width: Int, finite: Boolean): String {
+    var minus = false; var plus = false; var space = false; var zero = false; var group = false; var paren = false
+    for (c in flags) { if (c == '-') minus = true; if (c == '+') plus = true; if (c == ' ') space = true; if (c == '0') zero = true; if (c == ',') group = true; if (c == '(') paren = true }
+    val pre = if (neg) (if (paren) "(" else "-") else if (plus) "+" else if (space) " " else ""
+    val post = if (neg && paren) ")" else ""
+    val num = if (group && finite) kxFmtGroup(body) else body
+    val sb = StringBuilder()
+    sb.append(pre)
+    if (zero && finite) { var n = pre.length + num.length + post.length; while (n < width) { sb.append('0'); n++ } }
+    sb.append(num); sb.append(post)
+    return sb.toString()
+}
+fun kxFmtMismatch(c: Char, x: Any): String = "" + c + " != " + (if (x is String) "java.lang.String" else if (x is Int) "java.lang.Integer" else if (x is Long) "java.lang.Long" else if (x is Double) "java.lang.Double" else if (x is Float) "java.lang.Float" else if (x is Boolean) "java.lang.Boolean" else if (x is Char) "java.lang.Character" else "" + x)
+fun kxFmtOne(conv: Char, flags: String, width: Int, prec: Int, x: Any?): String {
+    val c = if (conv >= 'A' && conv <= 'Z') conv + 32 else conv
+    if (c == 'b') { val b = if (x == null) "false" else if (x is Boolean) "" + x else "true"; return if (prec >= 0 && prec < b.length) b.substring(0, prec) else b }
+    if (c == 's') { val s = "" + x; return if (prec >= 0 && prec < s.length) s.substring(0, prec) else s }
+    if (c != 'd' && c != 'x' && c != 'o' && c != 'f' && c != 'e' && c != 'c') throw IllegalArgumentException("Conversion = '" + conv + "'")
+    if (x == null) return "null"
+    if (c == 'c') {
+        if (x is Char) return "" + x
+        throw IllegalArgumentException(kxFmtMismatch(conv, x))
+    }
+    if (c == 'f' || c == 'e') {
+        val v = if (x is Double) x else if (x is Float) x.toDouble() else throw IllegalArgumentException(kxFmtMismatch(conv, x))
+        if (v != v) return "NaN"
+        val neg = v < 0.0 || (v == 0.0 && 1.0 / v < 0.0)
+        val a = if (neg) -v else v
+        if (a > 1.7976931348623157E308) return kxFmtSigned(neg, "Infinity", flags, width, false)
+        return kxFmtSigned(neg, kxFmtDouble(a, if (prec < 0) 6 else prec, c == 'e'), flags, width, true)
+    }
+    val bits = if (x is Int) 32 else if (x is Byte) 8 else 64
+    val v = if (x is Int) x.toLong() else if (x is Long) x else if (x is Byte) x.toLong() else throw IllegalArgumentException(kxFmtMismatch(conv, x))
+    if (c == 'd') { val s = "" + v; return kxFmtSigned(v < 0L, if (v < 0L) s.substring(1) else s, flags, width, true) }
+    return kxFmtSigned(false, kxFmtRadix(v, bits, if (c == 'x') 4 else 3), flags, width, true)
+}
+fun String.format(vararg args: Any?): String {
+    val sb = StringBuilder()
+    var i = 0; var next = 0
+    while (i < length) {
+        if (this[i] != '%') { sb.append(this[i]); i++; continue }
+        val start = i
+        i++
+        var num = 0; var j = i
+        while (j < length && this[j] >= '0' && this[j] <= '9') { num = num * 10 + (this[j] - '0'); j++ }
+        var pos = 0
+        if (j > i && j < length && this[j] == '\u0024') { pos = num; i = j + 1 }
+        val fs = i
+        while (i < length && (this[i] == '-' || this[i] == '+' || this[i] == ' ' || this[i] == '0' || this[i] == ',' || this[i] == '(' || this[i] == '#')) i++
+        val flags = this.substring(fs, i)
+        var width = 0
+        while (i < length && this[i] >= '0' && this[i] <= '9') { width = width * 10 + (this[i] - '0'); i++ }
+        var prec = -1
+        if (i < length && this[i] == '.') { i++; prec = 0; while (i < length && this[i] >= '0' && this[i] <= '9') { prec = prec * 10 + (this[i] - '0'); i++ } }
+        if (i >= length) throw IllegalArgumentException("Conversion = '%'")
+        val conv = this[i]
+        i++
+        if (conv == 'n') { sb.append('\n'); continue }
+        var text = "%"
+        if (conv != '%') {
+            val at = if (pos > 0) pos - 1 else next
+            if (pos == 0) next++
+            if (at >= args.size) throw IllegalArgumentException("Format specifier '" + this.substring(start, i) + "'")
+            text = kxFmtOne(conv, flags, width, prec, args[at])
+        }
+        if (conv >= 'A' && conv <= 'Z') text = kxFmtUpper(text)
+        var left = false
+        for (c in flags) if (c == '-') left = true
+        var pad = width - text.length
+        if (left) { sb.append(text); while (pad > 0) { sb.append(' '); pad-- } } else { while (pad > 0) { sb.append(' '); pad-- }; sb.append(text) }
+    }
+    return sb.toString()
+}
+"""
+private val STRING_FORMAT_USE = Regex("""\.format\(""")
+
 /** UTF-8 bytes of strings (strings are UTF-8 internally: a byte-wise copy; decoding goes through a C string). */
 const val BYTES = """
 fun String.encodeToByteArray(): ByteArray { val n = kxStrBytes(this); val b = ByteArray(n); var i = 0; while (i < n) { b[i] = kxStrByte(this, i); i++ }; return b }
@@ -726,12 +883,12 @@ fun <T : Any> CPointer.asStableRef(): StableRef<T> = StableRef<T>(this)
 private val ARC_REFS_USE = Regex("""\bWeakReference\b|\bStableRef\b|\bstableRefOf\b|\basStableRef\b""")
 
 fun withPrelude(src: String, p: Program): Program {
-    val idx = INDICES_USE.containsMatchIn(src); val ranges = idx || RANGE_USE.containsMatchIn(src); val result = RESULT_USE.containsMatchIn(src) || COROUTINES_USE.containsMatchIn(src); val strx = STRING_EXT_USE.containsMatchIn(src); val exc = result || COROUTINES_USE.containsMatchIn(src) || SERIALIZATION_USE.containsMatchIn(src) || EXC_USE.containsMatchIn(src); val zip = ZIP_USE.containsMatchIn(src); val sets = SETS_USE.containsMatchIn(src); val pairs = zip || PAIR_USE.containsMatchIn(src)
+    val idx = INDICES_USE.containsMatchIn(src); val ranges = idx || RANGE_USE.containsMatchIn(src); val result = RESULT_USE.containsMatchIn(src) || COROUTINES_USE.containsMatchIn(src); val strx = STRING_EXT_USE.containsMatchIn(src) || STRING_FORMAT_USE.containsMatchIn(src); val exc = result || STRING_FORMAT_USE.containsMatchIn(src) || COROUTINES_USE.containsMatchIn(src) || SERIALIZATION_USE.containsMatchIn(src) || EXC_USE.containsMatchIn(src); val zip = ZIP_USE.containsMatchIn(src); val sets = SETS_USE.containsMatchIn(src); val pairs = zip || PAIR_USE.containsMatchIn(src)
     val cmp = COMPARABLE_USE.containsMatchIn(src); val arrx = sets || ARRAY_EXT_USE.containsMatchIn(src); val lists = arrx || LIST_USE.containsMatchIn(src); val linit = LIST_INIT_USE.containsMatchIn(src); val scope = COROUTINES_USE.containsMatchIn(src) || SCOPE_USE.containsMatchIn(src); val aon = ARRAY_OF_NULLS_USE.containsMatchIn(src); val amore = ARRAY_MORE_USE.containsMatchIn(src); val lz = LAZY_USE.containsMatchIn(src); val anyObj = ANY_OBJ_USE.containsMatchIn(src); val mm = MIN_MAX_USE.containsMatchIn(src); val el = EMPTY_LIST_USE.containsMatchIn(src); val mmod = MEMORY_MODEL_USE.containsMatchIn(src); val kcls = KCLASS_USE.containsMatchIn(src)
-    val coro = COROUTINES_USE.containsMatchIn(src); val ser = SERIALIZATION_USE.containsMatchIn(src); val bytes = BYTES_USE.containsMatchIn(src); val strm = STRING_MORE_USE.containsMatchIn(src)
+    val coro = COROUTINES_USE.containsMatchIn(src); val ser = SERIALIZATION_USE.containsMatchIn(src); val bytes = BYTES_USE.containsMatchIn(src); val strm = STRING_MORE_USE.containsMatchIn(src); val fmt = STRING_FORMAT_USE.containsMatchIn(src)
     val arcRefs = ARC_REFS_USE.containsMatchIn(src)
-    if (!arcRefs && !strm && !bytes && !strx && !coro && !ser && !sets && !arrx && !kcls && !ranges && !exc && !pairs && !cmp && !lists && !linit && !scope && !aon && !amore && !lz && !anyObj && !mm && !el && !mmod) return p
-    val text = (if (ranges) INT_PROGRESSION + LONG_PROGRESSION + CHAR_PROGRESSION + (if (UNSIGNED_USE.containsMatchIn(src)) UNSIGNED_PROGRESSION else "") else "") + (if (exc) EXCEPTION_CLASSES else "") + (if (result) RESULT else "") + (if (pairs) PAIRS else "") + (if (zip) ZIP_EXT else "") + (if (sets) SETS else "") + (if (cmp) COMPARABLE else "") + (if (lists) LIST_EXT else "") + (if (arrx) ARRAY_EXT else "") + (if (lists && ranges) RANGE_LIST_EXT + (if (UNSIGNED_USE.containsMatchIn(src)) UNSIGNED_RANGE_LIST_EXT else "") else "") + (if (idx) INDICES else "") + (if (linit) LIST_INIT else "") + (if (scope) SCOPE_FUNS else "") + (if (aon) ARRAY_OF_NULLS else "") + (if (amore) ARRAY_MORE else "") + (if (lz) LAZY else "") + (if (anyObj) ANY_OBJ else "") + (if (mm) MIN_MAX else "") + (if (el) EMPTY_LIST else "") + (if (mmod) MEMORY_MODEL else "") + (if (kcls) KCLASS else "") + (if (strx || strm) STRING_EXT else "") + (if (strm) STRING_MORE else "") + (if (strx && STRING_NULLABLE_USE.containsMatchIn(src)) STRING_NULLABLE else "") + (if (coro) KOTLINX_COROUTINES else "") + (if (ser) KOTLINX_SERIALIZATION else "") + (if (bytes) BYTES else "") + (if (arcRefs) ARC_REFS else "")
+    if (!arcRefs && !fmt && !strm && !bytes && !strx && !coro && !ser && !sets && !arrx && !kcls && !ranges && !exc && !pairs && !cmp && !lists && !linit && !scope && !aon && !amore && !lz && !anyObj && !mm && !el && !mmod) return p
+    val text = (if (ranges) INT_PROGRESSION + LONG_PROGRESSION + CHAR_PROGRESSION + (if (UNSIGNED_USE.containsMatchIn(src)) UNSIGNED_PROGRESSION else "") else "") + (if (exc) EXCEPTION_CLASSES else "") + (if (result) RESULT else "") + (if (pairs) PAIRS else "") + (if (zip) ZIP_EXT else "") + (if (sets) SETS else "") + (if (cmp) COMPARABLE else "") + (if (lists) LIST_EXT else "") + (if (arrx) ARRAY_EXT else "") + (if (lists && ranges) RANGE_LIST_EXT + (if (UNSIGNED_USE.containsMatchIn(src)) UNSIGNED_RANGE_LIST_EXT else "") else "") + (if (idx) INDICES else "") + (if (linit) LIST_INIT else "") + (if (scope) SCOPE_FUNS else "") + (if (aon) ARRAY_OF_NULLS else "") + (if (amore) ARRAY_MORE else "") + (if (lz) LAZY else "") + (if (anyObj) ANY_OBJ else "") + (if (mm) MIN_MAX else "") + (if (el) EMPTY_LIST else "") + (if (mmod) MEMORY_MODEL else "") + (if (kcls) KCLASS else "") + (if (strx || strm) STRING_EXT else "") + (if (strm) STRING_MORE else "") + (if (fmt) STRING_FORMAT else "") + (if (strx && STRING_NULLABLE_USE.containsMatchIn(src)) STRING_NULLABLE else "") + (if (coro) KOTLINX_COROUTINES else "") + (if (ser) KOTLINX_SERIALIZATION else "") + (if (bytes) BYTES else "") + (if (arcRefs) ARC_REFS else "")
     val lib = Parser(Lexer(text).lex()).program()
     compilationContext.libClasses.addAll(lib.classes.map { it.name })
     compilationContext.libFuns.addAll(lib.funs.map { it.name })
@@ -747,7 +904,7 @@ val ANY_BOXED_ARRAYS = listOf("IntArray", "LongArray", "DoubleArray", "FloatArra
 // Nullable primitives (`Int?`) and safe calls (`a?.x` may yield one) are boxed like `Any`.
 // A nullable type parameter (`T?`, short names) may be instantiated with a primitive, which is boxed too.
 // Channels and the flows built on them need it for `ChannelResult<T>.getOrNull()`.
-private val ANY_USE = Regex("""\bAny\b|\b(Int|Long|Double|Float|Boolean|Char|UInt|ULong|Byte|Short|UByte|UShort)\?|\?\.|\b[A-Z]\?|\bResult\b|\brunCatching\b|\bNumber\b|\.to(Int|Long)OrNull\(|\bkotlin\.coroutines\b|\bContinuation\b|\bkotlinx\.coroutines\.(channels|flow)\b|\bChannel<|\bflow(Of)?\s*[<{(]""")
+private val ANY_USE = Regex("""\bAny\b|\b(Int|Long|Double|Float|Boolean|Char|UInt|ULong|Byte|Short|UByte|UShort)\?|\?\.|\b[A-Z]\?|\bResult\b|\brunCatching\b|\bNumber\b|\.to(Int|Long)OrNull\(|\bkotlin\.coroutines\b|\bContinuation\b|\bkotlinx\.coroutines\.(channels|flow)\b|\bChannel<|\bflow(Of)?\s*[<{(]|\.format\(""")
 
 // Data classes behind an interface or a superclass: `==`, `hashCode` and `toString` dispatch on the dynamic type.
 private val DATA_DECL = Regex("""\bdata\s+(class|object)\b""")

@@ -2710,6 +2710,9 @@ class NativeBackend(internal val prog: Program, internal val genericClasses: Map
         val callee = e.callee
         if (callee is MemberE && !callee.safe && callee.recv is NameE && (callee.recv).n == "super") return superCall(callee.n, e)
         val qn = flatten(callee)
+        // `String.format(f, args)` is `f.format(args)`.
+        if (qn == "String.format" && e.args.isNotEmpty())
+            return genCall(CallE(MemberE(e.args[0], "format", false, line = callee.line), emptyList(), e.args.drop(1), null, line = e.line))
         if (qn != null && qn in NANOS) return Val(emitT("call i64 @rt_nanos()"), Ty.I64)
         if (callee is NameE && callee.n == "staticCFunction" && lookup(callee.n) == null && callee.n !in funDecls) return genStaticCFunction(e)
         if (qn != null && (qn == "kotlin.math.sqrt" || qn == "kotlin.math.abs")) return genNamedCall(qn, e)
