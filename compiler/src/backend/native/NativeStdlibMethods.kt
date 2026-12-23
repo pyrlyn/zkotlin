@@ -235,6 +235,8 @@ internal fun NativeBackend.dataMethod(r: Val, n: String, e: CallE): Val? {
         t == Ty.Char || t.isInt -> return Val(coerce(Val(r.v, if (t == Ty.Char) Ty.I32 else t), Ty.I32).v, Ty.I32)
         // Arrays hash by identity, as in Kotlin (`contentHashCode()` is the structural one).
         t is Ty.Arr -> { val v = Val(emitT("trunc i64 ${emitT("ptrtoint ptr ${r.v} to i64")} to i32"), Ty.I32); releaseIfOwned(r); return v }
+        // A C pointer hashes by its address; a type argument bound by `null` alone is one, too, and hashes to 0.
+        t == Ty.RawPtr -> return Val(emitT("trunc i64 ${emitT("ptrtoint ptr ${r.v} to i64")} to i32"), Ty.I32)
     }
     if (t is Ty.ListTy && n == "hashCode" && e.args.isEmpty()) {
         // 31 * h + element hash over the elements, starting from 1 (null elements hash to 0).
