@@ -264,6 +264,19 @@ class Result<T>(val value__: T?, val exc__: Throwable?) {
     fun getOrThrow(): T { val e = exc__; if (e != null) throw e; return value__ as T }
     fun getOrDefault(defaultValue: T): T = if (exc__ == null) value__ as T else defaultValue
     fun <R> fold(onSuccess: (T) -> R, onFailure: (Throwable) -> R): R { val e = exc__; return if (e == null) onSuccess(value__ as T) else onFailure(e) }
+    fun getOrElse(onFailure: (Throwable) -> T): T { val e = exc__; return if (e == null) value__ as T else onFailure(e) }
+    fun onSuccess(action: (T) -> Unit): Result<T> { if (exc__ == null) action(value__ as T); return this }
+    fun onFailure(action: (Throwable) -> Unit): Result<T> { val e = exc__; if (e != null) action(e); return this }
+    fun <R> map(transform: (T) -> R): Result<R> { val e = exc__; return if (e == null) Result<R>(transform(value__ as T), null) else Result<R>(null, e) }
+    fun <R> mapCatching(transform: (T) -> R): Result<R> {
+        val e = exc__; if (e != null) return Result<R>(null, e)
+        try { return Result<R>(transform(value__ as T), null) } catch (x: Throwable) { return Result<R>(null, x) }
+    }
+    fun recover(transform: (Throwable) -> T): Result<T> { val e = exc__; return if (e == null) this else Result<T>(transform(e), null) }
+    fun recoverCatching(transform: (Throwable) -> T): Result<T> {
+        val e = exc__; if (e == null) return this
+        try { return Result<T>(transform(e), null) } catch (x: Throwable) { return Result<T>(null, x) }
+    }
     override fun toString(): String = if (exc__ == null) "Success(" + value__ + ")" else "Failure(" + exc__ + ")"
     override fun equals(other: Any?): Boolean = other is Result<*> && other.toString() == toString()
     override fun hashCode(): Int = toString().hashCode()
@@ -274,6 +287,12 @@ class Result<T>(val value__: T?, val exc__: Throwable?) {
 }
 fun <T> runCatching(block: () -> T): Result<T> {
     try { return Result<T>(block(), null) } catch (e: Throwable) { return Result<T>(null, e) }
+}
+"""
+/** `x.runCatching { }`, whose block has the receiver `x`. */
+private const val RUN_CATCHING_EXT = """
+fun <T, R> T.runCatching(block: T.() -> R): Result<R> {
+    try { return Result<R>(block(this), null) } catch (e: Throwable) { return Result<R>(null, e) }
 }
 """
 private val RESULT_USE = Regex("""\bResult\b|\brunCatching\b""")
@@ -1644,6 +1663,7 @@ private val EXTRA_PARTS = listOf(
     LIST_OPERATORS_USE to LIST_OPERATORS,
     SETS_USE to SET_FUNS,
     DEQUE_USE to ARRAY_DEQUE,
+    Regex("""\.runCatching\b""") to RUN_CATCHING_EXT,
     Regex("""\b(m|M|hashM|linkedM|mutableM)apOf\(\s*(\*|\w+\s*[,)]|Pair\()""") to MAP_OF_PAIRS,
     Regex("""\bkotlin\.math\b""") to MATH,
     Regex("""\.(mod|floorDiv|count(One|LeadingZero|TrailingZero)Bits|take(Highest|Lowest)OneBit|rotate(Left|Right))\(""") to NUMBER_FUNS,
