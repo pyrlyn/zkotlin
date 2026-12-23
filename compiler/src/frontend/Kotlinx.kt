@@ -15,6 +15,7 @@ package zkotlin
  *   with `encodeToString`/`decodeFromString(serializer, ...)`, `parseToJsonElement`, and the `JsonElement` tree
  *   (`JsonObject`, `JsonArray`, `JsonPrimitive`, `JsonNull`). Supported property types: Int, Long, Double, Boolean,
  *   String, other @Serializable classes, List<T> and Map<K, V> of those (keys: Int, Long, String), and nullable variants.
+ *   Sealed classes and interfaces are written with a "type" key holding the subclass's serial name; objects are `{}`.
  */
 
 
@@ -86,7 +87,8 @@ class JsonArray(val items: List<JsonElement>) : JsonElement {
 class JsonObject(val keys: List<String>, val values: List<JsonElement>) : JsonElement {
     val size: Int get() = keys.size
     fun get(key: String): JsonElement? {
-        for (i in 0 until keys.size) if (keys[i] == key) return values[i]
+        var i = keys.size - 1
+        while (i >= 0) { if (keys[i] == key) return values[i]; i-- }
         return null
     }
     fun containsKey(key: String): Boolean = get(key) != null
@@ -195,6 +197,18 @@ fun kxReq(e: JsonElement?, what: String): JsonElement {
     if (e == null) throw SerializationException("Field '" + what + "' is required, but it was missing")
     return e
 }
+fun kxUnknownKey(k: String): SerializationException = SerializationException("Encountered an unknown key '" + k + "'")
+fun kxTyped(type: String, e: JsonElement): JsonElement {
+    val o = kxObj(e, type); val b = JsonObjectBuilder()
+    b.put("type", JsonPrimitive(type, true))
+    for (i in 0 until o.size) b.put(o.keys[i], o.values[i])
+    return b.build()
+}
+fun kxUntyped(o: JsonObject): JsonElement {
+    val b = JsonObjectBuilder()
+    for (i in 0 until o.size) if (o.keys[i] != "type") b.put(o.keys[i], o.values[i])
+    return b.build()
+}
 fun kxArr(e: JsonElement?, what: String): JsonArray {
     if (e == null) throw SerializationException("Field '" + what + "' is required, but it was missing")
     if (e is JsonArray) return e
@@ -204,8 +218,21 @@ fun kxArr(e: JsonElement?, what: String): JsonArray {
 
 val COROUTINES_USE = Regex("""\brunBlocking\b|\bcoroutineScope\b|\bChannel<|\bflow(Of)?\s*[<{(]|\bsuspend\b|\bkotlin\.coroutines\b|\bContinuation\b|\bsupervisorScope\b|\bCoroutineExceptionHandler\b""")
 val SERIALIZATION_USE = Regex("""@Serializable|\bJson\.|\bKSerializer\b|\bJson(Element|Object|Array|Primitive|Null)\b""")
-private val SERIALIZABLE_CLASS = Regex("""@Serializable\s+(?:data\s+)?class\s+(\w+)""")
-private val SERIALIZABLE_ENUM = Regex("""@Serializable\s+enum\s+class\s+(\w+)""")
+/** A declaration with annotations: the annotations, the modifiers, the keyword and the name. */
+private val ANNOTATED_DECL = Regex("""((?:@\w+(?:\s*\([^()]*\))?\s+)+)((?:(?:public|internal|private|data|sealed|open|abstract|final|value|enum)\s+)*)(class|interface|object)\s+(\w+)""")
+private val SERIALIZABLE_MARK = Regex("""@Serializable(?!\w|\s*\()""")
+private val SERIAL_NAME = Regex("""@SerialName\(\s*"([^"]*)"\s*\)""")
+private val PACKAGE_NAME = Regex("""(?m)^\s*package\s+([\w.]+)""")
+
+/** `@SerialName`s of the entries of `enum class name` in [src], by entry name. */
+private fun enumSerialNames(src: String, name: String, entries: List<String>): Map<String, String> {
+    val at = Regex("""\benum\s+class\s+$name\b""").find(src)?.range?.last ?: return emptyMap()
+    val open = src.indexOf("{", at); if (open < 0) return emptyMap()
+    var d = 0; var i = open
+    while (i < src.length) { when (src[i]) { '{' -> d++; '}' -> d--; '"' -> { i++; while (i < src.length && src[i] != '"') { if (src[i] == '\\') i++; i++ } } }; if (d == 0) break; i++ }
+    return Regex("""@SerialName\(\s*"([^"]*)"\s*\)\s*(\w+)""").findAll(src.substring(open, minOf(i, src.length))).filter { it.groupValues[2] in entries }
+        .associate { it.groupValues[2] to it.groupValues[1] }
+}
 
 /** The primary-constructor parameter list text of `class name(...)` in [src] (null if none). */
 private fun ctorText(src: String, name: String): String? {
@@ -231,16 +258,31 @@ private fun splitTop(s: String): List<String> {
  * text to append, and rewrites the program's tokens: `X.serializer()` -> `X_kxSerializer`, `decodeFromString<X>(` ->
  * `decodeFromString(X_kxSerializer, ` and the same for `encodeToString`. Token rewrites keep the line numbers of user
  * code and leave string literals alone. Null when the program declares no @Serializable class.
+ *
+ * As in kotlinx.serialization's default `Json`, a property equal to its default value is not written, and decoding
+ * rejects keys the class does not have.
  */
 fun withSerializable(src: String, toks: List<Tok>): Pair<List<Tok>, String>? {
-    val names0 = SERIALIZABLE_CLASS.findAll(src).map { it.groupValues[1] }.toList()
-    val enums0 = SERIALIZABLE_ENUM.findAll(src).map { it.groupValues[1] }.toList()
-    if (names0.isEmpty() && enums0.isEmpty()) return null
+    val decls = ANNOTATED_DECL.findAll(src).filter { SERIALIZABLE_MARK.containsMatchIn(it.groupValues[1]) }.toList()
+    if (decls.isEmpty()) return null
+    fun modified(m: MatchResult, mod: String) = Regex("""\b$mod\b""").containsMatchIn(m.groupValues[2])
     val prog = Parser(toks).program()
     // The annotation is found in the text; a match inside a string literal names no declared class and is ignored.
-    val declared = prog.classes.map { it.name }.toSet()
-    val names = names0.filter { it in declared }; val enums = enums0.filter { it in declared }
-    if (names.isEmpty() && enums.isEmpty()) return null
+    val classOf = prog.classes.associateBy { it.name }; val ifaceOf = prog.ifaces.associateBy { it.name }
+    val byName = decls.associateBy { it.groupValues[4] }.filterKeys { it in classOf || it in ifaceOf }
+    if (byName.isEmpty()) return null
+    val enums = byName.keys.filter { modified(byName.getValue(it), "enum") }
+    val sealedNames = byName.keys.filter { modified(byName.getValue(it), "sealed") }
+    val names = byName.keys.filter { it !in enums }
+    val enumNames = enums.associateWith { n -> enumSerialNames(src, n, classOf.getValue(n).enumEntries.orEmpty().map { it.first }) }
+    val pkg = PACKAGE_NAME.find(src)?.groupValues?.get(1)?.let { "$it." } ?: ""
+    fun qualified(n: String): String = NestedClasses.outer[n]?.let { qualified(it) + "." + n } ?: n
+    fun serialName(n: String) = byName[n]?.let { SERIAL_NAME.find(it.groupValues[1])?.groupValues?.get(1) } ?: (pkg + qualified(n))
+    fun ancestors(n: String): Set<String> {
+        val seen = LinkedHashSet<String>(); val todo = ArrayList(classOf[n]?.supers ?: ifaceOf[n]?.supers ?: emptyList())
+        while (todo.isNotEmpty()) { val x = todo.removeAt(todo.size - 1); if (seen.add(x)) todo.addAll(classOf[x]?.supers ?: ifaceOf[x]?.supers ?: emptyList()) }
+        return seen
+    }
     val gen = StringBuilder()
     var n = 0
     fun ty(t: TypeRef): String = t.name + (if (t.args.isEmpty()) "" else t.args.joinToString(", ", "<", ">") { ty(it) }) + (if (t.nullable) "?" else "")
@@ -272,7 +314,7 @@ fun withSerializable(src: String, toks: List<Tok>): Pair<List<Tok>, String>? {
                 "$f($v)"
             }
             in names -> "${t.name}_kxSerializer.serialize($v)"
-            in enums -> "JsonPrimitive($v.name, true)"
+            in enums -> if (enumNames.getValue(t.name).isEmpty()) "JsonPrimitive($v.name, true)" else "JsonPrimitive(kxEnumName_${t.name}($v), true)"
             else -> throw CompileError("@Serializable: unsupported property type ${ty(t)}")
         }
     }
@@ -308,55 +350,96 @@ fun withSerializable(src: String, toks: List<Tok>): Pair<List<Tok>, String>? {
             }
             in enums -> {
                 val f = "kxDec_${n++}"
-                gen.append("fun $f(s: String): ${t.name} { for (x in ${t.name}.values()) if (x.name == s) return x; throw SerializationException(\"${t.name} does not contain element with name '\" + s + \"'\") }\n")
+                gen.append("fun $f(s: String): ${t.name} { for (x in ${t.name}.values()) if (${if (enumNames.getValue(t.name).isEmpty()) "x.name" else "kxEnumName_${t.name}(x)"} == s) return x; throw SerializationException(\"${t.name} does not contain element with name '\" + s + \"'\") }\n")
                 "$f(kxPrim($e, \"$what\").content)"
             }
             else -> throw CompileError("@Serializable: unsupported property type ${ty(t)}")
         }
     }
+    for ((e, renamed) in enumNames) if (renamed.isNotEmpty())
+        gen.append("fun kxEnumName_$e(v: $e): String { " + renamed.entries.joinToString("") { (k, v) -> "if (v.name == \"$k\") return \"$v\"; " } + "return v.name }\n")
+    fun serializer(name: String, encode: String, decode: String) {
+        gen.append("class ${name}_KxSerializer : KSerializer<$name> {\n" +
+            "    override fun serialize(value: $name): JsonElement { $encode }\n" +
+            "    override fun deserialize(element: JsonElement): $name { $decode }\n}\n")
+        gen.append("val ${name}_kxSerializer: KSerializer<$name> = ${name}_KxSerializer()\n")
+    }
     for (name in names) {
-        val c = prog.classes.firstOrNull { it.name == name } ?: throw CompileError("@Serializable class $name not found")
+        if (name in sealedNames) {
+            // Subclasses before their superclasses, so that `is` finds the exact class.
+            val subs = classOf.keys.filter { name in ancestors(it) && it !in sealedNames && !it.startsWith("\$") }.sortedByDescending { ancestors(it).size }
+            subs.firstOrNull { it !in names }?.let { throw CompileError("@Serializable: subclass $it of sealed $name must be @Serializable too") }
+            subs.groupBy { serialName(it) }.values.firstOrNull { it.size > 1 }?.let { throw CompileError("@Serializable: subclasses ${it.joinToString(", ")} of $name have the same serial name") }
+            serializer(name,
+                subs.joinToString("") { "if (value is $it) return kxTyped(\"${serialName(it)}\", ${it}_kxSerializer.serialize(value)); " } +
+                    "throw SerializationException(\"unknown subclass of $name\")",
+                "val o = kxObj(element, \"$name\"); val t = kxPrim(o.get(\"type\"), \"type\").content; " +
+                    subs.joinToString("") { "if (t == \"${serialName(it)}\") return ${it}_kxSerializer.deserialize(kxUntyped(o)); " } +
+                    "throw SerializationException(\"Serializer for subclass '\" + t + \"' is not found in the polymorphic scope of '$name'\")")
+            continue
+        }
+        val c = classOf[name] ?: throw CompileError("@Serializable: interface $name must be sealed")
         val ps = c.ctorParams
+        // State outside the constructor would be lost silently.
+        for (k in listOf(name) + ancestors(name)) (classOf[k] ?: continue).let { d -> d.fields.firstOrNull { f -> !f.name.startsWith("\$") && (k != name || ps.none { it.name == f.name }) && !(byName[name]!!.groupValues[3] == "object" && k == name) }
+            ?.let { throw CompileError("@Serializable class $name: property $k.${it.name} is not a primary constructor property of $name, which is not supported") } }
         // `@SerialName("x")` on a property and `= default` values, read from the constructor's source text.
         val texts = ctorText(src, name)?.let { splitTop(it) } ?: emptyList()
         fun textOf(pn: String) = texts.firstOrNull { Regex("""(?:\bva[lr]\s+)?\b$pn\s*:""").containsMatchIn(it) }
-        fun key(pn: String) = textOf(pn)?.let { Regex("""@SerialName\(\s*"([^"]*)"\s*\)""").find(it)?.groupValues?.get(1) } ?: pn
+        fun key(pn: String) = textOf(pn)?.let { SERIAL_NAME.find(it)?.groupValues?.get(1) } ?: pn
         fun default(pn: String): String? = textOf(pn)?.let { t -> var d = 0; var at = -1
             for ((i, ch) in t.withIndex()) { when (ch) { '(', '<', '[', '{' -> d++; ')', '>', ']', '}' -> d--; '=' -> if (d == 0 && at < 0) at = i } }
             if (at < 0) null else t.substring(at + 1).trim() }
-        val encs = ps.joinToString("") { "b.put(\"${key(it.name)}\", ${enc(it.type, "value." + it.name)}); " }
+        val defaults = ps.map { default(it.name) }
+        // A default may use the parameters before it: they are locals of the same names.
+        val used = ps.indices.filter { i -> defaults.any { d -> d != null && Regex("""\b${ps[i].name}\b""").containsMatchIn(d) } }.toSet()
+        val encs = ps.indices.joinToString("") { i ->
+            val p = ps[i]; val put = "kxB.put(\"${key(p.name)}\", ${enc(p.type, "value." + p.name)}); "
+            (if (i in used) "val ${p.name}: ${ty(p.type)} = value.${p.name}; " else "") +
+                (defaults[i]?.let { "val kxD$i: ${ty(p.type)} = $it; if (value.${p.name} != kxD$i) $put" } ?: put) }
         // Decoded into locals first: a throwing decoder inside a constructor argument list would leak the
         // already evaluated arguments. A missing key takes the property's default.
-        val decs = ps.withIndex().joinToString("") { (i, p) ->
-            val k = key(p.name); val d = default(p.name)
-            if (d == null) "val p$i = ${dec(p.type, "o.get(\"$k\")", k)}; "
-            else "val p$i: ${ty(p.type)} = if (o.get(\"$k\") == null) ($d) else ${dec(p.type, "o.get(\"$k\")", k)}; " }
-        val args = ps.indices.joinToString(", ") { "p$it" }
-        gen.append("class ${name}_KxSerializer : KSerializer<$name> {\n" +
-            "    override fun serialize(value: $name): JsonElement { val b = JsonObjectBuilder(); $encs; return b.build() }\n" +
-            "    override fun deserialize(element: JsonElement): $name { val o = kxObj(element, \"$name\"); $decs return $name($args) }\n}\n")
-        gen.append("val ${name}_kxSerializer: KSerializer<$name> = ${name}_KxSerializer()\n")
+        fun local(i: Int) = if (i in used) ps[i].name else "kxP$i"
+        val decs = ps.indices.joinToString("") { i ->
+            val p = ps[i]; val k = key(p.name); val d = defaults[i]; val v = dec(p.type, "kxO.get(\"$k\")", k)
+            "val ${local(i)}: ${ty(p.type)} = " + (if (d == null) "$v; " else "if (kxO.get(\"$k\") == null) ($d) else $v; ") }
+        val known = if (ps.isEmpty()) "throw kxUnknownKey(k)" else "if (" + ps.joinToString(" && ") { "k != \"${key(it.name)}\"" } + ") throw kxUnknownKey(k)"
+        val made = if (byName.getValue(name).groupValues[3] == "object") name else "$name(${ps.indices.joinToString(", ") { local(it) }})"
+        serializer(name, "val kxB = JsonObjectBuilder(); ${encs}return kxB.build()",
+            "val kxO = kxObj(element, \"$name\"); for (k in kxO.keys) { $known }; ${decs}return $made")
     }
     return rewriteSerializerRefs(toks, names.toSet()) to gen.toString()
 }
 
-/** `X.serializer()` -> `X_kxSerializer`; `decodeFromString<X>(` / `encodeToString<X>(` -> `...(X_kxSerializer, `. */
+/**
+ * `X.serializer()` -> `X_kxSerializer`; `decodeFromString<X>(` / `encodeToString<X>(` -> `...(X_kxSerializer, `.
+ * `X` may be qualified (`Outer.X`): nested classes are known by their simple names.
+ */
 private fun rewriteSerializerRefs(toks: List<Tok>, names: Set<String>): List<Tok> {
-    fun op(t: Tok, s: String) = t.k == K.OP && t.s == s
-    fun id(t: Tok, s: String) = t.k == K.ID && t.s == s
+    fun op(i: Int, s: String) = i < toks.size && toks[i].k == K.OP && toks[i].s == s
+    fun id(i: Int, s: String) = i < toks.size && toks[i].k == K.ID && toks[i].s == s
+    /** The index of the last name of the class reference `A.B.X` at [i], or -1 if it is not one of [names]. */
+    fun classRef(i: Int): Int {
+        if (i >= toks.size || toks[i].k != K.ID) return -1
+        var j = i
+        while (op(j + 1, ".") && j + 2 < toks.size && toks[j + 2].k == K.ID && toks[j + 2].s != "serializer") j += 2
+        return if (toks[j].s in names) j else -1
+    }
     val out = ArrayList<Tok>(toks.size)
     var i = 0
     while (i < toks.size) {
         val t = toks[i]
-        if (t.k == K.ID && t.s in names && i + 4 < toks.size && op(toks[i + 1], ".") && id(toks[i + 2], "serializer") &&
-            op(toks[i + 3], "(") && op(toks[i + 4], ")") && !(i > 0 && op(toks[i - 1], "::"))) {
-            out.add(Tok(K.ID, "${t.s}_kxSerializer", t.line)); i += 5; continue
+        val c = if (i > 0 && (op(i - 1, "::") || op(i - 1, "."))) -1 else classRef(i)
+        if (c >= 0 && op(c + 1, ".") && id(c + 2, "serializer") && op(c + 3, "(") && op(c + 4, ")")) {
+            out.add(Tok(K.ID, "${toks[c].s}_kxSerializer", t.line)); i = c + 5; continue
         }
-        if ((id(t, "decodeFromString") || id(t, "encodeToString")) && i + 4 < toks.size && op(toks[i + 1], "<") &&
-            toks[i + 2].k == K.ID && toks[i + 2].s in names && op(toks[i + 3], ">") && op(toks[i + 4], "(")) {
-            val l = toks[i + 2].line
-            out.add(t); out.add(Tok(K.OP, "(", l)); out.add(Tok(K.ID, "${toks[i + 2].s}_kxSerializer", l)); out.add(Tok(K.OP, ",", l))
-            i += 5; continue
+        if ((id(i, "decodeFromString") || id(i, "encodeToString")) && op(i + 1, "<")) {
+            val x = classRef(i + 2)
+            if (x >= 0 && op(x + 1, ">") && op(x + 2, "(")) {
+                val l = toks[x].line
+                out.add(t); out.add(Tok(K.OP, "(", l)); out.add(Tok(K.ID, "${toks[x].s}_kxSerializer", l)); out.add(Tok(K.OP, ",", l))
+                i = x + 3; continue
+            }
         }
         out.add(t); i++
     }

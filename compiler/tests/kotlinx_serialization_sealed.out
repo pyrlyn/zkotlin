@@ -1,0 +1,11 @@
+{"title":"d","shapes":[{"type":"circle","radius":2},{"type":"Rect","w":3},{"type":"empty"}],"main":{"type":"Rect","w":1,"h":5,"label":"r"},"named":{"c":{"type":"circle","radius":1}}}
+d [12, 6, 0] Rect(w=1, h=5, label=r) true
+true
+{"type":"circle","radius":7}
+{"radius":7}
+{"type":"click","x":4,"on":{"type":"Rect","w":6,"h":7}}
+true
+{"type":"Event.Key","code":9}
+Circle(radius=5)
+unknown type
+no type

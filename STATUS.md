@@ -114,7 +114,7 @@ Kernel time ns (in-process clock), peak RSS (`/usr/bin/time -l`), CPU % = (user+
   route child failures to the handler. Low-level `kotlin.coroutines`: `Continuation`, `resume`/`resumeWithException`,
   `suspendCoroutine`, `startCoroutine`/`createCoroutine` (also with a receiver). Suspend calls are only
   allowed in suspend functions/lambdas (and in lambdas the compiler inlines, e.g. `forEach`). Serialization: `@Serializable`
-  classes (Int/Long/Double/Boolean/String, nested @Serializable, `List<T>`, `Map<K, V>`, nullable) with `X.serializer()`,
+  classes (Int/Long/Double/Boolean/String, nested @Serializable, sealed hierarchies, enums, `List<T>`, `Map<K, V>`, nullable) with `X.serializer()`,
   `Json.encodeToString/decodeFromString(serializer, ...)`, `parseToJsonElement` and the `JsonElement` tree.
 - Not yet: user generics, function types and general lambdas, inheritance from classes (open/abstract/sealed), objects and
   companions, enums, inline/value classes, extension and operator functions, default/named arguments, exceptions,

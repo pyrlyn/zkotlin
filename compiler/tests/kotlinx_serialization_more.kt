@@ -1,6 +1,5 @@
 // @Serializable: enums by name, @SerialName, default values for missing keys, nested lists, reified decodeFromString<T>.
-import kotlinx.serialization.Serializable
-import kotlinx.serialization.SerialName
+import kotlinx.serialization.*
 import kotlinx.serialization.json.*
 
 @Serializable
