@@ -181,9 +181,9 @@ class NativeBackend(internal val prog: Program, internal val genericClasses: Map
         if ("Any" !in ifaces || tn == "Any" || tn.startsWith("\$Fn") || tn.startsWith("AnyBox")) return false
         return overriddenBelowMemo.getOrPut(tn to n) {
             fun has(c: ClassInfo) = c.methods.containsKey(n) || (n == "equals" && "\$equals" in c.methods) || classDecls[c.name]?.isValue == true
-            if (t is Ty.Cls) { if (tn.substringBefore('$') in genericClasses || classDecls[tn]?.enumEntries != null || has(classes.getValue(tn))) return@getOrPut false }
+            if (t is Ty.Cls) { if (classDecls[tn]?.enumEntries != null || has(classes.getValue(tn))) return@getOrPut false }
             else if (n != "equals" && ifaces[tn]?.methods?.containsKey(n) == true) return@getOrPut false
-            classes.values.any { c -> c.name != tn && c.name.substringBefore('$') !in genericClasses && has(c) &&
+            classes.values.any { c -> c.name != tn && has(c) &&
                 (tn in c.ancestors || (listOf(c.name) + c.ancestors).any { a -> classes[a]?.supers?.contains(tn) == true }) }
         }
     }
@@ -196,27 +196,36 @@ class NativeBackend(internal val prog: Program, internal val genericClasses: Map
     /** Name of the `AnyBox*` class holding [t] as `Any`: primitives and strings ([boxName]), arrays and lists. */
     internal fun anyBoxName(t: Ty): String? = when (t) {
         is Ty.Arr -> t.toString()
-        is Ty.ListTy -> when (val el = t.elem) { is Ty.Cls, is Ty.Iface -> "List"; Ty.Str -> "ListString"; else -> boxName(el)?.takeIf { el !is Ty.Arr && el !is Ty.ListTy }?.let { "List$it" } }
+        is Ty.ListTy -> when (val el = t.elem) { is Ty.Cls, is Ty.Iface -> "List"; Ty.Str -> "ListString"; else -> boxName(el)?.let { "List$it" } ?: boxOf(t) }
+        is Ty.MapTy -> boxOf(t)
         else -> boxName(t)
+    }
+
+    /** The instance of the generic box `AnyBoxOf<T>` for [t] (without the prefix `AnyBox`). */
+    private fun boxOf(t: Ty): String? {
+        if ("AnyBoxOf" !in genericClasses) return null
+        val ref = listOf(tyRef(t))
+        instanceTy("AnyBoxOf", ref)
+        return mangle("AnyBoxOf", ref).removePrefix("AnyBox")
     }
 
     /** A value viewed as `Any`: objects as is, primitives and strings boxed into `AnyBox<T>` (owned). */
     internal fun toAny(v: Val, t: Ty): Val {
-        if (v.t is Ty.Cls && v.t.name.substringBefore('$') in genericClasses) fail("generic class ${v.t.name.substringBefore('$')} used as Any is not supported")
         // Kotlin compares callable references structurally; ours are distinct closures, so refuse them as Any.
         if (v.v in refVals) fail("callable references as Any are not supported")
         if (v.v == "null" || v.t is Ty.Cls || v.t is Ty.Iface || v.t is Ty.NBox) return Val(v.v, t, v.owned)
         val n = anyBoxName(v.t) ?: fail("${v.t} cannot be used as Any")
         // The list box holds `ArrayList<Any>`: the element type is erased (the list's own release function stays with it).
         val v = if (n == "List") Val(v.v, Ty.ListTy(Ty.Iface("Any")), v.owned) else v
-        val b = withTemps(listOf(v)) { (x) -> genNamedCall("AnyBox$n", CallE(NameE("AnyBox$n", line = line), emptyList(), listOf(x), null, line = line)) }
+        val b = if (n.startsWith("Of$")) withTemps(listOf(v)) { (x) -> genExpr(CallE(NameE("AnyBoxOf", line = line), listOf(tyRef(v.t)), listOf(x), null, line = line)) }
+        else withTemps(listOf(v)) { (x) -> genNamedCall("AnyBox$n", CallE(NameE("AnyBox$n", line = line), emptyList(), listOf(x), null, line = line)) }
         return Val(b.v, t, true)
     }
 
     /** The primitive or string inside an `AnyBox` (borrowed unless [v] is owned, then the box is released). */
     internal fun unbox(v: Val, target: Ty): Val {
         if (target == Ty.UnitV) return Val("false", Ty.UnitV)  // the Unit? sentinel
-        val ci = classes.getValue("AnyBox${anyBoxName(target)}")
+        val ci = classes["AnyBox${anyBoxName(target)}"] ?: return Val("undef", target)  // requested for the next pass
         val x = Val(emitT("load ${target.llvm}, ptr ${emitT("getelementptr ${ci.llType}, ptr ${v.v}, i32 0, i32 2")}"), target)
         if (!v.owned) return x
         if (target.isRef) retain(x.v, target)
@@ -1427,7 +1436,7 @@ class NativeBackend(internal val prog: Program, internal val genericClasses: Map
         line = s.line
         when (s) {
             is VarS -> {
-                val v0 = if (s.type != null) argFor(s.init, resolve(s.type), true) else genArg(s.init)
+                val v0 = usedValue(if (s.type != null) argFor(s.init, resolve(s.type), true) else genArg(s.init))
                 if (v0.t == Ty.Nothing) return
                 // `val r = unitCall()`: a Unit local holds the `Unit$V` value.
                 val t = (s.type?.let { resolve(it) } ?: v0.t).let { if (it == Ty.Unit) Ty.UnitV else it }
@@ -2161,8 +2170,9 @@ class NativeBackend(internal val prog: Program, internal val genericClasses: Map
         }
         if (exhaustive && typed.any { it.first.t != t }) commonIface(typed.map { it.first.t })?.let { t = it }
         if (exhaustive && res.size > 1 && res.none { it.first.v == "null" } && res.any { it.first.t != t } && "Any" in ifaces &&
-            res.all { (v, _) -> v.t is Ty.Cls || v.t is Ty.Iface || (v.t !is Ty.NBox && boxName(v.t) != null) } &&
+            res.all { (v, _) -> v.t is Ty.Cls || v.t is Ty.Iface || (v.t !is Ty.NBox && anyBoxName(v.t) != null) } &&
             !res.all { (v, _) -> (t is Ty.Iface || t is Ty.Cls) && (v.t == t || v.t is Ty.Cls) }) return mergeAsAny(res)
+        val mixed = exhaustive && "Any" !in ifaces && typed.none { it.first.t.llvm == "void" || it.first.t == Ty.UnitV } && typed.any { it.first.t != t }
         if (!exhaustive || t == Ty.Unit || res.any { it.first.t != t && !(it.first.v == "null" && t.llvm == "ptr") && !((t is Ty.Iface || t is Ty.Cls) && it.first.t is Ty.Cls) }) {
             val owned = res.filter { (v, _) -> v.t.isRef && v.owned }
             if (owned.isNotEmpty()) {
@@ -2176,12 +2186,16 @@ class NativeBackend(internal val prog: Program, internal val genericClasses: Map
                     startBlock(skip)
                 }
             }
-            return Val("", Ty.Unit)
+            return Val("", Ty.Unit).also { if (mixed) mixedJoin = it }
         }
         if (res.size == 1) return res[0].first
         val phi = emitT("phi ${t.llvm} " + res.joinToString(", ") { "[ ${it.first.v}, %${it.second} ]" })
         return Val(phi, t, t.isRef)
     }
+
+    /** The last `if`/`when` whose branches have different types in a program without `Any`: an error only if the value is used. */
+    internal var mixedJoin: Val? = null
+    internal fun usedValue(v: Val): Val { if (v === mixedJoin) throw NeedAny(); return v }
 
     /**
      * Branches of different types (e.g. `String` and `Long`) joined as `Any`: one phi per branch type (undef from the
@@ -2404,7 +2418,7 @@ class NativeBackend(internal val prog: Program, internal val genericClasses: Map
                 emit("call void @${prefix}str($lead ptr ${cstr(")")})")
             }
             v.t is Ty.Cls -> emit("call void @${prefix}str($lead ptr ${cstr(v.t.name + "@obj")})")
-            v.t == Ty.Unit || v.t == Ty.UnitV -> emit("call void @${prefix}str($lead ptr ${cstr("kotlin.Unit")})")
+            v.t == Ty.Unit || v.t == Ty.UnitV -> { usedValue(v); emit("call void @${prefix}str($lead ptr ${cstr("kotlin.Unit")})") }
             else -> fail("cannot convert ${v.t} to string")
         }
         releaseIfOwned(v)

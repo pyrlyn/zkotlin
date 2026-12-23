@@ -460,6 +460,7 @@ class HashSet<T>() {
     fun clear() { items.clear() }
     fun toList(): ArrayList<T> { val r = ArrayList<T>(); for (x in items) r.add(x); return r }
     fun first(): T = items.first()
+    override fun hashCode(): Int { var h = 0; for (x in items) h += x.hashCode(); return h }
     fun equals(o: HashSet<T>): Boolean { if (o.size != size) return false; for (x in items) if (!o.contains(x)) return false; return true }
     operator fun iterator() = items.iterator()
     override fun toString(): String = "${'$'}items"
@@ -1064,6 +1065,14 @@ fun withPrelude(src: String, p: Program): Program {
 
 /** Primitive types that are boxed (into `AnyBox<T>` classes) when used as `Any`. */
 val ANY_BOXED = listOf("Int", "Long", "Double", "Float", "Boolean", "Char", "String", "UInt", "ULong", "Byte")
+/** Maps, lists of lists and other values without a box of their own as `Any`. */
+private const val ANY_BOX_OF = """
+class AnyBoxOf<T>(val v: T) {
+    override fun toString(): String = "" + v
+    override fun equals(other: Any?): Boolean = other is AnyBoxOf<T> && v == other.v
+    override fun hashCode(): Int = v.hashCode()
+}
+"""
 /** Primitive arrays as `Any` (boxed; equality is identity, as in Kotlin). */
 val ANY_BOXED_ARRAYS = listOf("IntArray", "LongArray", "DoubleArray", "FloatArray", "BooleanArray", "CharArray", "UIntArray", "ULongArray", "ByteArray")
 // Nullable primitives (`Int?`) and safe calls (`a?.x` may yield one) are boxed like `Any`.
@@ -1084,7 +1093,7 @@ fun withAny(src: String, p: Program): Program {
     // Lists (and `Array<T>`, also a list here) as `Any`: a box per primitive/String element type, and one for lists of
 // objects with the element type erased (as on the JVM).
     val boxes = (ANY_BOXED + ANY_BOXED_ARRAYS).joinToString("\n") { "class AnyBox$it(val v: $it)" } + "\nclass AnyBoxList(val v: ArrayList<Any>)\n" +
-        ANY_BOXED.joinToString("\n") { "class AnyBoxList$it(val v: ArrayList<$it>)" }
+        ANY_BOXED.joinToString("\n") { "class AnyBoxList$it(val v: ArrayList<$it>)" } + ANY_BOX_OF
     val lib0 = Parser(Lexer(boxes).lex()).program()
     val all = p.classes + lib0.classes
     val byName = all.associateBy { it.name }
@@ -1106,6 +1115,7 @@ fun withAny(src: String, p: Program): Program {
         has(c, "toString") -> sb.append("    if (x is `${c.name}`) return x.toString()\n")
         else -> sb.append("    if (x is `${c.name}`) return \"${c.name.substringAfterLast('$')}\"\n")
     }
+    for (b in listOf("") + ANY_BOXED) sb.append("    if (x is AnyBoxList$b) return \"\${x.v}\"\n")
     sb.append("    return \"Any\"\n}\n")
     sb.append("fun anyEquals__(a: Any?, b: Any?): Boolean {\n    if (a == null) return b == null\n    if (b == null) return false\n")
     for (b in ANY_BOXED) sb.append(if (b == "Double" || b == "Float") "    if (a is AnyBox$b) return b is AnyBox$b && a.v.compareTo(b.v) == 0\n" else "    if (a is AnyBox$b) return b is AnyBox$b && a.v == b.v\n")
@@ -1114,11 +1124,12 @@ fun withAny(src: String, p: Program): Program {
         c.isValue || c.methods.any { it.name == "\$equals" } -> sb.append("    if (a is `${c.name}`) return b is `${c.name}` && a == b\n")
     }
     for (b in ANY_BOXED_ARRAYS) sb.append("    if (a is AnyBox$b) return b is AnyBox$b && a.v === b.v\n")
-    for (b in listOf("") + ANY_BOXED) sb.append("    if (a is AnyBoxList$b) return b is AnyBoxList$b && a.v === b.v\n")
+    for (b in listOf("") + ANY_BOXED) sb.append("    if (a is AnyBoxList$b) return b is AnyBoxList$b && a.v == b.v\n")
     sb.append("    return false\n}\n")
     sb.append("fun anyHashCode__(x: Any?): Int {\n    if (x == null) return 0\n")
     for (b in ANY_BOXED) if (b != "UInt" && b != "ULong" && b != "Byte") sb.append("    if (x is AnyBox$b) return x.v.hashCode()\n")
     for (c in concrete) if (has(c, "hashCode") || c.methods.any { it.name == "\$equals" }) sb.append("    if (x is `${c.name}`) return x.hashCode()\n")
+    for (b in listOf("") + ANY_BOXED) sb.append("    if (x is AnyBoxList$b) return x.v.hashCode()\n")
     sb.append("    return 0\n}\n")
     // `Number` is `Any`; its conversions dispatch over the boxed numeric types.
     if (Regex("""\bNumber\b""").containsMatchIn(src)) for ((f, t) in listOf("Int" to "Int", "Long" to "Long", "Double" to "Double", "Float" to "Float", "Byte" to "Byte", "Short" to "Short")) {

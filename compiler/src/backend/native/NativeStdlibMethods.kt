@@ -604,7 +604,7 @@ internal fun NativeBackend.listLambda(r: Val, t: Ty.ListTy, n: String, lam: Bloc
     }
     body.insert(initPos, init)
     return when (n) {
-        "map" -> { if (mapTy == Ty.Unit) fail("map lambda must return a value"); Val(res, Ty.ListTy(mapTy), true) }
+        "map" -> { if (mapTy == Ty.Unit && mixedJoin != null) throw NeedAny(); if (mapTy == Ty.Unit) fail("map lambda must return a value"); Val(res, Ty.ListTy(mapTy), true) }
         "filter" -> Val(res, t, true)
         "sumOf", "count" -> Val(emitT("load ${accTy.llvm}, ptr $acc"), accTy)
         else -> Val("", Ty.Unit)

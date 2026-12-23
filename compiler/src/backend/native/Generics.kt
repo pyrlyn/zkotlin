@@ -98,7 +98,7 @@ fun compileGenerics(p00: Program): String {
             val sa = IfaceSuperArgs.map[d.name] ?: return@map d
             InterfaceD(d.name, d.methods, d.line, d.typeParams, d.supers.map { s -> sa[s]?.let { ensure(s, it) } ?: s })
         }
-        val prog = Program(p0.funs, cls, plainIfaces + ifaceInst.values + extraIfaces.values, p0.globals, p0.companions)
+        val prog = Program(withAnyDispatch(p0.funs, inst.values), cls, plainIfaces + ifaceInst.values + extraIfaces.values, p0.globals, p0.companions)
         try {
             return NativeBackend(prog, generic, origin, genericIfaces).generate()
         } catch (n: NeedBatch) {
@@ -214,6 +214,30 @@ private fun boxCapturedVars(p: Program): Program {
     if (!used && !LiftedLocals.usesRef) return p
     val ref = ClassD("\$Ref", listOf(FieldD("v", TypeRef("T", emptyList(), false), true)), emptyList(), emptyList(), 0, typeParams = listOf("T"))
     return Program(funs, classes + ref, p.ifaces, globals, p.companions)
+}
+
+/** The `Any` functions ([withAny]) list the classes written in the program; adds the instances of generic classes. */
+private fun withAnyDispatch(funs: List<FunD>, instances: Collection<ClassD>): List<FunD> {
+    if (instances.isEmpty() || funs.none { it.name == "anyToString__" }) return funs
+    fun ClassD.data() = methods.any { it.name == "\$equals" }
+    fun ClassD.has(n: String) = methods.any { m -> m.name == n && (n != "equals" || m.params.singleOrNull()?.type?.name == "Any") && (n == "equals" || m.params.isEmpty()) }
+    fun cases(f: (ClassD) -> String?): List<S> {
+        val text = instances.mapNotNull(f).joinToString("\n")
+        return if (text.isEmpty()) emptyList() else Parser(Lexer("fun f(a: Any?, b: Any?): Any? {\n$text\n}").lex()).program().funs.single().body!!.stmts
+    }
+    return funs.map { f ->
+        val extra = when (f.name) {
+            "anyToString__" -> cases { c -> if (c.has("toString") || c.data()) "if (x is `${c.name}`) return x.toString()" else null }
+            "anyHashCode__" -> cases { c -> if (c.has("hashCode") || c.data()) "if (x is `${c.name}`) return x.hashCode()" else null }
+            "anyEquals__" -> cases { c ->
+                if (c.has("equals")) "if (a is `${c.name}`) return a.equals(b)"
+                else if (c.data() || c.methods.any { it.name == "equals" }) "if (a is `${c.name}`) return b is `${c.name}` && a == b" else null }
+            else -> emptyList()
+        }
+        val body = f.body
+        if (extra.isEmpty() || body == null) f
+        else FunD(f.name, f.params, f.ret, Block(body.stmts.dropLast(1) + extra + body.stmts.last(), body.params, body.paramTypes), f.exprBody, f.line, f.typeParams, f.recv, isSuspend = f.isSuspend)
+    }
 }
 
 /** A function type written as a supertype (`class A : Int.() -> String`), see Parser.fnSuper. */

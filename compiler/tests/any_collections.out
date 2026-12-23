@@ -1,0 +1,42 @@
+[1, 2]
+[a, b]
+{a=1, b=2}
+[1, 2]
+[[1], [2, 3]]
+{1=[x]}
+(1, [2])
+(1, a)
+(1, 2.5, c)
+P(v=x, n=1)
+Plain<[1]>
+[P(v=1, n=2), P(v=3, n=4)]
+Node(l=Leaf(v=1), r=Node(l=Leaf(v=2), r=Leaf(v=3)))
+[]
+null
+[1, null]
+[[1], a, {1=2}, 3, null, (c, true)]
+6
+listlistmapsetpairstringintotherlist
+true
+false
+false
+true
+true
+true
+false
+true
+true
+true
+true
+true
+3
+true
+(a, 1){k=5}
+{list=[1], map={1=2}, n=1}
+true
+1
+[1]
+[x, 1]
+2
+[1, 2] {k=5} (a, 1)
+1, [2]

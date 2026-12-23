@@ -39,7 +39,9 @@ internal fun NativeBackend.isCheck(v: Val, t: TypeRef): String {
     if (isAny(v.t) && target is Ty.Iface && target.name.substringBefore('$') == "Comparable") fail("Any as Comparable is not supported")
     if (isAny(v.t) && target != null && target !is Ty.Cls && target !is Ty.Iface && anyBoxName(target) == null) fail("type check of Any against $target is not supported")
     val boxed = if (isAny(v.t)) target?.let { anyBoxName(it) } else null
-    val special = if (isAny(v.t) && t.name in LISTY && (star || target is Ty.ListTy)) (if (target is Ty.ListTy) listOfNotNull(anyBoxName(target)?.let { "AnyBox$it" }) else (listOf("") + ANY_BOXED).map { "AnyBoxList$it" })
+    val special = if (isAny(v.t) && t.name in LISTY && (star || target is Ty.ListTy)) (if (target is Ty.ListTy) listOfNotNull(anyBoxName(target)?.let { "AnyBox$it" }) else (listOf("") + ANY_BOXED).map { "AnyBoxList$it" } + classes.keys.filter { it.startsWith("AnyBoxOf\$ArrayList") })
+    else if (isAny(v.t) && star && t.name in setOf("Map", "MutableMap", "HashMap", "LinkedHashMap")) classes.keys.filter { it.startsWith("AnyBoxOf\$HashMap") }
+    else if (isAny(v.t) && star && t.name in setOf("Set", "MutableSet", "LinkedHashSet")) instanceClasses("HashSet", true)
     else if (target == null && !star) when (t.name) {
         "Number" -> if (isAny(v.t)) listOf("Int", "Long", "Double", "Float", "Byte", "UInt", "ULong").map { "AnyBox$it" } else emptyList()
         "CharSequence" -> if (isAny(v.t)) listOf("AnyBoxString") else emptyList()
@@ -98,6 +100,10 @@ internal fun NativeBackend.doubleBits(v0: Val): String {
 }
 
 internal fun NativeBackend.genAs(e0: AsE): Val {
+    // `(x as Any) as X<*>` is `x as X<*>`, which keeps the static type arguments of `x`.
+    (e0.e as? AsE)?.let { inner ->
+        if (e0.type.args.any { it.name == "*" } && inner.type.name == "Any" && !inner.type.nullable && !inner.safe) return genAs(AsE(inner.e, e0.type, e0.safe, line = e0.line))
+    }
     // `x as T` with an unbounded type parameter (implicit bound `Any?`) is unchecked: a null passes through.
     val e = if (instLine >= 0 && e0.type.name in tenv && !e0.type.nullable && !e0.safe && "$instLine:${e0.type.name}" in TypeParamBounds.unbounded)
         AsE(e0.e, TypeRef(e0.type.name, e0.type.args, true), false, line = e0.line) else e0
@@ -112,7 +118,7 @@ internal fun NativeBackend.genAs(e0: AsE): Val {
         }
     }
     val v = genExpr(e.e)
-    if (e.type.name == "Any" && "Any" in ifaces && (anyBoxName(v.t) != null || v.t is Ty.Iface || v.t is Ty.Cls && v.t.name.substringBefore('$') !in genericClasses))
+    if (e.type.name == "Any" && "Any" in ifaces && (anyBoxName(v.t) != null || v.t is Ty.Iface || v.t is Ty.Cls))
         // `x as Any` of a reference that may be null at run time (an unchecked `T` result): NullPointerException.
         return coerce(if (!e.type.nullable && !e.safe && v.t.llvm == "ptr" && v.v != "null") genNonNull(v) else v, Ty.Iface("Any"))
     if (e.type.name == "Number" && !isAny(v.t) && !v.t.isNum) fail("cast to Number is not supported")
