@@ -278,6 +278,42 @@ internal fun NativeBackend.dataMethod(r: Val, n: String, e: CallE): Val? {
     return null
 }
 
+/** Is [t] the library's set or deque? */
+internal fun NativeBackend.isLibCollection(t: Ty?): Boolean =
+    t is Ty.Cls && instOrigin[t.name]?.first.let { (it == "HashSet" || it == "ArrayDeque") && it in compilationContext.libClasses }
+
+/** Library collections other than lists that have `toList()`: sets, ranges, deques. */
+internal fun NativeBackend.copiesToList(t: Ty?) = t is Ty.Cls && (t.name in compilationContext.libClasses || instOrigin[t.name]?.first in compilationContext.libClasses) && hasMember(t, "toList")
+
+/** `list + x` and `list - x` for an element or a collection [arg]. */
+private fun NativeBackend.listOperator(r: Val, t: Ty.ListTy, n: String, arg: E): Val {
+    val at = probeType(arg)
+    val all = at is Ty.ListTy || at is Ty.Arr || copiesToList(at)
+    if (all && at == t.elem) fail("'$n' of a list of collections with a collection of its element type is not supported")
+    val name = (if (n == "plus") "kxListPlus" else "kxListMinus") + if (all) "All" else ""
+    val x = if (all && at !is Ty.ListTy) CallE(MemberE(arg, "toList", false, line = line), emptyList(), emptyList(), null, line = line) else arg
+    return method(r, name, CallE(NameE(name, line = line), emptyList(), listOf(x), null, line = line))
+}
+
+/** The library declares collection parameters as lists: `list.addAll(set)` passes `set.toList()`. Null if no argument needs it. */
+private fun NativeBackend.listArgs(t: Ty, n: String, e: CallE): CallE? {
+    if (e.args.isEmpty() || e.args.any { it is NamedE }) return null
+    val lib = compilationContext.libFuns
+    val params = if (hasMember(t, n)) {
+        if (!copiesToList(t)) return null
+        classDecls[(t as Ty.Cls).name]?.methods?.firstOrNull { it.name == n }?.params
+    } else (extFuns["kxa${allArgs(e).size}_$n"].orEmpty() + extFuns[n].orEmpty()).firstOrNull { it.name in lib && extMatches(t, it.params[0].type, it.typeParams) }?.params?.drop(1)
+        ?: extFuns[n]?.firstOrNull { it.name in lib && n in COLLECTION_FUN_NAMES }?.params?.drop(1)
+    if (params == null || params.any { it.vararg }) return null
+    var changed = false
+    val args = e.args.mapIndexed { i, a ->
+        val pt = params.getOrNull(i)?.type
+        if (a is LambdaE || pt == null || pt.name !in setOf("ArrayList", "List") || probeType(a).let { it is Ty.Arr || copiesToList(it) || it == Ty.Str && t == Ty.Str }.not()) a
+        else { changed = true; CallE(MemberE(a, "toList", false, line = line), emptyList(), emptyList(), null, line = line) }
+    }
+    return if (changed) CallE(e.callee, e.typeArgs, args, e.lambda, line = line) else null
+}
+
 /** The text of the `StringBuilder` [r], which stays borrowed. */
 internal fun NativeBackend.sbText(r: Val) = Val(emitT("call ptr @rt_sb_tostring(ptr ${r.v})"), Ty.Str, true)
 
@@ -440,10 +476,19 @@ internal fun NativeBackend.method(r: Val, n: String, e0: CallE): Val {
         val limit = e0.args.firstOrNull { it is NamedE }?.let { (it as NamedE).e } ?: IntL(0, false, line = line)
         return method(r, "kxSplit", CallE(e0.callee, emptyList(), listOf(CallE(NameE("arrayListOf", line = line), emptyList(), delims, null, line = line), limit), null, line = line))
     }
+    // `list + x`, `list.plus(x)`.
+    if ((n == "plus" || n == "minus") && t is Ty.ListTy && e0.args.size == 1 && e0.args[0] !is NamedE && "kxListPlus" in extFuns &&
+        extFuns[n]?.any { extMatches(t, it.params[0].type, it.typeParams) } != true) return listOperator(r, t, n, e0.args[0])
+    // `set + collection`.
+    if ((n == "plus" || n == "minus") && e0.args.size == 1 && t is Ty.Cls && hasMember(t, "kxAll_$n") &&
+        probeType(e0.args[0])?.let { a -> (a is Ty.ListTy || a is Ty.Arr || copiesToList(a)) && a != instOrigin.getValue(t.name).second.singleOrNull()?.let { resolve(it) } } == true)
+        return method(r, "kxAll_$n", e0)
+    listArgs(t, n, e0)?.let { return method(r, n, it) }
     // `toString(16)`, `equals("a", ignoreCase = true)`: the library's overload with this number of arguments (Prelude.TEXT_FUNS).
-    extFuns["kxa${e0.args.size}_$n"]?.firstOrNull { f -> extMatches(t, f.params[0].type, f.typeParams) && f.name in compilationContext.libFuns &&
+    val argc = allArgs(e0).size
+    extFuns["kxa${argc}_$n"]?.firstOrNull { f -> extMatches(t, f.params[0].type, f.typeParams) && f.name in compilationContext.libFuns &&
         e0.args.all { a -> a !is NamedE || f.params.any { it.name == a.name } } }?.let {
-        return method(r, "kxa${e0.args.size}_$n", e0)
+        return method(r, "kxa${argc}_$n", e0)
     }
     // `first { }`, `any { }`, `joinToString { }`: the library's overload with a predicate or transform (Prelude.COLLECTION_FUNS).
     if (t is Ty.ListTy && "kxp_$n" in extFuns && !hasMember(t, n) && (e0.lambda != null || e0.args.lastOrNull()?.let { a -> (if (a is NamedE) a.e else a).let { it is LambdaE || it is UnE && it.op == UnOp.REF || probeType(it)?.let { x -> fnSig(x) } != null } } == true) &&
@@ -460,7 +505,7 @@ internal fun NativeBackend.method(r: Val, n: String, e0: CallE): Val {
     // The list functions of sets, ranges, primitive arrays, strings and maps work on a copy of the elements.
     if (n in COLLECTION_FUN_NAMES && "kxEntries" in extFuns && !hasMember(t, n) && !(n == "forEach" && t is Ty.MapTy)) {
         val copy = if (mapArgs(t) != null) "kxEntries" else "toList"
-        if (mapArgs(t) != null || t is Ty.Arr || t == Ty.Str || n != "reversed" && t is Ty.Cls && t.name in compilationContext.libClasses && hasMember(t, copy) || t is Ty.Cls && instOrigin[t.name]?.first == "HashSet" && "HashSet" in compilationContext.libClasses)
+        if (mapArgs(t) != null || t is Ty.Arr || t == Ty.Str || n != "reversed" && t is Ty.Cls && t.name in compilationContext.libClasses && hasMember(t, copy) || isLibCollection(t))
             return method(method(r, copy, CallE(MemberE((e0.callee as? MemberE)?.recv ?: e0.callee, copy, false, line = line), emptyList(), emptyList(), null, line = line)), n, e0)
     }
     // `x.p(args)` for a property `p` of function type with a getter (a class getter or an extension property): invoke its value.

@@ -1472,17 +1472,12 @@ class NativeBackend(internal val prog: Program, internal val genericClasses: Map
                 emit("store ${t.llvm} ${v.v}, ptr ${l.slot}")
             }
             is AssignS -> {
-                // `list += x` on a mutable list calls add (or addAll for a list): plusAssign.
-                if ((s.op == "+=" || s.op == "-=") && s.target is NameE) {
-                    val l = lookup(s.target.n)
-                    if (l != null && l.t is Ty.ListTy) {
-                        val vt = probeType(s.value)
-                        val am = if (s.op == "+=") "add" else "remove"
-                        if (vt is Ty.ListTy) {
-                            val x = "\$pa${tmpN++}"
-                            val add = ExprS(CallE(MemberE(s.target, am, false), emptyList(), listOf(NameE(x, line = s.line)), null, line = s.line), line = s.line)
-                            genStmt(ForS(x, s.value, Block(listOf(add)), line = s.line))
-                        } else releaseIfOwned(genExpr(CallE(MemberE(s.target, am, false), emptyList(), listOf(s.value), null, line = s.line)))
+                // `list += x` on a `val` calls add (or addAll for a collection): plusAssign. On a `var` it is `list = list + x`.
+                if ((s.op == "+=" || s.op == "-=") && s.target !is IndexE) {
+                    val lt = probeType(s.target)
+                    val isVar = (s.target is NameE || s.target is MemberE) && assignable(s.target)
+                    if ((lt is Ty.ListTy || isLibCollection(lt)) && !isVar) {
+                        addAssign(s, lt is Ty.ListTy)
                         return
                     }
                 }
@@ -1560,6 +1555,24 @@ class NativeBackend(internal val prog: Program, internal val genericClasses: Map
                 br(if (s.isBreak) le else lc)
             }
         }
+    }
+
+    /** `collection += x` and `collection -= x` that change the list or set in place; `x` is an element or a collection. */
+    private fun addAssign(s: AssignS, list: Boolean) {
+        val vt = probeType(s.value)
+        val add = s.op == "+="
+        val all = vt is Ty.ListTy || vt is Ty.Arr || copiesToList(vt)
+        releaseIfOwned(withTemps(listOf(genExpr(s.target))) { (target) ->
+            fun change(x: E) = CallE(MemberE(target, if (add) "add" else "remove", false, line = s.line), emptyList(), listOf(x), null, line = s.line)
+            if (!all) return@withTemps genExpr(change(s.value))
+            val x = "\$pa${tmpN++}"
+            // A copy, since the collection may be the target itself.
+            val from = if (vt is Ty.ListTy && "kxListCopy" in extFuns) CallE(MemberE(s.value, "kxListCopy", false, line = s.line), emptyList(), emptyList(), null, line = s.line) else s.value
+            val step = change(NameE(x, line = s.line))
+            // `list -= elements` removes every occurrence.
+            genStmt(ForS(x, from, Block(listOf(if (add || !list) ExprS(step, line = s.line) else WhileS(step, Block(emptyList()), line = s.line))), line = s.line))
+            Val("", Ty.Unit)
+        })
     }
 
     /** Is [target] a `var` (a local, a top-level or a member property)? */
@@ -3115,6 +3128,13 @@ class NativeBackend(internal val prog: Program, internal val genericClasses: Map
                 val fn = if (n.endsWith("sqrt")) "llvm.sqrt.f64" else "llvm.fabs.f64"
                 return Val(emitT("call double @$fn(double ${coerce(a, Ty.F64).v})"), Ty.F64)
             }
+            "ArrayDeque" -> if (e.args.size == 1 && "kxDequeOf" in funDecls) {
+                // `ArrayDeque(capacity)`, `ArrayDeque(elements)`.
+                val t = probeType(e.args[0])
+                if (t?.isInt == true) return genNamedCall(n, CallE(e.callee, e.typeArgs, emptyList(), null, line = line))
+                val list = if (t is Ty.ListTy) e.args[0] else CallE(MemberE(e.args[0], "toList", false, line = line), emptyList(), emptyList(), null, line = line)
+                return genNamedCall("kxDequeOf", CallE(NameE("kxDequeOf", line = line), e.typeArgs, listOf(list), null, line = line))
+            }
             "StringBuilder" -> {
                 if (e.args.size > 1) fail("StringBuilder expects at most one argument")
                 val sb = emitT("call ptr @rt_sb_new()")
@@ -3124,6 +3144,10 @@ class NativeBackend(internal val prog: Program, internal val genericClasses: Map
             "HashMap", "hashMapOf", "mutableMapOf", "LinkedHashMap", "linkedMapOf", "mapOf" -> {
                 // `mapOf(k to v, ...)`: the pairs are put in order; without type arguments the expected type or the pairs give them.
                 fun pair(a: E): Pair<E, E>? = (a as? CallE)?.takeIf { it.args.size == 1 && it.lambda == null && (it.callee as? MemberE)?.n == "to" }?.let { (it.callee as MemberE).recv to it.args[0] }
+                if ("kxMapOf" in funDecls && e.args.any { pair(it) == null }) {
+                    val list = CallE(NameE("arrayListOf", line = line), emptyList(), e.args, null, line = line)
+                    return genNamedCall("kxMapOf", CallE(NameE("kxMapOf", line = line), e.typeArgs, listOf(list), null, line = line))
+                }
                 val pairs = e.args.map { pair(it) ?: fail("$n arguments must be `key to value` pairs") }
                 val exp = expected.lastOrNull { it.first === e }?.second?.takeIf { mapArgs(it) != null }
                 if (e.typeArgs.size != 2 && pairs.isEmpty() && exp == null) fail("$n needs explicit key/value types, e.g. $n<Int, Long>()")
@@ -4922,6 +4946,7 @@ class NativeBackend(internal val prog: Program, internal val genericClasses: Map
             if (e.op in setOf(BinOp.LT, BinOp.GT, BinOp.LE, BinOp.GE)) return compare(e.op, method(a, "compareTo", opCall("compareTo", e.r)), Val("0", Ty.I32))
         }
         if (a.t is Ty.MapTy) OP_FUNS[e.op]?.let { return method(a, it, opCall(it, e.r)) }
+        if (a.t is Ty.ListTy && (e.op == BinOp.PLUS || e.op == BinOp.MINUS)) return OP_FUNS.getValue(e.op).let { method(a, it, opCall(it, e.r)) }
         // A nullable primitive has no built-in arithmetic, so an operator extension on it (`Int?.plus`) is the only candidate.
         if (a.t is Ty.NBox) OP_FUNS[e.op]?.let { n ->
             if (extFuns[n]?.any { it.params[0].type.nullable && extMatches(a.t, it.params[0].type, it.typeParams) } == true) return method(a, n, opCall(n, e.r))

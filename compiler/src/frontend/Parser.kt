@@ -20,7 +20,7 @@ class Parser(toks: List<Tok>) {
     /** Tokens padded with extra EOF tokens, so lookahead (`t[p + 1]`) at the end of an unclosed file is an error, not a crash. */
     private val t: List<Tok> = companionExtensions(if (toks.isNotEmpty() && toks.last().k == K.EOF) toks + List(8) { toks.last() } else toks)
     /** Names of `infix fun`s declared in the source (`a name b` parses as `a.name(b)`). */
-    private val userInfix: MutableSet<String> = hashSetOf("to").also { set ->
+    private val userInfix: MutableSet<String> = hashSetOf("to", "union", "intersect", "subtract", "zip").also { set ->
         for (i in t.indices) if (t[i].k == K.ID && t[i].s == "infix") {
             var j = i + 1
             while (j < t.size && !(t[j].k == K.OP && t[j].s == "(")) j++
