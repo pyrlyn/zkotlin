@@ -489,6 +489,103 @@ fun ULongProgression.withIndex(): ArrayList<IndexedValue<ULong>> { val r = Array
 """
 private val LIST_USE = Regex("""\.(indexOf|lastIndexOf|contains|remove|isEmpty|isNotEmpty|clear|first|last|firstOrNull|lastOrNull|withIndex|asSequence|forEachIndexed|indexOfFirst|indexOfLast|addAll|sort|sortDescending|sortBy|sortByDescending|sorted|sortedDescending|sortedBy|sortedByDescending)\(|-=|\bin\b""")
 
+/**
+ * Further list operations. `kxp_name` is the overload of `name` that takes a predicate or a transform; the backend picks
+ * it by the arguments. Other collections use these functions through `toList()` (NativeStdlibMethods.kt).
+ */
+const val COLLECTION_FUNS = """
+fun <T> ArrayList<T>.joinToString(separator: String = ", ", prefix: String = "", postfix: String = "", limit: Int = -1, truncated: String = "..."): String {
+    val sb = StringBuilder(); sb.append(prefix)
+    var i = 0
+    for (x in this) { if (i > 0) sb.append(separator); if (limit >= 0 && i >= limit) { sb.append(truncated); break }; sb.append("" + x); i++ }
+    sb.append(postfix); return sb.toString()
+}
+fun <T> ArrayList<T>.kxp_joinToString(separator: String = ", ", prefix: String = "", postfix: String = "", limit: Int = -1, truncated: String = "...", transform: (T) -> String): String {
+    val sb = StringBuilder(); sb.append(prefix)
+    var i = 0
+    for (x in this) { if (i > 0) sb.append(separator); if (limit >= 0 && i >= limit) { sb.append(truncated); break }; sb.append(transform(x)); i++ }
+    sb.append(postfix); return sb.toString()
+}
+fun <T> ArrayList<T>.any(): Boolean = size > 0
+fun <T> ArrayList<T>.kxp_any(predicate: (T) -> Boolean): Boolean { for (x in this) if (predicate(x)) return true; return false }
+fun <T> ArrayList<T>.all(predicate: (T) -> Boolean): Boolean { for (x in this) if (!predicate(x)) return false; return true }
+fun <T> ArrayList<T>.none(): Boolean = size == 0
+fun <T> ArrayList<T>.kxp_none(predicate: (T) -> Boolean): Boolean { for (x in this) if (predicate(x)) return false; return true }
+fun <T> ArrayList<T>.kxp_first(predicate: (T) -> Boolean): T { for (x in this) if (predicate(x)) return x; throw NoSuchElementException("Collection contains no element matching the predicate.") }
+fun <T> ArrayList<T>.kxp_last(predicate: (T) -> Boolean): T { var i = size - 1; while (i >= 0) { val x = get(i); if (predicate(x)) return x; i-- }; throw NoSuchElementException("List contains no element matching the predicate.") }
+fun <T> ArrayList<T>.kxp_firstOrNull(predicate: (T) -> Boolean): T? { for (x in this) if (predicate(x)) return x; return null }
+fun <T> ArrayList<T>.kxp_lastOrNull(predicate: (T) -> Boolean): T? { var i = size - 1; while (i >= 0) { val x = get(i); if (predicate(x)) return x; i-- }; return null }
+fun <T> ArrayList<T>.find(predicate: (T) -> Boolean): T? { for (x in this) if (predicate(x)) return x; return null }
+fun <T> ArrayList<T>.findLast(predicate: (T) -> Boolean): T? { var i = size - 1; while (i >= 0) { val x = get(i); if (predicate(x)) return x; i-- }; return null }
+fun <T> ArrayList<T>.single(): T { if (size == 0) throw NoSuchElementException("List is empty."); if (size > 1) throw IllegalArgumentException("List has more than one element."); return get(0) }
+fun <T> ArrayList<T>.singleOrNull(): T? = if (size == 1) get(0) else null
+fun <T> ArrayList<T>.getOrNull(index: Int): T? = if (index >= 0 && index < size) get(index) else null
+fun <T> ArrayList<T>.getOrElse(index: Int, defaultValue: (Int) -> T): T = if (index >= 0 && index < size) get(index) else defaultValue(index)
+fun <T, R> ArrayList<T>.fold(initial: R, operation: (R, T) -> R): R { var acc = initial; for (x in this) acc = operation(acc, x); return acc }
+fun <T> ArrayList<T>.reduce(operation: (T, T) -> T): T {
+    if (size == 0) throw UnsupportedOperationException("Empty collection can't be reduced.")
+    var acc = get(0); var i = 1
+    while (i < size) { acc = operation(acc, get(i)); i++ }
+    return acc
+}
+fun <T, R> ArrayList<T>.mapIndexed(transform: (Int, T) -> R): ArrayList<R> { val r = ArrayList<R>(); var i = 0; for (x in this) { r.add(transform(i, x)); i++ }; return r }
+fun <T> ArrayList<T>.filterIndexed(predicate: (Int, T) -> Boolean): ArrayList<T> { val r = ArrayList<T>(); var i = 0; for (x in this) { if (predicate(i, x)) r.add(x); i++ }; return r }
+fun <T> ArrayList<T>.filterNot(predicate: (T) -> Boolean): ArrayList<T> { val r = ArrayList<T>(); for (x in this) if (!predicate(x)) r.add(x); return r }
+fun <T, R> ArrayList<T>.flatMap(transform: (T) -> ArrayList<R>): ArrayList<R> { val r = ArrayList<R>(); for (x in this) for (y in transform(x)) r.add(y); return r }
+fun <T> ArrayList<ArrayList<T>>.flatten(): ArrayList<T> { val r = ArrayList<T>(); for (x in this) for (y in x) r.add(y); return r }
+fun <T> ArrayList<T>.onEach(action: (T) -> Unit): ArrayList<T> { for (x in this) action(x); return this }
+fun <T> ArrayList<T>.take(n: Int): ArrayList<T> { if (n < 0) throw IllegalArgumentException("Requested element count " + n + " is less than zero."); val r = ArrayList<T>(); var i = 0; while (i < n && i < size) { r.add(get(i)); i++ }; return r }
+fun <T> ArrayList<T>.drop(n: Int): ArrayList<T> { if (n < 0) throw IllegalArgumentException("Requested element count " + n + " is less than zero."); val r = ArrayList<T>(); var i = n; while (i < size) { r.add(get(i)); i++ }; return r }
+fun <T> ArrayList<T>.takeLast(n: Int): ArrayList<T> { if (n < 0) throw IllegalArgumentException("Requested element count " + n + " is less than zero."); return drop(if (size > n) size - n else 0) }
+fun <T> ArrayList<T>.dropLast(n: Int): ArrayList<T> { if (n < 0) throw IllegalArgumentException("Requested element count " + n + " is less than zero."); return take(if (size > n) size - n else 0) }
+fun <T> ArrayList<T>.takeWhile(predicate: (T) -> Boolean): ArrayList<T> { val r = ArrayList<T>(); for (x in this) { if (!predicate(x)) break; r.add(x) }; return r }
+fun <T> ArrayList<T>.dropWhile(predicate: (T) -> Boolean): ArrayList<T> { val r = ArrayList<T>(); var on = false; for (x in this) { if (!on && !predicate(x)) on = true; if (on) r.add(x) }; return r }
+fun <T> ArrayList<T>.subList(fromIndex: Int, toIndex: Int): ArrayList<T> {
+    if (fromIndex < 0) throw IndexOutOfBoundsException("fromIndex = " + fromIndex)
+    if (toIndex > size) throw IndexOutOfBoundsException("toIndex = " + toIndex)
+    if (fromIndex > toIndex) throw IllegalArgumentException("fromIndex(" + fromIndex + ") > toIndex(" + toIndex + ")")
+    val r = ArrayList<T>(); var i = fromIndex
+    while (i < toIndex) { r.add(get(i)); i++ }
+    return r
+}
+fun <T> ArrayList<T>.chunked(size: Int): ArrayList<ArrayList<T>> = windowed(size, size, true)
+fun <T> ArrayList<T>.windowed(size: Int, step: Int = 1, partialWindows: Boolean = false): ArrayList<ArrayList<T>> {
+    if (size <= 0 || step <= 0) throw IllegalArgumentException(if (size != step) "Both size " + size + " and step " + step + " must be greater than zero." else "size " + size + " must be greater than zero.")
+    val r = ArrayList<ArrayList<T>>(); val n = this.size; var i = 0
+    while (i < n && (partialWindows || i + size <= n)) {
+        val w = ArrayList<T>(); var j = i
+        while (j < i + size && j < n) { w.add(this.get(j)); j++ }
+        r.add(w); i += step
+    }
+    return r
+}
+fun <T> ArrayList<T>.partition(predicate: (T) -> Boolean): Pair<ArrayList<T>, ArrayList<T>> { val a = ArrayList<T>(); val b = ArrayList<T>(); for (x in this) if (predicate(x)) a.add(x) else b.add(x); return Pair(a, b) }
+fun <T> ArrayList<T>.distinct(): ArrayList<T> { val r = ArrayList<T>(); for (x in this) if (r.indexOf(x) < 0) r.add(x); return r }
+fun <T, K> ArrayList<T>.distinctBy(selector: (T) -> K): ArrayList<T> { val r = ArrayList<T>(); val ks = ArrayList<K>(); for (x in this) { val k = selector(x); if (ks.indexOf(k) < 0) { ks.add(k); r.add(x) } }; return r }
+fun <T, K> ArrayList<T>.groupBy(keySelector: (T) -> K): HashMap<K, ArrayList<T>> {
+    val m = HashMap<K, ArrayList<T>>()
+    for (x in this) { val k = keySelector(x); if (!m.containsKey(k)) m.put(k, ArrayList<T>()); m.get(k).add(x) }
+    return m
+}
+fun <T, K> ArrayList<T>.associateBy(keySelector: (T) -> K): HashMap<K, T> { val m = HashMap<K, T>(); for (x in this) m.put(keySelector(x), x); return m }
+fun <T, V> ArrayList<T>.associateWith(valueSelector: (T) -> V): HashMap<T, V> { val m = HashMap<T, V>(); for (x in this) m.put(x, valueSelector(x)); return m }
+fun <T, K, V> ArrayList<T>.associate(transform: (T) -> Pair<K, V>): HashMap<K, V> { val m = HashMap<K, V>(); for (x in this) { val p = transform(x); m.put(p.first, p.second) }; return m }
+fun <K, V> ArrayList<Pair<K, V>>.toMap(): HashMap<K, V> { val m = HashMap<K, V>(); for (p in this) m.put(p.first, p.second); return m }
+fun <T> ArrayList<T>.maxOrNull(): T? { if (size == 0) return null; var m = get(0); for (x in this) if (x > m) m = x; return m }
+fun <T> ArrayList<T>.minOrNull(): T? { if (size == 0) return null; var m = get(0); for (x in this) if (x < m) m = x; return m }
+fun <T> ArrayList<T>.max(): T { if (size == 0) throw NoSuchElementException(); var m = get(0); for (x in this) if (x > m) m = x; return m }
+fun <T> ArrayList<T>.min(): T { if (size == 0) throw NoSuchElementException(); var m = get(0); for (x in this) if (x < m) m = x; return m }
+fun <T, K> ArrayList<T>.maxBy(selector: (T) -> K): T { if (size == 0) throw NoSuchElementException(); var r = get(0); var m = selector(r); var i = 1; while (i < size) { val x = get(i); val k = selector(x); if (k > m) { m = k; r = x }; i++ }; return r }
+fun <T, K> ArrayList<T>.minBy(selector: (T) -> K): T { if (size == 0) throw NoSuchElementException(); var r = get(0); var m = selector(r); var i = 1; while (i < size) { val x = get(i); val k = selector(x); if (k < m) { m = k; r = x }; i++ }; return r }
+fun <T, K> ArrayList<T>.maxByOrNull(selector: (T) -> K): T? = if (size == 0) null else maxBy(selector)
+fun <T, K> ArrayList<T>.minByOrNull(selector: (T) -> K): T? = if (size == 0) null else minBy(selector)
+fun <T, K> ArrayList<T>.maxOf(selector: (T) -> K): K { if (size == 0) throw NoSuchElementException(); var m = selector(get(0)); var i = 1; while (i < size) { val k = selector(get(i)); if (k > m) m = k; i++ }; return m }
+fun <T, K> ArrayList<T>.minOf(selector: (T) -> K): K { if (size == 0) throw NoSuchElementException(); var m = selector(get(0)); var i = 1; while (i < size) { val k = selector(get(i)); if (k < m) m = k; i++ }; return m }
+fun <T> ArrayList<T>.average(): Double { if (size == 0) return 0.0 / 0.0; var s = 0.0; for (x in this) s += x.toDouble(); return s / size }
+"""
+val COLLECTION_FUN_NAMES: Set<String> = Regex("""fun <[^>]*> ArrayList<.*?>\.(?:kxp_)?(\w+)\(""").findAll(COLLECTION_FUNS).map { it.groupValues[1] }.toSet()
+private val COLLECTION_FUNS_USE = Regex("""\.(${COLLECTION_FUN_NAMES.joinToString("|")})\s*[({]""")
+
 /** `indices` / `lastIndex` of lists, arrays and strings as extension properties. */
 const val INDICES = """
 val <T> ArrayList<T>.indices: IntRange get() = IntRange(0, size - 1)
@@ -926,12 +1023,12 @@ fun <T : Any> CPointer.asStableRef(): StableRef<T> = StableRef<T>(this)
 private val ARC_REFS_USE = Regex("""\bWeakReference\b|\bStableRef\b|\bstableRefOf\b|\basStableRef\b""")
 
 fun withPrelude(src: String, p: Program): Program {
-    val idx = INDICES_USE.containsMatchIn(src); val ranges = idx || RANGE_USE.containsMatchIn(src); val result = RESULT_USE.containsMatchIn(src) || COROUTINES_USE.containsMatchIn(src); val strx = STRING_EXT_USE.containsMatchIn(src) || STRING_FORMAT_USE.containsMatchIn(src); val exc = result || STRING_FORMAT_USE.containsMatchIn(src) || MAP_GET_VALUE_USE.containsMatchIn(src) || PROPERTIES_USE.containsMatchIn(src) || COROUTINES_USE.containsMatchIn(src) || SERIALIZATION_USE.containsMatchIn(src) || EXC_USE.containsMatchIn(src); val zip = ZIP_USE.containsMatchIn(src); val sets = SETS_USE.containsMatchIn(src); val pairs = zip || PAIR_USE.containsMatchIn(src)
-    val cmp = COMPARABLE_USE.containsMatchIn(src); val arrx = sets || ARRAY_EXT_USE.containsMatchIn(src); val lists = arrx || LIST_USE.containsMatchIn(src); val linit = LIST_INIT_USE.containsMatchIn(src); val scope = COROUTINES_USE.containsMatchIn(src) || SCOPE_USE.containsMatchIn(src); val aon = ARRAY_OF_NULLS_USE.containsMatchIn(src); val amore = ARRAY_MORE_USE.containsMatchIn(src); val lz = LAZY_USE.containsMatchIn(src); val anyObj = ANY_OBJ_USE.containsMatchIn(src); val mm = MIN_MAX_USE.containsMatchIn(src); val el = EMPTY_LIST_USE.containsMatchIn(src); val mmod = MEMORY_MODEL_USE.containsMatchIn(src); val kcls = KCLASS_USE.containsMatchIn(src)
-    val coro = COROUTINES_USE.containsMatchIn(src); val ser = SERIALIZATION_USE.containsMatchIn(src); val bytes = BYTES_USE.containsMatchIn(src); val strm = STRING_MORE_USE.containsMatchIn(src); val fmt = STRING_FORMAT_USE.containsMatchIn(src); val mgv = MAP_GET_VALUE_USE.containsMatchIn(src); val props = PROPERTIES_USE.containsMatchIn(src)
+    val idx = INDICES_USE.containsMatchIn(src); val ranges = idx || RANGE_USE.containsMatchIn(src); val result = RESULT_USE.containsMatchIn(src) || COROUTINES_USE.containsMatchIn(src); val strx = STRING_EXT_USE.containsMatchIn(src) || STRING_FORMAT_USE.containsMatchIn(src); val exc = result || STRING_FORMAT_USE.containsMatchIn(src) || MAP_GET_VALUE_USE.containsMatchIn(src) || PROPERTIES_USE.containsMatchIn(src) || COLLECTION_FUNS_USE.containsMatchIn(src) || COROUTINES_USE.containsMatchIn(src) || SERIALIZATION_USE.containsMatchIn(src) || EXC_USE.containsMatchIn(src); val zip = ZIP_USE.containsMatchIn(src); val sets = SETS_USE.containsMatchIn(src); val pairs = zip || COLLECTION_FUNS_USE.containsMatchIn(src) || PAIR_USE.containsMatchIn(src)
+    val cmp = COMPARABLE_USE.containsMatchIn(src); val arrx = sets || COLLECTION_FUNS_USE.containsMatchIn(src) || ARRAY_EXT_USE.containsMatchIn(src); val lists = arrx || LIST_USE.containsMatchIn(src); val linit = LIST_INIT_USE.containsMatchIn(src); val scope = COROUTINES_USE.containsMatchIn(src) || SCOPE_USE.containsMatchIn(src); val aon = ARRAY_OF_NULLS_USE.containsMatchIn(src); val amore = ARRAY_MORE_USE.containsMatchIn(src); val lz = LAZY_USE.containsMatchIn(src); val anyObj = ANY_OBJ_USE.containsMatchIn(src); val mm = MIN_MAX_USE.containsMatchIn(src); val el = EMPTY_LIST_USE.containsMatchIn(src); val mmod = MEMORY_MODEL_USE.containsMatchIn(src); val kcls = KCLASS_USE.containsMatchIn(src)
+    val coro = COROUTINES_USE.containsMatchIn(src); val ser = SERIALIZATION_USE.containsMatchIn(src); val bytes = BYTES_USE.containsMatchIn(src); val strm = STRING_MORE_USE.containsMatchIn(src); val fmt = STRING_FORMAT_USE.containsMatchIn(src); val colls = COLLECTION_FUNS_USE.containsMatchIn(src); val mgv = MAP_GET_VALUE_USE.containsMatchIn(src); val props = PROPERTIES_USE.containsMatchIn(src)
     val arcRefs = ARC_REFS_USE.containsMatchIn(src)
-    if (!arcRefs && !mgv && !props && !fmt && !strm && !bytes && !strx && !coro && !ser && !sets && !arrx && !kcls && !ranges && !exc && !pairs && !cmp && !lists && !linit && !scope && !aon && !amore && !lz && !anyObj && !mm && !el && !mmod) return p
-    val text = (if (ranges) INT_PROGRESSION + LONG_PROGRESSION + CHAR_PROGRESSION + (if (UNSIGNED_USE.containsMatchIn(src)) UNSIGNED_PROGRESSION else "") else "") + (if (exc) EXCEPTION_CLASSES else "") + (if (result) RESULT else "") + (if (pairs) PAIRS else "") + (if (zip) ZIP_EXT else "") + (if (sets) SETS else "") + (if (cmp) COMPARABLE else "") + (if (lists) LIST_EXT else "") + (if (arrx) ARRAY_EXT else "") + (if (lists && ranges) RANGE_LIST_EXT + (if (UNSIGNED_USE.containsMatchIn(src)) UNSIGNED_RANGE_LIST_EXT else "") else "") + (if (idx) INDICES else "") + (if (linit) LIST_INIT else "") + (if (scope) SCOPE_FUNS else "") + (if (aon) ARRAY_OF_NULLS else "") + (if (amore) ARRAY_MORE else "") + (if (lz) LAZY else "") + (if (anyObj) ANY_OBJ else "") + (if (mm) MIN_MAX else "") + (if (el) EMPTY_LIST else "") + (if (mmod) MEMORY_MODEL else "") + (if (kcls) KCLASS else "") + (if (strx || strm) STRING_EXT else "") + (if (strm) STRING_MORE else "") + (if (fmt) STRING_FORMAT else "") + (if (mgv) MAP_GET_VALUE else "") + (if (props) PROPERTIES else "") + (if (strx && STRING_NULLABLE_USE.containsMatchIn(src)) STRING_NULLABLE else "") + (if (coro) KOTLINX_COROUTINES else "") + (if (ser) KOTLINX_SERIALIZATION else "") + (if (bytes) BYTES else "") + (if (arcRefs) ARC_REFS else "")
+    if (!arcRefs && !colls && !mgv && !props && !fmt && !strm && !bytes && !strx && !coro && !ser && !sets && !arrx && !kcls && !ranges && !exc && !pairs && !cmp && !lists && !linit && !scope && !aon && !amore && !lz && !anyObj && !mm && !el && !mmod) return p
+    val text = (if (ranges) INT_PROGRESSION + LONG_PROGRESSION + CHAR_PROGRESSION + (if (UNSIGNED_USE.containsMatchIn(src)) UNSIGNED_PROGRESSION else "") else "") + (if (exc) EXCEPTION_CLASSES else "") + (if (result) RESULT else "") + (if (pairs) PAIRS else "") + (if (zip) ZIP_EXT else "") + (if (sets) SETS else "") + (if (cmp) COMPARABLE else "") + (if (lists) LIST_EXT else "") + (if (arrx) ARRAY_EXT else "") + (if (lists && ranges) RANGE_LIST_EXT + (if (UNSIGNED_USE.containsMatchIn(src)) UNSIGNED_RANGE_LIST_EXT else "") else "") + (if (idx) INDICES else "") + (if (linit) LIST_INIT else "") + (if (scope) SCOPE_FUNS else "") + (if (aon) ARRAY_OF_NULLS else "") + (if (amore) ARRAY_MORE else "") + (if (lz) LAZY else "") + (if (anyObj) ANY_OBJ else "") + (if (mm) MIN_MAX else "") + (if (el) EMPTY_LIST else "") + (if (mmod) MEMORY_MODEL else "") + (if (kcls) KCLASS else "") + (if (strx || strm) STRING_EXT else "") + (if (strm) STRING_MORE else "") + (if (fmt) STRING_FORMAT else "") + (if (mgv) MAP_GET_VALUE else "") + (if (colls) COLLECTION_FUNS else "") + (if (props) PROPERTIES else "") + (if (strx && STRING_NULLABLE_USE.containsMatchIn(src)) STRING_NULLABLE else "") + (if (coro) KOTLINX_COROUTINES else "") + (if (ser) KOTLINX_SERIALIZATION else "") + (if (bytes) BYTES else "") + (if (arcRefs) ARC_REFS else "")
     val lib = Parser(Lexer(text).lex()).program()
     compilationContext.libClasses.addAll(lib.classes.map { it.name })
     compilationContext.libFuns.addAll(lib.funs.map { it.name })
@@ -947,7 +1044,7 @@ val ANY_BOXED_ARRAYS = listOf("IntArray", "LongArray", "DoubleArray", "FloatArra
 // Nullable primitives (`Int?`) and safe calls (`a?.x` may yield one) are boxed like `Any`.
 // A nullable type parameter (`T?`, short names) may be instantiated with a primitive, which is boxed too.
 // Channels and the flows built on them need it for `ChannelResult<T>.getOrNull()`.
-private val ANY_USE = Regex("""\bAny\b|\b(Int|Long|Double|Float|Boolean|Char|UInt|ULong|Byte|Short|UByte|UShort)\?|\?\.|\b[A-Z]\?|\bResult\b|\brunCatching\b|\bNumber\b|\.to(Int|Long)OrNull\(|\bkotlin\.coroutines\b|\bContinuation\b|\bkotlinx\.coroutines\.(channels|flow)\b|\bChannel<|\bflow(Of)?\s*[<{(]|\.format\(|\bK(Mutable)?Property|\bRead(Only|Write)Property\b|\bDelegates\b""")
+private val ANY_USE = Regex("""\bAny\b|\b(Int|Long|Double|Float|Boolean|Char|UInt|ULong|Byte|Short|UByte|UShort)\?|\?\.|\b[A-Z]\?|\bResult\b|\brunCatching\b|\bNumber\b|\.to(Int|Long)OrNull\(|\bkotlin\.coroutines\b|\bContinuation\b|\bkotlinx\.coroutines\.(channels|flow)\b|\bChannel<|\bflow(Of)?\s*[<{(]|\.format\(|OrNull\b|\.find(Last)?\b|\bK(Mutable)?Property|\bRead(Only|Write)Property\b|\bDelegates\b""")
 
 // Data classes behind an interface or a superclass: `==`, `hashCode` and `toString` dispatch on the dynamic type.
 private val DATA_DECL = Regex("""\bdata\s+(class|object)\b""")

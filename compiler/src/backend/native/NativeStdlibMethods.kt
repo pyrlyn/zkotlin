@@ -344,6 +344,10 @@ internal fun NativeBackend.method(r: Val, n: String, e0: CallE): Val {
         if (n == "inv" && e0.args.isEmpty())
             return withTemps(listOf(r)) { (x) -> genExpr(BinE(BinOp.XOR, x, UnE(UnOp.NEG, IntL(1, t == Ty.I64 || t == Ty.U64), line = line), line = line)) }
     }
+    // `first { }`, `any { }`, `joinToString { }`: the library's overload with a predicate or transform (Prelude.COLLECTION_FUNS).
+    if (t is Ty.ListTy && "kxp_$n" in extFuns && !hasMember(t, n) && (e0.lambda != null || e0.args.lastOrNull()?.let { a -> (if (a is NamedE) a.e else a).let { it is LambdaE || it is UnE && it.op == UnOp.REF || probeType(it)?.let { x -> fnSig(x) } != null } } == true) &&
+        extFuns[n].orEmpty().all { it.name in compilationContext.libFuns })
+        return method(r, "kxp_$n", CallE(e0.callee, e0.typeArgs, e0.args, e0.lambda, line = line))
     // The library's String functions take strings: a Char argument (`s.indexOf(',')`) is passed as a string.
     if (t == Ty.Str && n in CHAR_AS_STRING &&
         extFuns[n]?.firstOrNull { extMatches(t, it.params[0].type, it.typeParams) }?.let { it.name in compilationContext.libFuns && it.params.getOrNull(1)?.type?.name == "String" } == true &&
