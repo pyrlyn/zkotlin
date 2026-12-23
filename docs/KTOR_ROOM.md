@@ -56,7 +56,7 @@ code compiling; real Room needs KSP output plus multi-module compilation.
 
 ## Compiler work that unblocks both (priority)
 1. Multi-file / multi-module compilation with packages, imports and `internal`.
-2. Star projections, casts to generic types, generic `open` hierarchies with generic methods.
+2. Star projections, casts to generic types, overriding generic methods in class hierarchies.
 3. `expect`/`actual`.
 4. Compile-time `typeOf<T>()` / `KClass<T>` with type arguments.
 5. Non-blocking I/O integrated with the coroutine scheduler.
