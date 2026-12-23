@@ -331,8 +331,9 @@ class JvmBackend(private val ir: String, private val className: String, private 
 
     private fun translate(f: LFunc) {
         if (f.varargs) err("variadic function @${f.name} cannot be defined on the jvm target")
-        val code = try { FnGen(f, false).gen() } catch (e: BranchTooFar) { FnGen(f, true).gen() }
-        cb.method(ACC_PUBLIC or ACC_STATIC, jname[f.name]!!, desc(f.type), code)
+        // The branch offsets are known only when the method is finished, in `cb.method`.
+        fun emit(wide: Boolean) = cb.method(ACC_PUBLIC or ACC_STATIC, jname[f.name]!!, desc(f.type), FnGen(f, wide).gen())
+        try { emit(false) } catch (e: BranchTooFar) { emit(true) }
     }
 
     private inner class FnGen(val f: LFunc, wide: Boolean) {
