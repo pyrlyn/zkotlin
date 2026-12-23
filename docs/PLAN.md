@@ -105,7 +105,7 @@ Rule for every step: one change -> `compiler/test.sh` green, upstream 3093/3093,
 
 ### P4 - language and stdlib
 22. Real type inference instead of local builder-inference heuristics (accumulated debt). Done so far: `listOf`/`setOf`/`mapOf` of values of different types take the expected or the common type (golden `collections_mixed`).
-23. Done: `Set` (existed), `LinkedHashMap`/ordered maps, sorting, common String functions (also with `Char` arguments: `indexOf`, `contains`, `replace`, `split`, ...), `String.format` (golden `string_format`, output as on the JVM). Left: `Regex` (needs a regex engine in the runtime), lists and maps printed as `Any`.
+23. Done: `Set` (existed), `LinkedHashMap`/ordered maps, sorting, common String functions (also with `Char` arguments: `indexOf`, `contains`, `replace`, `split`, ...), `String.format` (golden `string_format`, output as on the JVM). List functions (`joinToString`, `fold`, `groupBy`, `chunked`, `partition`, `maxBy`, ...) also work on sets, ranges, primitive arrays, strings and maps (golden `collections_functions`, `collections_receivers`; other collections are copied to a list first). Left: `Regex` (needs a regex engine in the runtime), lists and maps printed as `Any`.
 24. Done: sealed/enum exhaustiveness; `inline`/`reified` `is T` works; `by lazy` works; delegates get a `KProperty` with the name, `by map`, `ReadOnlyProperty`/`ReadWriteProperty` and `Delegates.notNull/observable/vetoable` work (golden `delegates_property_name`).
 25. Done: [`--target=js`](js-target.md) emits JavaScript for Node.js and [`--target=jvm`](jvm.md) produces an executable JAR. [`--target=wasm`](usage.md#wasm-target) uses the native LLVM backend for wasm32-wasi.
 
