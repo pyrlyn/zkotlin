@@ -97,6 +97,62 @@ internal fun NativeBackend.mapEq(op: BinOp, a: Val, b: Val, t: Ty.MapTy): Val {
     return Val(if (op == BinOp.EQ) r else emitT("xor i1 $r, true"), Ty.I1)
 }
 
+/**
+ * `m[k]`, null when the key is absent: a borrowed reference or a boxed primitive (`Int?`). With [nonNull] (`m[k]!!`) a
+ * primitive is not boxed and an absent key throws NullPointerException.
+ */
+internal fun NativeBackend.mapGet(m: Val, t: Ty.MapTy, key: String, nonNull: Boolean): Val {
+    if (t.v.llvm == "ptr") return Val(fromSlot(emitT("call i64 @rt_map_get_or(ptr ${m.v}, i64 $key, i64 ${toSlot(Val("null", t.v))})"), t.v), t.v)
+    if (!nonNull && !canBox(t.v)) { if ("Any" !in ifaces) throw NeedAny(); fail("nullable ${t.v} values of a map are not supported") }
+    val has = label("mget.has"); val none = label("mget.none"); val le = label("mget.end")
+    condBr(emitT("icmp ne i32 ${emitT("call i32 @rt_map_contains(ptr ${m.v}, i64 $key)")}, 0"), has, none)
+    startBlock(none)
+    if (nonNull) {
+        if (excMode) throwNew("NullPointerException", Val("null", Ty.Str))
+        else { emit("call void @rt_panic(ptr ${cstr("NullPointerException")})"); emit("unreachable"); term = true }
+        startBlock(has)
+        return Val(fromSlot(emitT("call i64 @rt_map_get(ptr ${m.v}, i64 $key)"), t.v), t.v)
+    }
+    br(le)
+    startBlock(has)
+    val b = consume(coerce(Val(fromSlot(emitT("call i64 @rt_map_get(ptr ${m.v}, i64 $key)"), t.v), t.v), Ty.NBox(t.v)))
+    val end = cur
+    br(le); startBlock(le)
+    return Val(emitT("phi ptr [ null, %$none ], [ ${b.v}, %$end ]"), Ty.NBox(t.v), true)
+}
+
+/** The map and the key of the lookup [e] (`m[k]`, `m.get(k)`) in a map of primitives. */
+internal fun NativeBackend.primitiveGet(e: E): Pair<E, E>? {
+    val (m, k) = when {
+        e is IndexE -> e.recv to e.idx
+        e is CallE && e.args.size == 1 && e.lambda == null && (e.callee as? MemberE)?.let { it.n == "get" && !it.safe } == true -> e.callee.recv to e.args[0]
+        else -> return null
+    }
+    return if ((probeType(m) as? Ty.MapTy)?.v?.isRef == false) m to k else null
+}
+
+/** `m[k] ?: d` for a map of primitives without boxing the value; null when [e] is not such an expression. */
+internal fun NativeBackend.mapElvis(e: BinE): Val? {
+    val (m, k) = primitiveGet(e.l) ?: return null
+    val vt = (probeType(m) as Ty.MapTy).v
+    val rt = probeType(e.r)
+    if (rt != vt && rt != Ty.Nothing && !(e.r is IntL && vt.isInt && rt?.isInt == true)) return null
+    return withTemps(listOf(genExpr(m), genExpr(k))) { (x, y) ->
+        val get = IndexE(x, y, line = line)
+        val has = label("melvis.has"); val none = label("melvis.none"); val le = label("melvis.end")
+        condBr(genExpr(CallE(MemberE(x, "containsKey", false, line = line), emptyList(), listOf(y), null, line = line)).v, has, none)
+        startBlock(none)
+        val d = genExpr(e.r).let { if (term) null else coerce(it, vt) }
+        val dEnd = cur
+        if (d != null) br(le)
+        startBlock(has)
+        val v = genExpr(UnE(UnOp.NOT_NULL, get, line = line))
+        val vEnd = cur
+        br(le); startBlock(le)
+        if (d == null) v else Val(emitT("phi ${vt.llvm} [ ${v.v}, %$vEnd ], [ ${d.v}, %$dEnd ]"), vt)
+    }
+}
+
 /** `m.keys` / `m.values`: a new list of the map's keys or values in insertion order. */
 internal fun NativeBackend.mapToList(m: Val, t: Ty.MapTy, keys: Boolean): Val {
     val et = if (keys) t.k else t.v
@@ -224,6 +280,9 @@ private fun NativeBackend.hashOrZero(v: Val, e: CallE): String {
 }
 
 internal fun NativeBackend.method(r: Val, n: String, e0: CallE): Val {
+    // `map + map` and `map += map`; the extensions `plus` and `plusAssign` take a pair.
+    if (r.t is Ty.MapTy && (n == "plus" || n == "plusAssign") && e0.args.size == 1 && probeType(e0.args[0]) is Ty.MapTy)
+        return method(r, if (n == "plus") "plusMap" else "putAll", e0)
     val t = r.t
     // `equals`/`hashCode`/`toString` that a supertype does not declare are the object's own: dispatch as `Any`.
     if (n in ANY_MEMBERS && e0.lambda == null && e0.args.size == (if (n == "equals") 1 else 0) && overriddenBelow(t, n)) {
@@ -460,9 +519,11 @@ internal fun NativeBackend.method(r: Val, n: String, e0: CallE): Val {
         // `remove(k)`: a reference value is handed over to the caller (null when absent).
         t is Ty.MapTy && n == "remove" && e.args.size == 1 -> {
             val kv = genExpr(e.args[0])
-            val x = emitT("call i64 @rt_map_remove(ptr ${r.v}, i64 ${mapKey(kv, t)}, i64 0)")
+            val k = mapKey(kv, t)
+            val old = if (t.v.isRef || e0.callee === unusedCall) null else mapGet(r, t, k, false)
+            val x = emitT("call i64 @rt_map_remove(ptr ${r.v}, i64 $k, i64 0)")
             releaseIfOwned(kv)
-            if (t.v.isRef) Val(fromSlot(x, t.v), t.v, true) else Val("", Ty.Unit)
+            if (t.v.isRef) Val(fromSlot(x, t.v), t.v, true) else old ?: Val("", Ty.Unit)
         }
         t is Ty.MapTy && (n == "containsKey" || n == "get" || n == "put" || n == "getOrDefault") -> {
             val kv = genExpr(e.args[0])
@@ -470,7 +531,7 @@ internal fun NativeBackend.method(r: Val, n: String, e0: CallE): Val {
             // String keys are retained by the map; an owned temporary key is released after the call.
             when (n) {
                 "containsKey" -> Val(emitT("icmp ne i32 ${emitT("call i32 @rt_map_contains(ptr ${r.v}, i64 $k)")}, 0"), Ty.I1)
-                "get" -> Val(fromSlot(emitT("call i64 @rt_map_get(ptr ${r.v}, i64 $k)"), t.v), t.v).let { v -> if (r.owned) consume(v) else v }
+                "get" -> mapGet(r, t, k, e0 === nonNullGet || e === nonNullGet).let { v -> if (r.owned) consume(v) else v }
                 "getOrDefault" -> if (t.v.isRef) {
                     // Result is owned: the default is consumed; a found value is retained and the default released.
                     val d = consume(coerce(genArg(e.args[1]), t.v))
@@ -487,7 +548,8 @@ internal fun NativeBackend.method(r: Val, n: String, e0: CallE): Val {
                 } else Val(fromSlot(emitT("call i64 @rt_map_get_or(ptr ${r.v}, i64 $k, i64 ${toSlot(coerce(genExpr(e.args[1]), t.v))})"), t.v), t.v)
                 else -> {
                     val v = if (t.v.isRef) consume(coerce(genArg(e.args[1]), t.v)) else coerce(genExpr(e.args[1]), t.v)
-                    emit("call void @rt_map_put(ptr ${r.v}, i64 $k, i64 ${toSlot(v)})"); Val("", Ty.Unit)
+                    val old = if (e0.callee === unusedCall) Val("", Ty.Unit) else consume(mapGet(r, t, k, false))
+                    emit("call void @rt_map_put(ptr ${r.v}, i64 $k, i64 ${toSlot(v)})"); old
                 }
             }.also { releaseIfOwned(kv) }
         }

@@ -368,6 +368,11 @@ class NativeBackend(internal val prog: Program, internal val genericClasses: Map
 
     internal fun mapKey(k: Val, m: Ty.MapTy): String = toSlot(coerce(k, m.k))
 
+    /** The operand of the `!!` being generated: a map lookup there needs no nullable result. */
+    internal var nonNullGet: E? = null
+    /** The callee of the call being generated as a statement: its result is not used. */
+    internal var unusedCall: E? = null
+
     // ---------------------------------------------------------------- program
 
     /**
@@ -1465,7 +1470,7 @@ class NativeBackend(internal val prog: Program, internal val genericClasses: Map
                 BinOp.ofOrNull(s.op.dropLast(1))?.let { OP_FUNS[it] }?.takeIf { s.op != "=" }?.let { base ->
                     val tt = probeType(tg)
                     fun has(n: String) = tt != null && (hasMember(tt, n) || hasMext(n, tt) || extFuns[n]?.any { extMatches(tt, it.params[0].type, it.typeParams) } == true)
-                    if ((tt is Ty.Cls || tt is Ty.Iface) && has(base + "Assign") && !has(base)) {
+                    if ((tt is Ty.Cls || tt is Ty.Iface) && has(base + "Assign") && !has(base) || tt is Ty.MapTy && has(base + "Assign") && !assignable(tg)) {
                         releaseIfOwned(genExpr(CallE(MemberE(tg, base + "Assign", false, line = s.line), emptyList(), listOf(s.value), null, line = s.line)))
                         return
                     }
@@ -1523,7 +1528,7 @@ class NativeBackend(internal val prog: Program, internal val genericClasses: Map
                 else emitReturn(argFor(s.e, retTy, true))
             }
             is ExprS -> if (s.e is CallE && scopeFn(s.e, true) != null) genBlockBody(scopeFn(s.e, true)!!, false).let { }
-            else if (s.e is TryE) { if (s.e.line != 0) line = s.e.line; genTry(s.e, false) } else releaseIfOwned(genExpr(s.e))
+            else if (s.e is TryE) { if (s.e.line != 0) line = s.e.line; genTry(s.e, false) } else { unusedCall = (s.e as? CallE)?.callee; releaseIfOwned(genExpr(s.e)) }
             is LocalDeclS -> fail("local declarations are only supported in function bodies")
             is JumpS -> {
                 val li = if (s.label == null) loops.size - 1 else loopLabels.lastIndexOf(s.label).also { if (it < 0) fail("unknown loop label '${s.label}'") }
@@ -1534,6 +1539,13 @@ class NativeBackend(internal val prog: Program, internal val genericClasses: Map
                 br(if (s.isBreak) le else lc)
             }
         }
+    }
+
+    /** Is [target] a `var` (a local, a top-level or a member property)? */
+    internal fun assignable(target: E): Boolean = when (target) {
+        is NameE -> lookup(target.n)?.isVar ?: owner?.let { fieldIsVar(Ty.Cls(it.name), target.n) } ?: false
+        is MemberE -> probeType(target.recv)?.let { fieldIsVar(it, target.n) } == true
+        else -> true
     }
 
     /** Runs [f] with [target], its receiver evaluated once into a temporary when that has side effects. */
@@ -1893,7 +1905,7 @@ class NativeBackend(internal val prog: Program, internal val genericClasses: Map
                 val i = if (r.t is Ty.MapTy) i0 else coerce(i0, Ty.I64)
                 val res = when (val rt = r.t) {
                     is Ty.Arr -> Val(emitT("load ${rt.elem.llvm}, ptr ${elemPtr(r, i)}${tbElem(rt.elem.llvm)}"), rt.elem)
-                    is Ty.MapTy -> Val(fromSlot(emitT("call i64 @rt_map_get(ptr ${r.v}, i64 ${mapKey(i0, rt)})"), rt.v), rt.v).also { releaseIfOwned(i0) }
+                    is Ty.MapTy -> mapGet(r, rt, mapKey(i0, rt), e === nonNullGet).also { releaseIfOwned(i0) }
                     Ty.Str -> { strIndex(r, i); Val(emitT("zext i8 ${emitT("load i8, ptr ${emitT("getelementptr i8, ptr ${r.v}, i64 ${i.v}")}")} to i32"), Ty.Char) }
                     is Ty.ListTy -> { listIdx(r, i); Val(fromSlot(emitT("call i64 @rt_list_get(ptr ${r.v}, i64 ${i.v})"), rt.elem), rt.elem) }
                     Ty.Args -> indexArgv(i)
@@ -1905,6 +1917,7 @@ class NativeBackend(internal val prog: Program, internal val genericClasses: Map
             is UnE -> {
                 if (e.op == UnOp.CLASS_LIT) return classLiteral(e.e)
                 if (e.op == UnOp.REF) return genRef(e, if (e.e is NullL) null else e.e, e.ref!!)
+                if (e.op == UnOp.NOT_NULL) nonNullGet = e.e
                 val v = genExpr(e.e)
                 if (e.op == UnOp.NOT_NULL) return genNonNull(v)
                 if (v.t is Ty.Cls || v.t is Ty.Iface) return method(v, when (e.op) { UnOp.NEG -> "unaryMinus"; UnOp.PLUS -> "unaryPlus"; else -> "not" }, opCall("", null))
@@ -4784,9 +4797,10 @@ class NativeBackend(internal val prog: Program, internal val genericClasses: Map
                 return Val(emitT("phi i1 [ ${if (e.op == BinOp.AND) "false" else "true"}, %$from ], [ ${b.v}, %$bFrom ]"), Ty.I1)
             }
             BinOp.ELVIS -> {
+                mapElvis(e)?.let { return it }
                 val a = genExpr(e.l)
                 if (a.t.llvm != "ptr") return a
-                if (a.t is Ty.NBox) elvisBox(a, e.r)?.let { return it }
+                if (a.t is Ty.NBox && probeType(e.r) !is Ty.NBox) elvisBox(a, e.r)?.let { return it }
                 val lr = label("elvis.rhs"); val ln = label("elvis.lhs"); val le = label("elvis.end")
                 condBr(emitT("icmp ne ptr ${a.v}, null"), ln, lr)
                 startBlock(lr)
@@ -4815,6 +4829,10 @@ class NativeBackend(internal val prog: Program, internal val genericClasses: Map
             }
             else -> {}
         }
+        if ((e.op == BinOp.EQ || e.op == BinOp.NE) && e.r is NullL) primitiveGet(e.l)?.let { (m, k) ->
+            val has = genExpr(CallE(MemberE(m, "containsKey", false, line = line), emptyList(), listOf(k), null, line = line))
+            return if (e.op == BinOp.NE) has else Val(emitT("xor i1 ${has.v}, true"), Ty.I1)
+        }
         if (e.op == BinOp.IDENT || e.op == BinOp.NOT_IDENT) return identity(e)
         val a = genExpr(e.l)
         if ((e.op == BinOp.EQ || e.op == BinOp.NE) && a.t is Ty.NBox && isSafeCall(e.l) && e.r !is NullL) {
@@ -4831,6 +4849,7 @@ class NativeBackend(internal val prog: Program, internal val genericClasses: Map
             OP_FUNS[e.op]?.let { return method(a, it, opCall(it, e.r)) }
             if (e.op in setOf(BinOp.LT, BinOp.GT, BinOp.LE, BinOp.GE)) return compare(e.op, method(a, "compareTo", opCall("compareTo", e.r)), Val("0", Ty.I32))
         }
+        if (a.t is Ty.MapTy) OP_FUNS[e.op]?.let { return method(a, it, opCall(it, e.r)) }
         // A nullable primitive has no built-in arithmetic, so an operator extension on it (`Int?.plus`) is the only candidate.
         if (a.t is Ty.NBox) OP_FUNS[e.op]?.let { n ->
             if (extFuns[n]?.any { it.params[0].type.nullable && extMatches(a.t, it.params[0].type, it.typeParams) } == true) return method(a, n, opCall(n, e.r))

@@ -679,10 +679,27 @@ private val LAZY_USE = Regex("""\blazy(Of)?\b""")
 const val MAP_GET_VALUE = """
 fun <K, V> HashMap<K, V>.getValue(key: K): V {
     if (!containsKey(key)) throw NoSuchElementException("Key " + key + " is missing in the map.")
-    return get(key)
+    return get(key)!!
 }
 """
 private val MAP_GET_VALUE_USE = Regex("""\.getValue\(|\bby\b""")
+
+/** Further functions of maps. */
+const val MAP_FUNS = """
+fun <K, V> HashMap<K, V>.contains(key: K): Boolean = containsKey(key)
+fun <K, V> HashMap<K, V>.containsValue(value: V): Boolean { for ((k, v) in this) if (v == value) return true; return false }
+fun <K, V> HashMap<K, V>.getOrElse(key: K, defaultValue: () -> V): V { if (containsKey(key)) return get(key)!!; return defaultValue() }
+fun <K, V> HashMap<K, V>.getOrPut(key: K, defaultValue: () -> V): V { if (containsKey(key)) return get(key)!!; val v = defaultValue(); put(key, v); return v }
+fun <K, V> HashMap<K, V>.putAll(from: HashMap<K, V>) { for ((k, v) in from) put(k, v) }
+fun <K, V> HashMap<K, V>.plusMap(map: HashMap<K, V>): HashMap<K, V> { val m = HashMap<K, V>(); m.putAll(this); m.putAll(map); return m }
+fun <K, V> HashMap<K, V>.plus(pair: Pair<K, V>): HashMap<K, V> { val m = HashMap<K, V>(); m.putAll(this); m.put(pair.first, pair.second); return m }
+fun <K, V> HashMap<K, V>.minus(key: K): HashMap<K, V> { val m = HashMap<K, V>(); m.putAll(this); m.remove(key); return m }
+fun <K, V> HashMap<K, V>.plusAssign(pair: Pair<K, V>) { put(pair.first, pair.second) }
+fun <K, V> HashMap<K, V>.minusAssign(key: K) { remove(key) }
+fun <K, V> HashMap<K, V>.toMap(): HashMap<K, V> { val m = HashMap<K, V>(); m.putAll(this); return m }
+fun <K, V> HashMap<K, V>.toMutableMap(): HashMap<K, V> { val m = HashMap<K, V>(); m.putAll(this); return m }
+"""
+private val MAP_FUNS_USE = Regex("""\bmapOf\b|\b\w+[mM]apOf\b|\b(Hash|LinkedHash|Mutable)?Map\s*[<(]|\.(groupBy|associate\w*|to(Mutable)?Map|mapValues|mapKeys)\s*[({]""")
 
 /** What a delegate sees of its property (only the name), the delegate interfaces and `Delegates`. */
 const val PROPERTIES = """
@@ -1049,12 +1066,12 @@ fun <T : Any> CPointer.asStableRef(): StableRef<T> = StableRef<T>(this)
 private val ARC_REFS_USE = Regex("""\bWeakReference\b|\bStableRef\b|\bstableRefOf\b|\basStableRef\b""")
 
 fun withPrelude(src: String, p: Program): Program {
-    val idx = INDICES_USE.containsMatchIn(src); val ranges = idx || RANGE_USE.containsMatchIn(src); val result = RESULT_USE.containsMatchIn(src) || COROUTINES_USE.containsMatchIn(src); val strx = STRING_EXT_USE.containsMatchIn(src) || COLLECTION_FUNS_USE.containsMatchIn(src) || STRING_FORMAT_USE.containsMatchIn(src); val exc = result || STRING_FORMAT_USE.containsMatchIn(src) || MAP_GET_VALUE_USE.containsMatchIn(src) || PROPERTIES_USE.containsMatchIn(src) || COLLECTION_FUNS_USE.containsMatchIn(src) || COROUTINES_USE.containsMatchIn(src) || SERIALIZATION_USE.containsMatchIn(src) || EXC_USE.containsMatchIn(src); val zip = ZIP_USE.containsMatchIn(src); val sets = SETS_USE.containsMatchIn(src); val pairs = zip || COLLECTION_FUNS_USE.containsMatchIn(src) || PAIR_USE.containsMatchIn(src)
+    val idx = INDICES_USE.containsMatchIn(src); val ranges = idx || RANGE_USE.containsMatchIn(src); val result = RESULT_USE.containsMatchIn(src) || COROUTINES_USE.containsMatchIn(src); val strx = STRING_EXT_USE.containsMatchIn(src) || COLLECTION_FUNS_USE.containsMatchIn(src) || STRING_FORMAT_USE.containsMatchIn(src); val exc = result || STRING_FORMAT_USE.containsMatchIn(src) || MAP_GET_VALUE_USE.containsMatchIn(src) || PROPERTIES_USE.containsMatchIn(src) || COLLECTION_FUNS_USE.containsMatchIn(src) || COROUTINES_USE.containsMatchIn(src) || SERIALIZATION_USE.containsMatchIn(src) || EXC_USE.containsMatchIn(src); val zip = ZIP_USE.containsMatchIn(src); val sets = SETS_USE.containsMatchIn(src); val maps = MAP_FUNS_USE.containsMatchIn(src); val pairs = zip || maps || COLLECTION_FUNS_USE.containsMatchIn(src) || PAIR_USE.containsMatchIn(src)
     val cmp = COMPARABLE_USE.containsMatchIn(src); val arrx = sets || COLLECTION_FUNS_USE.containsMatchIn(src) || ARRAY_EXT_USE.containsMatchIn(src); val lists = arrx || LIST_USE.containsMatchIn(src); val linit = LIST_INIT_USE.containsMatchIn(src); val scope = COROUTINES_USE.containsMatchIn(src) || SCOPE_USE.containsMatchIn(src); val aon = ARRAY_OF_NULLS_USE.containsMatchIn(src); val amore = ARRAY_MORE_USE.containsMatchIn(src); val lz = LAZY_USE.containsMatchIn(src); val anyObj = ANY_OBJ_USE.containsMatchIn(src); val mm = MIN_MAX_USE.containsMatchIn(src); val el = EMPTY_LIST_USE.containsMatchIn(src); val mmod = MEMORY_MODEL_USE.containsMatchIn(src); val kcls = KCLASS_USE.containsMatchIn(src)
     val coro = COROUTINES_USE.containsMatchIn(src); val ser = SERIALIZATION_USE.containsMatchIn(src); val bytes = BYTES_USE.containsMatchIn(src); val strm = STRING_MORE_USE.containsMatchIn(src); val fmt = STRING_FORMAT_USE.containsMatchIn(src); val colls = COLLECTION_FUNS_USE.containsMatchIn(src); val mgv = MAP_GET_VALUE_USE.containsMatchIn(src); val props = PROPERTIES_USE.containsMatchIn(src)
     val arcRefs = ARC_REFS_USE.containsMatchIn(src)
-    if (!arcRefs && !colls && !mgv && !props && !fmt && !strm && !bytes && !strx && !coro && !ser && !sets && !arrx && !kcls && !ranges && !exc && !pairs && !cmp && !lists && !linit && !scope && !aon && !amore && !lz && !anyObj && !mm && !el && !mmod) return p
-    val text = (if (ranges) INT_PROGRESSION + LONG_PROGRESSION + CHAR_PROGRESSION + (if (UNSIGNED_USE.containsMatchIn(src)) UNSIGNED_PROGRESSION else "") else "") + (if (exc) EXCEPTION_CLASSES else "") + (if (result) RESULT else "") + (if (pairs) PAIRS else "") + (if (zip) ZIP_EXT else "") + (if (sets) SETS else "") + (if (cmp) COMPARABLE else "") + (if (lists) LIST_EXT else "") + (if (arrx) ARRAY_EXT else "") + (if (lists && ranges) RANGE_LIST_EXT + (if (UNSIGNED_USE.containsMatchIn(src)) UNSIGNED_RANGE_LIST_EXT else "") else "") + (if (idx) INDICES else "") + (if (linit) LIST_INIT else "") + (if (scope) SCOPE_FUNS else "") + (if (aon) ARRAY_OF_NULLS else "") + (if (amore) ARRAY_MORE else "") + (if (lz) LAZY else "") + (if (anyObj) ANY_OBJ else "") + (if (mm) MIN_MAX else "") + (if (el) EMPTY_LIST else "") + (if (mmod) MEMORY_MODEL else "") + (if (kcls) KCLASS else "") + (if (strx || strm) STRING_EXT else "") + (if (strm) STRING_MORE else "") + (if (fmt) STRING_FORMAT else "") + (if (mgv) MAP_GET_VALUE else "") + (if (colls) COLLECTION_FUNS else "") + (if (props) PROPERTIES else "") + (if (strx && STRING_NULLABLE_USE.containsMatchIn(src)) STRING_NULLABLE else "") + (if (coro) KOTLINX_COROUTINES else "") + (if (ser) KOTLINX_SERIALIZATION else "") + (if (bytes) BYTES else "") + (if (arcRefs) ARC_REFS else "")
+    if (!arcRefs && !colls && !mgv && !maps && !props && !fmt && !strm && !bytes && !strx && !coro && !ser && !sets && !arrx && !kcls && !ranges && !exc && !pairs && !cmp && !lists && !linit && !scope && !aon && !amore && !lz && !anyObj && !mm && !el && !mmod) return p
+    val text = (if (ranges) INT_PROGRESSION + LONG_PROGRESSION + CHAR_PROGRESSION + (if (UNSIGNED_USE.containsMatchIn(src)) UNSIGNED_PROGRESSION else "") else "") + (if (exc) EXCEPTION_CLASSES else "") + (if (result) RESULT else "") + (if (pairs) PAIRS else "") + (if (zip) ZIP_EXT else "") + (if (sets) SETS else "") + (if (cmp) COMPARABLE else "") + (if (lists) LIST_EXT else "") + (if (arrx) ARRAY_EXT else "") + (if (lists && ranges) RANGE_LIST_EXT + (if (UNSIGNED_USE.containsMatchIn(src)) UNSIGNED_RANGE_LIST_EXT else "") else "") + (if (idx) INDICES else "") + (if (linit) LIST_INIT else "") + (if (scope) SCOPE_FUNS else "") + (if (aon) ARRAY_OF_NULLS else "") + (if (amore) ARRAY_MORE else "") + (if (lz) LAZY else "") + (if (anyObj) ANY_OBJ else "") + (if (mm) MIN_MAX else "") + (if (el) EMPTY_LIST else "") + (if (mmod) MEMORY_MODEL else "") + (if (kcls) KCLASS else "") + (if (strx || strm) STRING_EXT else "") + (if (strm) STRING_MORE else "") + (if (fmt) STRING_FORMAT else "") + (if (mgv) MAP_GET_VALUE else "") + (if (maps) MAP_FUNS else "") + (if (colls) COLLECTION_FUNS else "") + (if (props) PROPERTIES else "") + (if (strx && STRING_NULLABLE_USE.containsMatchIn(src)) STRING_NULLABLE else "") + (if (coro) KOTLINX_COROUTINES else "") + (if (ser) KOTLINX_SERIALIZATION else "") + (if (bytes) BYTES else "") + (if (arcRefs) ARC_REFS else "")
     val lib = Parser(Lexer(text).lex()).program()
     compilationContext.libClasses.addAll(lib.classes.map { it.name })
     compilationContext.libFuns.addAll(lib.funs.map { it.name })
