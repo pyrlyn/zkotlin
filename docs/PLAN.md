@@ -84,15 +84,15 @@ Rule for every step: one change -> `compiler/test.sh` green, upstream 3093/3093,
 
 ### P1 - remaining reference tests (39)
 7. kt67993: blocked - property types are inferred (inferFields) before method return types (inferReturnTypes), so moving the initializer into a method fails ("unknown method"); even `fun m() = build { consume("x") }; val p = m()` in a class fails. Needs on-demand return-type inference from field inference.
-8. kt52838b/c: blocked - needs star projections and casts to generic classes (`generic class DerivedBuildee used as Any is not supported`) plus an unconstrained type variable defaulting to `Any?`.
-9. kt66359a/b (constraintsBetweenTwoStubVariables done): blocked - `GenericType<*, OT>` (star projection in a function type) and an unconstrained `X: Any`.
+8. Done (lib-5): kt52838b/c - star projections of user generics resolve to the `Any?` instance, unconstrained type variables default to `Any?`, lub picks a generic supertype (`star_projections_pcla`).
+9. Done (lib-5): kt66359a/b - also generic typealias constructors without type arguments.
 10. Done: contextParameters, context parameters in builder lambdas.
 11. kt51988, memberScope, propagateInference (needs `Throwable`); substituteStub done.
 12. Local classes capturing locals (kt65300h/i/j), suspend conversion/overloads, unit/SAM conversion, labels, rest of UNSUPPORTED by group.
 13. KT-60855 (`GenericLocalClassWithLeakingTypeParameter`) - deliberately skipped.
 
 ### P2 - coroutines
-14. Flow operators done (take/drop/onEach/transform/fold/count/first, receiveAsFlow). Left: `select`, `Channel` variants (CONFLATED/UNLIMITED constants, `produce`), `flatMap*`, `zip`/`combine`.
+14. Flow operators done (take/drop/onEach/transform/fold/count/first, receiveAsFlow). Done (lib-5): `select` (onReceive/onReceiveCatching/onAwait/onJoin/onTimeout), `Channel(capacity)` with RENDEZVOUS/BUFFERED/UNLIMITED/CONFLATED, `produce`, tryReceive/receiveCatching (`kotlinx_select_channels`). Left: `flatMap*`, `zip`/`combine`.
 15. Done single-threaded: `withTimeout`/`withTimeoutOrNull` (virtual time), `withContext`, `Dispatchers.*`. Left: `delay` on a real clock (time is virtual by design of the deterministic scheduler).
 16. Done: cancelled child runs `finally`, frames freed under --leak-check (`kotlinx_coroutines_more`); finally-over-exception leaks fixed in codegen.
 17. `runBlocking`/`coroutineScope` returning values; `flow<T> {}` without explicit type argument.
@@ -103,8 +103,8 @@ Rule for every step: one change -> `compiler/test.sh` green, upstream 3093/3093,
 
 ### P4 - language and stdlib
 22. Real type inference instead of local builder-inference heuristics (accumulated debt).
-23. Done: `Set` (existed), `LinkedHashMap`/ordered maps, sorting, common String functions. Left: `Regex` (needs a regex engine in the runtime), `String.format`, `indexOf(Char)` overload (overloads of extensions are not supported).
-24. Done: sealed/enum exhaustiveness; `inline`/`reified` `is T` works; `by lazy` works. Left: `by map` (needs `KProperty.name` in delegates).
+23. Done: `Set` (existed), `LinkedHashMap`/ordered maps, sorting, common String functions. Done (lib-5): `Regex` (backtracking engine in a Kotlin prelude: find/findAll/matches/replace/split/groups/destructured, `regex_basic`); extension overloads on one receiver. Left: `String.format`, `indexOf(Char)` overload (overloads of extensions are not supported).
+24. Done: sealed/enum exhaustiveness; `inline`/`reified` `is T` works; `by lazy` works. Done (lib-5): `by map` and custom delegates get `KProperty.name` (`delegates_by_map`); `mapOf` typed by the expected map type (`map_expected_type`); objects as map keys via hashCode/equals (`map_object_keys`, keys are not traversed by the cycle collector); `m[k] ?: d` (`map_elvis`). Left: `Map.getValue(key)` method (clashes with the delegate operator).
 25. js/wasm/jvm targets are stubs (exit non-zero) - not planned yet.
 
 ### P5 - path to Ktor/Room

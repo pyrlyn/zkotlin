@@ -134,7 +134,8 @@ private fun findMimalloc(): String? {
 private val SUSPEND_MAIN = Regex("""(?m)^suspend\s+fun\s+main\s*\(\s*\)""")
 fun compileToIr(src00: String): String {
     val src0 = if (SUSPEND_MAIN.containsMatchIn(src00)) SUSPEND_MAIN.replace(src00, "suspend fun kxSuspendMain()") + "\nfun main() = runBlocking { kxSuspendMain() }\n" else src00
-    val src = withSerializable(src0); return compileGenerics(withAny(src, withPrelude(src, Parser(Lexer(src).lex()).program()))) }
+    val src = withSerializable(src0.replace("Channel.UNLIMITED", "KX_CH_UNLIMITED").replace("Channel.CONFLATED", "KX_CH_CONFLATED")
+        .replace("Channel.BUFFERED", "KX_CH_BUFFERED").replace("Channel.RENDEZVOUS", "0")); return compileGenerics(withAny(src, withPrelude(src, Parser(Lexer(src).lex()).program()))) }
 
 /** Collector used when neither --gc nor NEWKOTLIN_GC is given (and what --gc=default means). */
 const val DEFAULT_GC = "epoch"
@@ -183,7 +184,10 @@ fun main(args: Array<String>) {
         deferredRc = caps.split(Regex("\\s+")).contains("deferred")
     }
     val ir = try { compileToIr(readFile(input)) } catch (e: CompileError) {
-        fprintf(stderr, "%s: error: %s\n", input, e.message); exit(1); return
+        fprintf(stderr, "%s: error: %s\n", input, e.message)
+        // NEWKOTLIN_TRACE=1: where in the compiler the error was raised (debugging the compiler itself).
+        if (getenv("NEWKOTLIN_TRACE")?.toKString()?.let { it.isNotEmpty() && it != "0" } == true) e.printStackTrace()
+        exit(1); return
     }
     if (onlyIr) { writeFile(output, ir); return }
     // GC implementations: <gcDir>/<name>/gc.c (+ optional config.sh printing extra clang flags), interface <gcDir>/kxgc.h.

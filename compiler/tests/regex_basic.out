@@ -1,0 +1,27 @@
+true
+false
+7-8 [7-8, 7, 8]
+7|8
+[1-2, 3-4, 55-66]
+2-1, 4-3
+a#b#c#
+[one, two, three]
+true
+aaab
+2026
+true
+false
+abca
+cc
+ayby
+[xyz, q]
+true
+fOO
+4
+true
+[ab, cd]
+a.b@ex.com true
+bad@x false
+x@y.org true
+true
+bad: Invalid regex "(ab": missing )

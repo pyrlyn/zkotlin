@@ -671,6 +671,393 @@ fun String.lines(): List<String> = replace("\r\n", "\n").split("\n")
 """
 private val STRING_MORE_USE = Regex("""\.(isEmpty|isNotEmpty|indexOf|lastIndexOf|contains|startsWith|endsWith|trim|isBlank|lowercase|uppercase|replace|split|repeat|lines)\(""")
 
+/** Hash and equality of object map keys (instantiated per key class by NativeBackend.objKeyFns). */
+const val MAP_KEYS = """
+fun <K> kxKeyHash(k: K): Int = k.hashCode()
+fun <K> kxKeyEq(a: K, b: K): Boolean = a == b
+"""
+private val MAP_KEYS_USE = Regex("""Map\b|[mM]apOf\b|\bgroupBy\b|\bassociate""")
+
+/** Delegated properties: the `KProperty` passed to getValue/setValue, and delegation to a map (`val x by map`). */
+const val KPROPERTY = """
+class KProperty(val name: String)
+operator fun <V> Map<String, V>.getValue(thisRef: Any?, property: KProperty): V {
+    if (!containsKey(property.name)) throw NoSuchElementException("Key " + property.name + " is missing in the map.")
+    return this[property.name] as V
+}
+operator fun <V> MutableMap<String, V>.setValue(thisRef: Any?, property: KProperty, value: V) { this[property.name] = value }
+"""
+private val KPROPERTY_USE = Regex("""\b(val|var)\s+[A-Za-z_][A-Za-z0-9_]*\s*(:[^=\n]*)?\bby\b""")
+
+/** `Regex` (kotlin.text): parsed and matched in Kotlin by a backtracking matcher. */
+const val REGEX = """
+// Regex: a backtracking matcher over the pattern's parse tree (written in Kotlin, no C engine).
+// Supported: literals, `.`, classes `[a-z_]`/`[^...]`, `\d \w \s \D \W \S \b \B`, escapes, anchors `^` and end-of-input, groups `( )`,
+// `(?: )`, named groups `(?<n> )`, alternation `|`, quantifiers `* + ? {n} {n,} {n,m}` and their lazy forms,
+// back-references `\1`, and RegexOption.IGNORE_CASE / MULTILINE.
+class KxReNode(val kind: Int) {
+    var c: Char = ' '
+    var neg = false
+    val los = ArrayList<Char>()
+    val his = ArrayList<Char>()
+    val alts = ArrayList<ArrayList<KxReNode>>()
+    var group = -1
+    var min = 1
+    var max = 1
+    var greedy = true
+}
+class KxReParser(val p: String) {
+    var i = 0
+    var ngroups = 0
+    val names = ArrayList<String>()
+    val nameIdx = ArrayList<Int>()
+    fun fail(msg: String): IllegalArgumentException = IllegalArgumentException("Invalid regex \"" + p + "\": " + msg)
+    fun alt(group: Int): KxReNode {
+        val n = KxReNode(3)
+        n.group = group
+        n.alts.add(seq())
+        while (i < p.length && p[i] == '|') { i++; n.alts.add(seq()) }
+        return n
+    }
+    fun seq(): ArrayList<KxReNode> {
+        val r = ArrayList<KxReNode>()
+        while (i < p.length && p[i] != '|' && p[i] != ')') {
+            val a = atom()
+            r.add(quant(a))
+        }
+        return r
+    }
+    fun num(): Int { var v = 0; var any = false; while (i < p.length && p[i] >= '0' && p[i] <= '9') { v = v * 10 + (p[i] - '0'); i++; any = true }; if (!any) return -1; return v }
+    fun quant(a: KxReNode): KxReNode {
+        if (i >= p.length) return a
+        val q = p[i]
+        var mn = -1; var mx = -1
+        if (q == '*') { mn = 0; mx = -1; i++ }
+        else if (q == '+') { mn = 1; mx = -1; i++ }
+        else if (q == '?') { mn = 0; mx = 1; i++ }
+        else if (q == '{') {
+            val save = i
+            i++
+            val lo = num()
+            if (lo < 0) { i = save; return a }
+            if (i < p.length && p[i] == '}') { mn = lo; mx = lo; i++ }
+            else if (i < p.length && p[i] == ',') {
+                i++
+                val hi = num()
+                if (i >= p.length || p[i] != '}') throw fail("bad quantifier")
+                i++
+                mn = lo; mx = hi
+            } else throw fail("bad quantifier")
+        } else return a
+        val r = KxReNode(7)
+        r.min = mn; r.max = mx
+        val one = ArrayList<KxReNode>(); one.add(a)
+        r.alts.add(one)
+        if (i < p.length && p[i] == '?') { r.greedy = false; i++ }
+        else if (i < p.length && p[i] == '+') { i++ }
+        return r
+    }
+    fun addClass(n: KxReNode, e: Char): Boolean {
+        if (e == 'd') { n.los.add('0'); n.his.add('9'); return true }
+        if (e == 'w') { n.los.add('a'); n.his.add('z'); n.los.add('A'); n.his.add('Z'); n.los.add('0'); n.his.add('9'); n.los.add('_'); n.his.add('_'); return true }
+        if (e == 's') { n.los.add(' '); n.his.add(' '); n.los.add('\t'); n.his.add('\r'); return true }
+        return false
+    }
+    fun escChar(e: Char): Char {
+        if (e == 'n') return '\n'
+        if (e == 't') return '\t'
+        if (e == 'r') return '\r'
+        if (e == 'f') return 12.toChar()
+        if (e == '0') return 0.toChar()
+        return e
+    }
+    fun atom(): KxReNode {
+        val ch = p[i]
+        i++
+        if (ch == '.') return KxReNode(1)
+        if (ch == '^') return KxReNode(4)
+        if (ch == '$') return KxReNode(5)
+        if (ch == '(') {
+            var g = -1
+            if (i + 1 < p.length && p[i] == '?' && p[i + 1] == ':') i += 2
+            else if (i + 1 < p.length && p[i] == '?' && p[i + 1] == '<') {
+                i += 2
+                val st = i
+                while (i < p.length && p[i] != '>') i++
+                ngroups++; g = ngroups
+                names.add(p.substring(st, i)); nameIdx.add(g)
+                i++
+            } else { ngroups++; g = ngroups }
+            val n = alt(g)
+            if (i >= p.length || p[i] != ')') throw fail("missing )")
+            i++
+            return n
+        }
+        if (ch == '[') {
+            val n = KxReNode(2)
+            if (i < p.length && p[i] == '^') { n.neg = true; i++ }
+            var first = true
+            while (i < p.length && (p[i] != ']' || first)) {
+                first = false
+                var lo = p[i]; i++
+                if (lo == '\\' && i < p.length) {
+                    val e = p[i]; i++
+                    if (addClass(n, e)) continue
+                    lo = escChar(e)
+                }
+                var hi = lo
+                if (i + 1 < p.length && p[i] == '-' && p[i + 1] != ']') {
+                    i++
+                    hi = p[i]; i++
+                    if (hi == '\\' && i < p.length) { hi = escChar(p[i]); i++ }
+                }
+                n.los.add(lo); n.his.add(hi)
+            }
+            if (i >= p.length) throw fail("missing ]")
+            i++
+            return n
+        }
+        if (ch == '\\') {
+            if (i >= p.length) throw fail("trailing backslash")
+            val e = p[i]; i++
+            if (e == 'b') return KxReNode(6)
+            if (e == 'B') return KxReNode(8)
+            if (e >= '1' && e <= '9') { val n = KxReNode(9); n.group = e - '0'; return n }
+            val n = KxReNode(2)
+            if (addClass(n, e)) return n
+            if (e == 'D' || e == 'W' || e == 'S') { addClass(n, e + 32); n.neg = true; return n }
+            val l = KxReNode(0); l.c = escChar(e); return l
+        }
+        if (ch == ')' || ch == '*' || ch == '+' || ch == '?') throw fail("unexpected " + ch)
+        val l = KxReNode(0); l.c = ch
+        return l
+    }
+}
+class RegexOption(val code: Int) {
+    companion object {
+        val IGNORE_CASE = RegexOption(1)
+        val MULTILINE = RegexOption(2)
+    }
+}
+fun kxLower(c: Char): Char = if (c >= 'A' && c <= 'Z') c + 32 else c
+fun kxIsWord(c: Char): Boolean = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_'
+class KxReMatcher(val s: String, val ng: Int, val icase: Boolean, val multi: Boolean) {
+    val caps = IntArray(2 * ng + 2)
+    var steps = 0
+    fun reset() { var i = 0; while (i < caps.size) { caps[i] = -1; i++ } }
+    fun inSet(n: KxReNode, c0: Char): Boolean {
+        var hit = false
+        var k = 0
+        while (k < n.los.size) {
+            if (c0 >= n.los[k] && c0 <= n.his[k]) hit = true
+            if (icase) {
+                val lc = kxLower(c0)
+                val uc = if (c0 >= 'a' && c0 <= 'z') c0 - 32 else c0
+                if ((lc >= n.los[k] && lc <= n.his[k]) || (uc >= n.los[k] && uc <= n.his[k])) hit = true
+            }
+            k++
+        }
+        return hit != n.neg
+    }
+    fun seq(nodes: List<KxReNode>, k: Int, pos: Int, cont: (Int) -> Boolean): Boolean {
+        if (k == nodes.size) return cont(pos)
+        val n = nodes[k]
+        val len = s.length
+        val kd = n.kind
+        if (kd == 0) {
+            if (pos >= len) return false
+            val ok = if (icase) kxLower(s[pos]) == kxLower(n.c) else s[pos] == n.c
+            return ok && seq(nodes, k + 1, pos + 1, cont)
+        }
+        if (kd == 1) return pos < len && s[pos] != '\n' && seq(nodes, k + 1, pos + 1, cont)
+        if (kd == 2) return pos < len && inSet(n, s[pos]) && seq(nodes, k + 1, pos + 1, cont)
+        if (kd == 4) return (pos == 0 || (multi && s[pos - 1] == '\n')) && seq(nodes, k + 1, pos, cont)
+        if (kd == 5) return (pos == len || (multi && s[pos] == '\n')) && seq(nodes, k + 1, pos, cont)
+        if (kd == 6 || kd == 8) {
+            val a = pos > 0 && kxIsWord(s[pos - 1])
+            val b = pos < len && kxIsWord(s[pos])
+            return ((a != b) == (kd == 6)) && seq(nodes, k + 1, pos, cont)
+        }
+        if (kd == 9) {
+            val st = caps[2 * n.group]; val en = caps[2 * n.group + 1]
+            if (st < 0) return seq(nodes, k + 1, pos, cont)
+            val l = en - st
+            if (pos + l > len) return false
+            var j = 0
+            while (j < l) { if (s[st + j] != s[pos + j]) return false; j++ }
+            return seq(nodes, k + 1, pos + l, cont)
+        }
+        if (kd == 3) {
+            val g = n.group
+            for (a in n.alts) {
+                val os = if (g >= 0) caps[2 * g] else 0
+                val oe = if (g >= 0) caps[2 * g + 1] else 0
+                val hit = seq(a, 0, pos) { e ->
+                    val ps = if (g >= 0) caps[2 * g] else 0
+                    val pe = if (g >= 0) caps[2 * g + 1] else 0
+                    if (g >= 0) { caps[2 * g] = pos; caps[2 * g + 1] = e }
+                    if (seq(nodes, k + 1, e, cont)) true else {
+                        if (g >= 0) { caps[2 * g] = ps; caps[2 * g + 1] = pe }
+                        false
+                    }
+                }
+                if (hit) return true
+                if (g >= 0) { caps[2 * g] = os; caps[2 * g + 1] = oe }
+            }
+            return false
+        }
+        return rep(n, 0, pos, nodes, k, cont)
+    }
+    fun rep(n: KxReNode, count: Int, pos: Int, nodes: List<KxReNode>, k: Int, cont: (Int) -> Boolean): Boolean {
+        steps++
+        if (steps > 10000000) throw IllegalStateException("Regex: too much backtracking")
+        val canMore = n.max < 0 || count < n.max
+        if (n.greedy) {
+            if (canMore && seq(n.alts[0], 0, pos) { e -> e != pos && rep(n, count + 1, e, nodes, k, cont) }) return true
+            return count >= n.min && seq(nodes, k + 1, pos, cont)
+        }
+        if (count >= n.min && seq(nodes, k + 1, pos, cont)) return true
+        return canMore && seq(n.alts[0], 0, pos) { e -> e != pos && rep(n, count + 1, e, nodes, k, cont) }
+    }
+}
+class MatchGroup(val value: String, val start: Int, val end: Int)
+class Destructured(val groupValues: List<String>) {
+    operator fun component1(): String = groupValues[1]
+    operator fun component2(): String = groupValues[2]
+    operator fun component3(): String = groupValues[3]
+    operator fun component4(): String = groupValues[4]
+    operator fun component5(): String = groupValues[5]
+    fun toList(): List<String> { val r = ArrayList<String>(); var i = 1; while (i < groupValues.size) { r.add(groupValues[i]); i++ }; return r }
+}
+class MatchResult(val regex: Regex, val input: String, val starts: IntArray, val groupValues: List<String>) {
+    val value: String get() = groupValues[0]
+    val start: Int get() = starts[0]
+    val endExclusive: Int get() = starts[1]
+    val destructured: Destructured get() = Destructured(groupValues)
+    fun group(name: String): String? {
+        val g = regex.groupIndex(name)
+        if (g < 0 || starts[2 * g] < 0) return null
+        return groupValues[g]
+    }
+    fun groupStart(i: Int): Int = starts[2 * i]
+    fun next(): MatchResult? {
+        val e = starts[1]
+        return regex.find(input, if (e == starts[0]) e + 1 else e)
+    }
+}
+class Regex(val pattern: String, val option: RegexOption = RegexOption(0)) {
+    val parser = KxReParser(pattern)
+    val root: KxReNode = parser.alt(0)
+    init { if (parser.i < pattern.length) throw parser.fail("unmatched )") }
+    val ngroups: Int get() = parser.ngroups
+    fun groupIndex(name: String): Int { var i = 0; while (i < parser.names.size) { if (parser.names[i] == name) return parser.nameIdx[i]; i++ }; return -1 }
+    fun matcher(input: String): KxReMatcher = KxReMatcher(input, parser.ngroups, option.code == 1, option.code == 2)
+    fun result(m: KxReMatcher, input: String): MatchResult {
+        val gv = ArrayList<String>()
+        var g = 0
+        while (g <= parser.ngroups) {
+            val a = m.caps[2 * g]; val b = m.caps[2 * g + 1]
+            gv.add(if (a >= 0 && b >= 0) input.substring(a, b) else "")
+            g++
+        }
+        val st = IntArray(m.caps.size)
+        var i = 0
+        while (i < st.size) { st[i] = m.caps[i]; i++ }
+        return MatchResult(this, input, st, gv)
+    }
+    fun matchAt(m: KxReMatcher, pos: Int, whole: Boolean): Boolean {
+        m.reset()
+        val top = ArrayList<KxReNode>(); top.add(root)
+        val len = m.s.length
+        val ok = m.seq(top, 0, pos) { e -> if (whole && e != len) false else { m.caps[0] = pos; m.caps[1] = e; true } }
+        return ok
+    }
+    fun find(input: String, startIndex: Int = 0): MatchResult? {
+        val m = matcher(input)
+        var p = startIndex
+        while (p <= input.length) { if (matchAt(m, p, false)) return result(m, input); p++ }
+        return null
+    }
+    fun findAll(input: String, startIndex: Int = 0): List<MatchResult> {
+        val r = ArrayList<MatchResult>()
+        var x = find(input, startIndex)
+        while (x != null) { r.add(x); x = x.next() }
+        return r
+    }
+    fun matchEntire(input: String): MatchResult? { val m = matcher(input); if (matchAt(m, 0, true)) return result(m, input); return null }
+    fun matches(input: String): Boolean = matchAt(matcher(input), 0, true)
+    fun containsMatchIn(input: String): Boolean = find(input, 0) != null
+    fun expand(x: MatchResult, repl: String, sb: StringBuilder) {
+        var i = 0
+        while (i < repl.length) {
+            val c = repl[i]
+            if (c == '\\' && i + 1 < repl.length) { sb.append(repl[i + 1]); i += 2 }
+            else if (c == '$' && i + 1 < repl.length && repl[i + 1] == '{') {
+                val e = repl.indexOf("}", i)
+                val g = groupIndex(repl.substring(i + 2, e))
+                if (g < 0) throw IllegalArgumentException("No group with name " + repl.substring(i + 2, e))
+                sb.append(x.groupValues[g]); i = e + 1
+            } else if (c == '$' && i + 1 < repl.length && repl[i + 1] >= '0' && repl[i + 1] <= '9') {
+                sb.append(x.groupValues[repl[i + 1] - '0']); i += 2
+            } else { sb.append(c); i++ }
+        }
+    }
+    fun replace(input: String, replacement: String): String = replaceN(input, replacement, -1)
+    fun replaceFirst(input: String, replacement: String): String = replaceN(input, replacement, 1)
+    fun replaceN(input: String, replacement: String, limit: Int): String {
+        val sb = StringBuilder()
+        var last = 0
+        var n = 0
+        var x = find(input, 0)
+        while (x != null && (limit < 0 || n < limit)) {
+            sb.append(input.substring(last, x.start)); expand(x, replacement, sb); last = x.endExclusive; n++
+            x = x.next()
+        }
+        sb.append(input.substring(last))
+        return sb.toString()
+    }
+    fun replaceWith(input: String, f: (MatchResult) -> String): String {
+        val sb = StringBuilder()
+        var last = 0
+        var x = find(input, 0)
+        while (x != null) { sb.append(input.substring(last, x.start)); sb.append(f(x)); last = x.endExclusive; x = x.next() }
+        sb.append(input.substring(last))
+        return sb.toString()
+    }
+    fun split(input: String, limit: Int = 0): List<String> {
+        val r = ArrayList<String>()
+        var last = 0
+        var x = find(input, 0)
+        while (x != null && (limit <= 0 || r.size < limit - 1)) {
+            if (x.endExclusive > 0 || x.start > 0) { r.add(input.substring(last, x.start)); last = x.endExclusive }
+            x = x.next()
+        }
+        r.add(input.substring(last))
+        return r
+    }
+    override fun toString(): String = pattern
+    companion object {
+        fun escape(literal: String): String {
+            val sb = StringBuilder()
+            val meta = "\\^$.|?*+()[]{}"
+            for (c in literal) {
+                var k = 0; var hit = false
+                while (k < meta.length) { if (meta[k] == c) hit = true; k++ }
+                if (hit) sb.append('\\')
+                sb.append(c)
+            }
+            return sb.toString()
+        }
+    }
+}
+fun String.toRegex(): Regex = Regex(this)
+fun String.matches(regex: Regex): Boolean = regex.matches(this)
+fun String.replace(regex: Regex, replacement: String): String = regex.replace(this, replacement)
+fun String.split(regex: Regex): List<String> = regex.split(this, 0)
+fun String.contains(regex: Regex): Boolean = regex.containsMatchIn(this)
+"""
+private val REGEX_USE = Regex("""\bRegex\b|\.toRegex\(""")
+
 /** UTF-8 bytes of strings (strings are UTF-8 internally: a byte-wise copy; decoding goes through a C string). */
 const val BYTES = """
 fun String.encodeToByteArray(): ByteArray { val n = kxStrBytes(this); val b = ByteArray(n); var i = 0; while (i < n) { b[i] = kxStrByte(this, i); i++ }; return b }
@@ -684,11 +1071,11 @@ fun ByteArray.decodeToString(startIndex: Int = 0, endIndex: Int = size): String 
 private val BYTES_USE = Regex("""\.(encodeToByteArray|decodeToString)\(""")
 
 fun withPrelude(src: String, p: Program): Program {
-    val idx = INDICES_USE.containsMatchIn(src); val ranges = idx || RANGE_USE.containsMatchIn(src); val result = RESULT_USE.containsMatchIn(src) || COROUTINES_USE.containsMatchIn(src); val strx = STRING_EXT_USE.containsMatchIn(src); val exc = result || COROUTINES_USE.containsMatchIn(src) || SERIALIZATION_USE.containsMatchIn(src) || EXC_USE.containsMatchIn(src); val zip = ZIP_USE.containsMatchIn(src); val sets = SETS_USE.containsMatchIn(src); val pairs = zip || PAIR_USE.containsMatchIn(src)
+    val idx = INDICES_USE.containsMatchIn(src); val ranges = idx || RANGE_USE.containsMatchIn(src); val result = RESULT_USE.containsMatchIn(src) || COROUTINES_USE.containsMatchIn(src); val strx = STRING_EXT_USE.containsMatchIn(src); val exc = REGEX_USE.containsMatchIn(src) || KPROPERTY_USE.containsMatchIn(src) || result || COROUTINES_USE.containsMatchIn(src) || SERIALIZATION_USE.containsMatchIn(src) || EXC_USE.containsMatchIn(src); val zip = ZIP_USE.containsMatchIn(src); val sets = SETS_USE.containsMatchIn(src); val pairs = zip || PAIR_USE.containsMatchIn(src)
     val cmp = COMPARABLE_USE.containsMatchIn(src); val arrx = sets || ARRAY_EXT_USE.containsMatchIn(src); val lists = arrx || LIST_USE.containsMatchIn(src); val linit = LIST_INIT_USE.containsMatchIn(src); val scope = COROUTINES_USE.containsMatchIn(src) || SCOPE_USE.containsMatchIn(src); val aon = ARRAY_OF_NULLS_USE.containsMatchIn(src); val lz = LAZY_USE.containsMatchIn(src); val anyObj = ANY_OBJ_USE.containsMatchIn(src); val mm = MIN_MAX_USE.containsMatchIn(src); val el = EMPTY_LIST_USE.containsMatchIn(src); val mmod = MEMORY_MODEL_USE.containsMatchIn(src); val kcls = KCLASS_USE.containsMatchIn(src)
-    val coro = COROUTINES_USE.containsMatchIn(src); val ser = SERIALIZATION_USE.containsMatchIn(src); val bytes = BYTES_USE.containsMatchIn(src); val strm = STRING_MORE_USE.containsMatchIn(src)
-    if (!strm && !bytes && !strx && !coro && !ser && !sets && !arrx && !kcls && !ranges && !exc && !pairs && !cmp && !lists && !linit && !scope && !aon && !lz && !anyObj && !mm && !el && !mmod) return p
-    val text = (if (ranges) INT_PROGRESSION + LONG_PROGRESSION + CHAR_PROGRESSION + (if (UNSIGNED_USE.containsMatchIn(src)) UNSIGNED_PROGRESSION else "") else "") + (if (exc) EXCEPTION_CLASSES else "") + (if (result) RESULT else "") + (if (pairs) PAIRS else "") + (if (zip) ZIP_EXT else "") + (if (sets) SETS else "") + (if (cmp) COMPARABLE else "") + (if (lists) LIST_EXT else "") + (if (arrx) ARRAY_EXT else "") + (if (lists && ranges) RANGE_LIST_EXT else "") + (if (idx) INDICES else "") + (if (linit) LIST_INIT else "") + (if (scope) SCOPE_FUNS else "") + (if (aon) ARRAY_OF_NULLS else "") + (if (lz) LAZY else "") + (if (anyObj) ANY_OBJ else "") + (if (mm) MIN_MAX else "") + (if (el) EMPTY_LIST else "") + (if (mmod) MEMORY_MODEL else "") + (if (kcls) KCLASS else "") + (if (strx || strm) STRING_EXT else "") + (if (strm) STRING_MORE else "") + (if (strx && STRING_NULLABLE_USE.containsMatchIn(src)) STRING_NULLABLE else "") + (if (coro) KOTLINX_COROUTINES else "") + (if (ser) KOTLINX_SERIALIZATION else "") + (if (bytes) BYTES else "")
+    val coro = COROUTINES_USE.containsMatchIn(src); val ser = SERIALIZATION_USE.containsMatchIn(src); val bytes = BYTES_USE.containsMatchIn(src); val kp = KPROPERTY_USE.containsMatchIn(src); val mk = MAP_KEYS_USE.containsMatchIn(src); val rx = REGEX_USE.containsMatchIn(src); val strm = rx || STRING_MORE_USE.containsMatchIn(src)
+    if (!kp && !mk && !strm && !bytes && !strx && !coro && !ser && !sets && !arrx && !kcls && !ranges && !exc && !pairs && !cmp && !lists && !linit && !scope && !aon && !lz && !anyObj && !mm && !el && !mmod) return p
+    val text = (if (ranges) INT_PROGRESSION + LONG_PROGRESSION + CHAR_PROGRESSION + (if (UNSIGNED_USE.containsMatchIn(src)) UNSIGNED_PROGRESSION else "") else "") + (if (exc) EXCEPTION_CLASSES else "") + (if (result) RESULT else "") + (if (pairs) PAIRS else "") + (if (zip) ZIP_EXT else "") + (if (sets) SETS else "") + (if (cmp) COMPARABLE else "") + (if (lists) LIST_EXT else "") + (if (arrx) ARRAY_EXT else "") + (if (lists && ranges) RANGE_LIST_EXT else "") + (if (idx) INDICES else "") + (if (linit) LIST_INIT else "") + (if (scope) SCOPE_FUNS else "") + (if (aon) ARRAY_OF_NULLS else "") + (if (lz) LAZY else "") + (if (anyObj) ANY_OBJ else "") + (if (mm) MIN_MAX else "") + (if (el) EMPTY_LIST else "") + (if (mmod) MEMORY_MODEL else "") + (if (kcls) KCLASS else "") + (if (strx || strm) STRING_EXT else "") + (if (strm) STRING_MORE else "") + (if (strx && STRING_NULLABLE_USE.containsMatchIn(src)) STRING_NULLABLE else "") + (if (coro) KOTLINX_COROUTINES else "") + (if (ser) KOTLINX_SERIALIZATION else "") + (if (bytes) BYTES else "") + (if (rx) REGEX else "") + (if (kp) KPROPERTY else "") + (if (mk) MAP_KEYS else "")
     val lib = Parser(Lexer(text).lex()).program()
     val taken = p.funs.map { it.name }.toSet() + p.classes.map { it.name }
     return Program(p.funs + lib.funs.filter { it.name !in taken }, p.classes + lib.classes.filter { it.name !in taken },
@@ -701,7 +1088,7 @@ val ANY_BOXED = listOf("Int", "Long", "Double", "Float", "Boolean", "Char", "Str
 val ANY_BOXED_ARRAYS = listOf("IntArray", "LongArray", "DoubleArray", "FloatArray", "BooleanArray", "CharArray", "UIntArray", "ULongArray", "ByteArray")
 // Nullable primitives (`Int?`) and safe calls (`a?.x` may yield one) are boxed like `Any`.
 // A nullable type parameter (`T?`, short names) may be instantiated with a primitive, which is boxed too.
-private val ANY_USE = Regex("""\bAny\b|\b(Int|Long|Double|Float|Boolean|Char|UInt|ULong|Byte|Short|UByte|UShort)\?|\?\.|\b[A-Z]\?|\bResult\b|\brunCatching\b|\bNumber\b|\.to(Int|Long)OrNull\(|\bkotlin\.coroutines\b|\bContinuation\b""")
+private val ANY_USE = Regex("""\bAny\b|\b(Int|Long|Double|Float|Boolean|Char|UInt|ULong|Byte|Short|UByte|UShort)\?|\?\.|\b[A-Z]\?|\bResult\b|\brunCatching\b|\bNumber\b|\.to(Int|Long)OrNull\(|\bkotlin\.coroutines\b|\bContinuation\b|\bChannel\b|\bproduce\b|\bwithTimeoutOrNull\b""")
 
 /**
  * `Any`: a built-in interface with no methods that every class implements. Primitives and strings are boxed into

@@ -201,7 +201,7 @@ fun kxArr(e: JsonElement?, what: String): JsonArray {
 }
 """
 
-val COROUTINES_USE = Regex("""\brunBlocking\b|\bcoroutineScope\b|\bChannel<|\bflow(Of)?\s*[<{(]|\bsuspend\b|\bkotlin\.coroutines\b|\bContinuation\b|\bsupervisorScope\b|\bCoroutineExceptionHandler\b""")
+val COROUTINES_USE = Regex("""\brunBlocking\b|\bcoroutineScope\b|\bChannel<|\bselect\s*<|\bproduce\s*[<{(]|\bflow(Of)?\s*[<{(]|\bsuspend\b|\bkotlin\.coroutines\b|\bContinuation\b|\bsupervisorScope\b|\bCoroutineExceptionHandler\b""")
 val SERIALIZATION_USE = Regex("""@Serializable|\bJson\.|\bKSerializer\b|\bJson(Element|Object|Array|Primitive|Null)\b""")
 private val SERIALIZABLE_CLASS = Regex("""@Serializable\s+(?:data\s+)?class\s+(\w+)""")
 private val SERIALIZABLE_ENUM = Regex("""@Serializable\s+enum\s+class\s+(\w+)""")
@@ -626,7 +626,7 @@ suspend fun joinAll(jobs: List<Job>) { for (j in jobs) j.join() }
 suspend fun <T> awaitAll(ds: List<Deferred<T>>): List<T> { val r = ArrayList<T>(); for (d in ds) r.add(d.await()); return r }
 suspend fun List<Job>.joinAll() { for (j in this) j.join() }
 suspend fun <T> List<Deferred<T>>.awaitAll(): List<T> { val r = ArrayList<T>(); for (d in this) r.add(d.await()); return r }
-class Channel<T>(val capacity: Int) {
+class Channel<T>(val capacity: Int = 0) {
     val buf = ArrayList<T>()
     val receivers = ArrayList<Job>()
     val senders = ArrayList<Job>()
@@ -637,6 +637,8 @@ class Channel<T>(val capacity: Int) {
     val isClosedForReceive: Boolean get() = isClosedForSend && buf.size == 0
     suspend fun send(x: T) {
         if (isClosedForSend) throw IllegalStateException("Channel was closed")
+        // CONFLATED (-1): the newest element replaces an unreceived one; UNLIMITED: never suspends.
+        if (capacity == -1 && buf.size > 0) { val old = buf.removeAt(0) }
         while (capacity > 0 && buf.size >= capacity) { senders.add(KxSched.me()); kxSuspend() }
         buf.add(x)
         val ticket = sent
@@ -646,7 +648,8 @@ class Channel<T>(val capacity: Int) {
         while (capacity == 0 && received <= ticket) { senders.add(KxSched.me()); kxSuspend() }
     }
     fun trySend(x: T): Boolean {
-        if (isClosedForSend || (capacity >= 0 && buf.size >= capacity)) return false
+        if (isClosedForSend || (capacity > 0 && buf.size >= capacity)) return false
+        if (capacity == -1 && buf.size > 0) { val old = buf.removeAt(0) }
         buf.add(x); sent++; KxSched.wakeAll(receivers); return true
     }
     suspend fun receive(): T {
@@ -658,6 +661,23 @@ class Channel<T>(val capacity: Int) {
         KxSched.wakeAll(senders)
         return buf.removeAt(0)
     }
+    fun tryReceive(): ChannelResult<T> {
+        if (buf.size == 0) return ChannelResult<T>(ArrayList<T>(), false, isClosedForSend)
+        received++; KxSched.wakeAll(senders)
+        val one = ArrayList<T>(); one.add(buf.removeAt(0))
+        return ChannelResult<T>(one, true, false)
+    }
+    suspend fun receiveCatching(): ChannelResult<T> {
+        while (buf.size == 0) {
+            if (isClosedForSend) return ChannelResult<T>(ArrayList<T>(), false, true)
+            receivers.add(KxSched.me()); kxSuspend()
+        }
+        received++; KxSched.wakeAll(senders)
+        val one = ArrayList<T>(); one.add(buf.removeAt(0))
+        return ChannelResult<T>(one, true, false)
+    }
+    suspend fun toList(): List<T> { val r = ArrayList<T>(); consumeEach { r.add(it) }; return r }
+    fun cancel() { while (buf.size > 0) { val d = buf.removeAt(0) }; close(); KxSched.wakeAll(senders) }
     fun close() { isClosedForSend = true; KxSched.wakeAll(receivers) }
     suspend fun consumeEach(f: suspend (T) -> Unit) {
         while (true) {
@@ -667,6 +687,65 @@ class Channel<T>(val capacity: Int) {
             KxSched.wakeAll(senders)
             f(buf.removeAt(0))
         }
+    }
+}
+// The value is a 0/1-element list (no `T?` field: the result of a failed receive has no value).
+class ChannelResult<T>(val items: List<T>, val isSuccess: Boolean, val isClosed: Boolean) {
+    val isFailure: Boolean get() = !isSuccess
+    fun getOrNull(): T? { if (items.size == 0) return null; return items[0] }
+    fun getOrThrow(): T { if (!isSuccess) throw IllegalStateException("Channel result is a failure"); return items[0] }
+}
+// Channel capacities (`Channel.UNLIMITED` etc. are rewritten to these in compileToIr).
+val KX_CH_UNLIMITED = 2147483647
+val KX_CH_CONFLATED = -1
+val KX_CH_BUFFERED = 64
+class ProducerScope<T>(val channel: Channel<T>) {
+    suspend fun send(x: T) { channel.send(x) }
+    fun trySend(x: T): Boolean = channel.trySend(x)
+}
+fun <T> CoroutineScope.produce(capacity: Int = 0, block: suspend ProducerScope<T>.() -> Unit): Channel<T> {
+    val ch = Channel<T>(capacity)
+    val p = ProducerScope<T>(ch)
+    launch { try { block(p) } finally { ch.close() } }
+    return ch
+}
+// select { ch.onReceive { }; d.onAwait { }; onTimeout(ms) { } }: clauses are polled in order; when none is ready the
+// coroutine parks on every source and polls again when one of them wakes it.
+class KxClause<R>(val ready: () -> Boolean, val park: (Job) -> Unit, val run: suspend () -> R)
+class SelectBuilder<R> {
+    val clauses = ArrayList<KxClause<R>>()
+    var timeoutAt = -1L
+    var onTimeoutRun: (suspend () -> R)? = null
+    fun <T> Channel<T>.onReceive(f: suspend (T) -> R) {
+        val ch = this
+        clauses.add(KxClause<R>({ ch.buf.size > 0 || ch.isClosedForSend }, { j -> ch.receivers.add(j) }, { f(ch.receive()) }))
+    }
+    fun <T> Channel<T>.onReceiveCatching(f: suspend (ChannelResult<T>) -> R) {
+        val ch = this
+        clauses.add(KxClause<R>({ ch.buf.size > 0 || ch.isClosedForSend }, { j -> ch.receivers.add(j) }, { f(ch.receiveCatching()) }))
+    }
+    fun <T> Deferred<T>.onAwait(f: suspend (T) -> R) {
+        val d = this
+        clauses.add(KxClause<R>({ d.job.isCompleted }, { j -> d.job.waiters.add(j) }, { f(d.await()) }))
+    }
+    fun Job.onJoin(f: suspend () -> R) {
+        val jb = this
+        clauses.add(KxClause<R>({ jb.isCompleted }, { j -> jb.waiters.add(j) }, { f() }))
+    }
+    fun onTimeout(ms: Long, f: suspend () -> R) { timeoutAt = KxSched.now + ms; onTimeoutRun = f }
+}
+suspend fun <R> select(block: SelectBuilder<R>.() -> Unit): R {
+    val b = SelectBuilder<R>()
+    block(b)
+    val me = KxSched.me()
+    while (true) {
+        for (c in b.clauses) if (c.ready()) { KxSched.dropTimer(me); return c.run() }
+        val t = b.onTimeoutRun
+        if (t != null && KxSched.now >= b.timeoutAt) return t()
+        for (c in b.clauses) c.park(me)
+        if (t != null) { KxSched.dropTimer(me); me.wakeAt = b.timeoutAt; KxSched.addTimer(me) }
+        kxSuspend()
+        KxSched.dropTimer(me)
     }
 }
 class FlowCollector<T>(val sink: suspend (T) -> Unit) { suspend fun emit(x: T) { sink(x) } }

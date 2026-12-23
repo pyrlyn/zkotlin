@@ -409,7 +409,10 @@ void rt_oob(int64_t i, int64_t len) {
  * used = 0 until the next rehash compacts them). idx is an open-addressing table of cap slots holding an entry
  * index, EMPTY or TOMB. */
 typedef struct { int64_t rc; int64_t size, cap; int64_t *keys, *vals; uint8_t *used; int32_t skeys; release_fn vrel;
-                 int64_t n, dcap, tombs; int64_t *idx; void *owner; int32_t gc, ctrav; } Map;
+                 int64_t n, dcap, tombs; int64_t *idx; void *owner; int32_t gc, ctrav;
+                 int32_t (*khash)(void *); uint8_t (*keq)(void *, void *); release_fn krel; } Map;
+// Object keys (skeys == 2, rt_omap_new): hashed / compared by the program's hashCode() / equals (khash, keq); the map
+// holds one reference per key (the caller retains a put's key, a put of a present key releases it again: krel).
 // Reference values (`vrel` set): the map owns one reference per value; overwrites and the map release drop it.
 // `owner`, `gc`, `ctrav`: as for List (deferred RC only). The concurrent collector reads n, used and vals, never
 // keys or idx: an entry's value is stored before its used flag and the flag before n (release), so a collector
@@ -428,11 +431,22 @@ static inline uint64_t map_hash_str(const char *s) {
     for (; *s; s++) { h ^= (uint8_t)*s; h *= 1099511628211ULL; }
     return h ^ (h >> 32);
 }
-static inline uint64_t map_hash_of(Map *m, int64_t k) { return m->skeys ? map_hash_str((const char *)(intptr_t)k) : map_hash(k); }
-static inline int map_eq(Map *m, int64_t a, int64_t b) { return m->skeys ? strcmp((const char *)(intptr_t)a, (const char *)(intptr_t)b) == 0 : a == b; }
+static inline uint64_t map_hash_of(Map *m, int64_t k) {
+    if (m->skeys == 2) return map_hash((int64_t)m->khash((void *)(intptr_t)k));
+    return m->skeys ? map_hash_str((const char *)(intptr_t)k) : map_hash(k);
+}
+static inline int map_eq(Map *m, int64_t a, int64_t b) {
+    if (m->skeys == 2) return a == b || (m->keq((void *)(intptr_t)a, (void *)(intptr_t)b) & 1);
+    return m->skeys ? strcmp((const char *)(intptr_t)a, (const char *)(intptr_t)b) == 0 : a == b;
+}
+/* Drops the map's reference to key k (String or object keys). */
+static inline void map_key_release(Map *m, int64_t k) {
+    if (m->skeys == 1) rt_str_release((char *)(intptr_t)k);
+    else if (m->skeys == 2) m->krel((void *)(intptr_t)k);
+}
 Map *rt_map_new(void) {
     Map *m = malloc(sizeof *m);
-    m->skeys = 0; m->vrel = NULL; m->owner = NULL; m->gc = 0; m->ctrav = 0;
+    m->skeys = 0; m->vrel = NULL; m->owner = NULL; m->gc = 0; m->ctrav = 0; m->khash = NULL; m->keq = NULL; m->krel = NULL;
     m->rc = 1; m->size = 0; m->cap = 16; m->n = 0; m->dcap = 12; m->tombs = 0;
     m->keys = malloc(12 * 8); m->vals = rt_gc_mem_alloc(12 * 8); m->used = malloc(12);
     m->idx = malloc(16 * 8); for (int i = 0; i < 16; i++) m->idx[i] = MAP_EMPTY;
@@ -440,6 +454,9 @@ Map *rt_map_new(void) {
     return m;
 }
 Map *rt_smap_new(void) { Map *m = rt_map_new(); m->skeys = 1; return m; }
+Map *rt_omap_new(int32_t (*khash)(void *), uint8_t (*keq)(void *, void *), release_fn krel) {
+    Map *m = rt_map_new(); m->skeys = 2; m->khash = khash; m->keq = keq; m->krel = krel; return m;
+}
 Map *rt_map_with_vrel(Map *m, release_fn rel) { m->vrel = rel; return m; }
 /* Slot of key k in idx, or -1 - (first free slot for inserting it). */
 static int64_t map_slot(Map *m, int64_t k) {
@@ -483,6 +500,7 @@ void rt_map_put(Map *m, int64_t k, int64_t v) {
         int64_t e = m->idx[s], o = m->vals[e];
         ST(m->vals[e], v); OWNER_MOD(m);
         if (m->vrel) m->vrel((void *)(intptr_t)o);
+        if (m->skeys == 2) m->krel((void *)(intptr_t)k);   /* the caller's extra reference to an equal key */
         return;
     }
     if ((m->size + m->tombs + 1) * 4 > m->cap * 3 || m->n == m->dcap) {
@@ -495,7 +513,7 @@ void rt_map_put(Map *m, int64_t k, int64_t v) {
     m->keys[e] = k; ST(m->vals[e], v); STR(m->used[e], 1); STR(m->n, e + 1); m->size++;
     if (m->idx[-1 - s] == MAP_TOMB) m->tombs--;
     m->idx[-1 - s] = e;
-    if (m->skeys) rt_hdr_retain((void *)(intptr_t)k);
+    if (m->skeys == 1) rt_hdr_retain((void *)(intptr_t)k);
     OWNER_MOD(m);
 }
 int32_t rt_map_contains(Map *m, int64_t k) { return map_slot(m, k) >= 0; }
@@ -504,7 +522,8 @@ int64_t rt_map_get(Map *m, int64_t k) {
     int64_t s = map_slot(m, k);
     if (s < 0) {
         fflush(stdout);
-        if (m->skeys) fprintf(stderr, "Exception in thread \"main\" java.lang.NullPointerException: key %s not in map\n", (const char *)(intptr_t)k);
+        if (m->skeys == 2) fprintf(stderr, "Exception in thread \"main\" java.lang.NullPointerException: key not in map\n");
+        else if (m->skeys) fprintf(stderr, "Exception in thread \"main\" java.lang.NullPointerException: key %s not in map\n", (const char *)(intptr_t)k);
         else fprintf(stderr, "Exception in thread \"main\" java.lang.NullPointerException: key %" PRId64 " not in map\n", k);
         exit(1);
     }
@@ -516,7 +535,7 @@ int64_t rt_map_remove(Map *m, int64_t k, int64_t d) {
     if (s < 0) return d;
     int64_t e = m->idx[s], v = m->vals[e];
     m->idx[s] = MAP_TOMB; m->tombs++; ST(m->used[e], 0); m->size--;
-    if (m->skeys) rt_str_release((char *)(intptr_t)m->keys[e]);
+    map_key_release(m, m->keys[e]);
     OWNER_MOD(m);
     return v;
 }
@@ -526,7 +545,7 @@ void rt_map_clear(Map *m) {
     for (int64_t i = 0; i < m->cap; i++) m->idx[i] = MAP_EMPTY;
     OWNER_MOD(m);
     for (int64_t e = 0; e < n; e++) if (m->used[e]) {
-        if (m->skeys) rt_str_release((char *)(intptr_t)m->keys[e]);
+        map_key_release(m, m->keys[e]);
         if (m->vrel) m->vrel((void *)(intptr_t)m->vals[e]);
     }
 }
@@ -539,7 +558,7 @@ int64_t rt_map_val_at(Map *m, int64_t e) { return m->vals[e]; }
 /* Memory only: keys are released here, values by the caller (or by the collector). */
 static void map_free(Map *m) {
     LK(LK_MAP, -1);
-    if (m->skeys) for (int64_t e = 0; e < m->n; e++) if (m->used[e]) rt_str_release((char *)(intptr_t)m->keys[e]);
+    if (m->skeys) for (int64_t e = 0; e < m->n; e++) if (m->used[e]) map_key_release(m, m->keys[e]);
     free(m->keys); free(m->idx);
     if (m->gc) { rt_gc_free_later(m->vals); rt_gc_free_later(m->used); rt_gc_free_later(m); }
     else { rt_gc_mem_free(m->vals); free(m->used); free(m); }

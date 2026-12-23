@@ -198,14 +198,19 @@ class NativeBackend(private val prog: Program, private val genericClasses: Map<S
         "Array" -> if (t.args.singleOrNull()?.name == "String" && mainParams) Ty.Args else Ty.ListTy(resolve(t.args.single()))
         // `Set<T>` / `MutableSet<T>` / `LinkedHashSet<T>`: the prelude's `HashSet<T>`.
         "Set", "MutableSet", "LinkedHashSet" -> if ("HashSet" in genericClasses && t.args.size == 1) instanceTy("HashSet", t.args) else fail("unknown type $t")
-        else -> if (t.name in genericClasses || t.name in genericIfaces) instanceTy(t.name, t.args) else if (t.name in classes) Ty.Cls(t.name) else if (t.name in ifaces) Ty.Iface(t.name) else if (t.name.startsWith("CPointer")) Ty.RawPtr else fail("unknown type $t")
+        // A star projection of a user generic (`G<*, T>` as a lambda's return type) is its `Any?` instance: values of
+        // other instances reach it only through unchecked conversions, as with erased generics.
+        else -> if ((t.name in genericClasses || t.name in genericIfaces) && t.args.any { it.name == "*" } && "Any" in ifaces)
+            instanceTy(t.name, t.args.map { if (it.name == "*") TypeRef("Any", emptyList(), true) else it })
+        else if (t.name in genericClasses || t.name in genericIfaces) instanceTy(t.name, t.args) else if (t.name in classes) Ty.Cls(t.name) else if (t.name in ifaces) Ty.Iface(t.name) else if (t.name.startsWith("CPointer")) Ty.RawPtr else fail("unknown type $t")
     }
 
     /** `Array<String>` is the program arguments only in main's parameter list; elsewhere `Array<T>` is a list. */
     private var mainParams = false
 
     private fun mapTy(k: Ty, v: Ty): Ty {
-        if (!(k.isInt || k == Ty.Char || k == Ty.Str)) fail("HashMap keys must be Int/Long/Char/String, found $k")
+        // Object keys (classes, data classes, enums): hashed and compared through hashCode()/equals (objKeyFns).
+        if (!(k.isInt || k == Ty.Char || k == Ty.Str || (k is Ty.Cls && "kxKeyHash" in genericFuns))) fail("HashMap keys must be Int/Long/Char/String or a class, found $k")
         if (v == Ty.Unit || v is Ty.NBox || v == Ty.RawPtr || (v.llvm == "ptr" && releaseFn(v) == null)) fail("HashMap values of type $v are not supported")
         return Ty.MapTy(k, v)
     }
@@ -1489,7 +1494,8 @@ class NativeBackend(private val prog: Program, private val genericClasses: Map<S
                     }
                     is Ty.MapTy -> {
                         val v = if (rt.v.isRef) consume(coerce(genArg(value), rt.v)) else coerce(genExpr(value), rt.v)
-                        emit("call void @rt_map_put(ptr ${r.v}, i64 ${mapKey(i0, rt)}, i64 ${toSlot(v)})")
+                        val ks = mapKey(i0, rt); retainKey(ks, rt)
+                        emit("call void @rt_map_put(ptr ${r.v}, i64 $ks, i64 ${toSlot(v)})")
                         releaseIfOwned(i0)
                     }
                     is Ty.ListTy -> {
@@ -2835,15 +2841,17 @@ class NativeBackend(private val prog: Program, private val genericClasses: Map<S
                 val pairs = e.args.map { pair(it) ?: fail("$n arguments must be `key to value` pairs") }
                 val exp = expected.lastOrNull { it.first === e }?.second as? Ty.MapTy
                 if (e.typeArgs.size != 2 && pairs.isEmpty() && exp == null) fail("$n needs explicit key/value types, e.g. $n<Int, Long>()")
-                val t = (if (e.typeArgs.size != 2 && pairs.isEmpty()) exp!! else if (e.typeArgs.size == 2) mapTy(resolve(e.typeArgs[0]), resolve(e.typeArgs[1]))
+                // The expected type (`val m: Map<String, Any?> = mapOf(...)`, a parameter) wins over the first pair.
+                val t = (if (e.typeArgs.size != 2 && exp != null) exp else if (e.typeArgs.size == 2) mapTy(resolve(e.typeArgs[0]), resolve(e.typeArgs[1]))
                     else mapTy(probeType(pairs[0].first) ?: fail("cannot infer the key type of $n"), probeType(pairs[0].second) ?: fail("cannot infer the value type of $n"))) as Ty.MapTy
-                val m0 = emitT("call ptr @${if (t.k == Ty.Str) "rt_smap_new" else "rt_map_new"}()")
+                val m0 = if (t.k is Ty.Cls) emitT("call ptr @rt_omap_new(${objKeyFns(t.k)})") else emitT("call ptr @${if (t.k == Ty.Str) "rt_smap_new" else "rt_map_new"}()")
                 // Reference values: the map owns them and releases them on overwrite and with itself.
                 val m = releaseFn(t.v)?.let { emitT("call ptr @rt_map_with_vrel(ptr $m0, ptr $it)") } ?: m0
                 for ((k, v) in pairs) {
                     val kv = genExpr(k)
                     val vv = if (t.v.isRef) consume(coerce(genArg(v), t.v)) else coerce(genExpr(v), t.v)
-                    emit("call void @rt_map_put(ptr $m, i64 ${mapKey(kv, t)}, i64 ${toSlot(vv)})")
+                    val ks = mapKey(kv, t); retainKey(ks, t)
+                    emit("call void @rt_map_put(ptr $m, i64 $ks, i64 ${toSlot(vv)})")
                     releaseIfOwned(kv)
                 }
                 return Val(m, t, true)
@@ -3103,6 +3111,25 @@ class NativeBackend(private val prog: Program, private val genericClasses: Map<S
         else if (r.args.isNotEmpty() && r.name !in f.typeParams) { val one = LinkedHashMap<String, Ty>(); unify(r, ex, f.typeParams, one); for ((k, v) in one) if (k !in env) env[k] = v }
     }
 
+    /** Symbol of top-level generic function [name] instantiated with [bound] (compiled later like a call's instance). */
+    private fun genericInstance(name: String, bound: Map<String, Ty>): String {
+        val f = genericFuns.getValue(name)
+        val sym = "\"k.${f.name}<${f.typeParams.joinToString(",") { bound.getValue(it).toString() }}>\""
+        if (sym !in instances) {
+            val saved = tenv; tenv = bound
+            val sig = try { FunSig(f.name, f.params.map { resolve(it.type) }, f.ret?.let { resolveRet(it) } ?: Ty.Unit, false) } finally { tenv = saved }
+            instances[sym] = Triple(f, bound, sig); pending.add(sym)
+        }
+        return "@$sym"
+    }
+    /** `rt_omap_new` arguments for a map with object keys: hash, equality (prelude kxKeyHash/kxKeyEq) and release. */
+    private fun objKeyFns(k: Ty): String {
+        val b = mapOf("K" to k)
+        return "ptr ${genericInstance("kxKeyHash", b)}, ptr ${genericInstance("kxKeyEq", b)}, ptr ${releaseFn(k)}"
+    }
+    /** A map with object keys holds one reference per key: the key of a put is retained (the runtime drops it if present). */
+    private fun retainKey(k: String, t: Ty.MapTy) { if (t.k is Ty.Cls) retain(emitT("inttoptr i64 $k to ptr"), t.k) }
+
     private fun genGenericCall(f: FunD, e: CallE, cls: ClassInfo? = null, recv: Val? = null): Val {
         if (f.params.size != allArgs(e).size) fail("${f.name} expects ${f.params.size} arguments")
         val env = LinkedHashMap<String, Ty>()
@@ -3186,6 +3213,9 @@ class NativeBackend(private val prog: Program, private val genericClasses: Map<S
                     if (!isBound(pt.args[0])) bindExpectedRet(f, e, env)
                 }
                 if (isFn && pt.args.dropLast(1).any { !isBound(it) }) usageInfer(a.body, pt, f.typeParams, env)
+                // A builder whose lambda constrains its receiver's type variable nowhere (`build { this as D<*> }`):
+                // the variable is unconstrained and becomes `Any?`, as in Kotlin.
+                if (ptn == "\$FnR" && pt.args.size >= 2 && !isBound(pt.args[0])) defaultUnbound(f.typeParams, env) { mentions(pt.args[0], it) }
                 val lps = if (isFn) pt.args.dropLast(1).map { res(it) }.takeIf { l -> l.all { it != null } }?.map { it!! } else null
                 val lrt = if (isFn) res(pt.args.last())?.let { if (it == Ty.UnitV) Ty.Unit else it } else null
                 rawN[i] = genLambda(a, lps, lrt, ptn == "\$FnR", susp = ptn != pt.name)
@@ -3195,6 +3225,9 @@ class NativeBackend(private val prog: Program, private val genericClasses: Map<S
             rawN.map { it!! }
         } finally { while (argTemps.size > atBase) argTemps.removeAt(argTemps.size - 1) } }
         bindExpectedRet(f, e, env)
+        // Unconstrained type variables (`fun <Y: Any> produce(): G<Y, C>` used where `G<*, C>` is expected) become
+        // `Any?` like in Kotlin, but only when nothing in the call mentions them otherwise (no argument to infer from).
+        if (e.args.isEmpty() && e.lambda == null) defaultUnbound(f.typeParams, env) { tp -> f.ret?.let { mentions(it, tp) } == true }
         for (tp in f.typeParams) if (tp !in env) fail("cannot infer type parameter $tp of ${f.name}; pass it explicitly")
         val bound = f.typeParams.associateWith { env.getValue(it) }
         val sym = "\"${if (cls != null) "m.${cls.name}." else "k."}${f.name}<${f.typeParams.joinToString(",") { bound.getValue(it).toString() }}>\""
@@ -3664,9 +3697,20 @@ class NativeBackend(private val prog: Program, private val genericClasses: Map<S
     private fun lub(a: Ty, b: Ty): Ty? {
         if (a == b) return a
         val sb = supertypes(b)?.toSet() ?: return null
+        // One is a supertype of the other (also an instance of a generic class: `DerivedBuildee$X` / `Buildee$X`).
+        if (supertypes(a)?.contains(b) == true) return b
+        if (supertypes(b)?.contains(a) == true) return a
         return supertypes(a)?.firstOrNull { it in sb && !(it is Ty.Cls && it.name.substringBefore('$') in genericClasses) && !(it is Ty.Iface && instOrigin[it.name] != null) }
     }
 
+    private fun mentions(r: TypeRef, tp: String): Boolean = r.name == tp || r.args.any { mentions(it, tp) }
+    /** Binds the still unbound type parameters selected by [which] to `Any?` (when the program has `Any`). */
+    private var noDefault = 0
+    private fun defaultUnbound(tps: List<String>, env: MutableMap<String, Ty>, which: (String) -> Boolean) {
+        if ("Any" !in ifaces || noDefault > 0) return
+        val any = try { resolve(TypeRef("Any", emptyList(), true)) } catch (x: CompileError) { return }
+        for (tp in tps) if (tp !in env && which(tp)) env[tp] = any
+    }
     private fun unify(ref: TypeRef, t: Ty, tps: List<String>, env: MutableMap<String, Ty>) {
         if (ref.name in tps) { if (ref.name !in env && t != Ty.Nothing) env[ref.name] = t; return }
         when {
@@ -3686,7 +3730,21 @@ class NativeBackend(private val prog: Program, private val genericClasses: Map<S
     }
 
     /** Top-level extension functions (`ext$Recv$name`) by name. */
-    private val extFuns: Map<String, List<FunD>> by lazy { prog.funs.filter { it.name.startsWith("ext$") }.groupBy { it.name.removePrefix("ext$").substringAfter("$") } }
+    private val extFuns: Map<String, List<FunD>> by lazy { prog.funs.filter { it.name.startsWith("ext$") }.groupBy { it.name.removePrefix("ext$").substringAfter("$").replace(EXT_OV, "") } }
+    private val EXT_OV = Regex("[$]ov[0-9]+$")
+    /** Among extensions applicable to the receiver, the overload whose parameter types fit the (probed) arguments. */
+    private fun pickExt(fs: List<FunD>, e: CallE): FunD? {
+        if (fs.size <= 1) return fs.firstOrNull()
+        val args = allArgs(e)
+        val byCount = fs.filter { f -> f.params.size - 1 == args.size || (f.params.size - 1 > args.size && f.params.drop(args.size + 1).all { it.default != null }) }
+        if (byCount.size <= 1) return byCount.firstOrNull() ?: fs.first()
+        return byCount.firstOrNull { f -> args.withIndex().all { (i, a) ->
+            if (a is NamedE || a is LambdaE) true else {
+                val pt = try { resolve(f.params[i + 1].type) } catch (x: CompileError) { null }
+                val at = probeType(a)
+                pt == null || at == null || pt == at || (pt is Ty.Iface || at is Ty.Iface)
+            } } } ?: byCount.first()
+    }
     private val LISTY = setOf("List", "MutableList", "ArrayList", "Array", "Collection", "MutableCollection", "Iterable", "Sequence")
 
     /** Does extension receiver type [recv] (with the extension's type parameters [tps]) accept a value of type [t]? */
@@ -4071,6 +4129,9 @@ class NativeBackend(private val prog: Program, private val genericClasses: Map<S
     private var nonNullRecv = false
     private fun method(r: Val, n: String, e0: CallE): Val {
         val t = r.t
+        // `regex.replace(input) { m -> ... }`: the transform overload of Regex.replace (methods have no overloads).
+        if (t is Ty.Cls && t.name == "Regex" && n == "replace" && e0.lambda != null && classes[t.name]?.methods?.containsKey("replaceWith") == true)
+            return method(r, "replaceWith", e0)
         if (t is Ty.NBox && t.inner.isNum && n == "\$bits" && e0.args.isEmpty()) {
             // Data class equality on `Double?`: canonical bits, null -> a pattern no canonical Double has.
             val from = cur; val lv = label("nb.val"); val le = label("nb.end")
@@ -4152,7 +4213,7 @@ class NativeBackend(private val prog: Program, private val genericClasses: Map<S
             if (n == "inv" && e0.args.isEmpty())
                 return withTemps(listOf(r)) { (x) -> genExpr(BinE("xor", x, UnE("-", IntL(1, t == Ty.I64 || t == Ty.U64)).also { it.line = line }).also { it.line = line }) }
         }
-        if (!hasMember(t, n)) extFuns[n]?.firstOrNull { extMatches(t, it.params[0].type, it.typeParams) && !(nn && it.params[0].type.nullable && t.llvm != "ptr") }?.let { f ->
+        if (!hasMember(t, n)) extFuns[n]?.filter { extMatches(t, it.params[0].type, it.typeParams) && !(nn && it.params[0].type.nullable && t.llvm != "ptr") }?.let { pickExt(it, e0) }?.let { f ->
             return withTemps(listOf(r)) { (x) -> genNamedCall(f.name, CallE(NameE(f.name), e0.typeArgs, listOf(x) + e0.args, e0.lambda).also { it.line = line }) }
         }
         dataMethod(r, n, e0)?.let { return it }
@@ -4258,6 +4319,7 @@ class NativeBackend(private val prog: Program, private val genericClasses: Map<S
                     } else Val(fromSlot(emitT("call i64 @rt_map_get_or(ptr ${r.v}, i64 $k, i64 ${toSlot(coerce(genExpr(e.args[1]), t.v))})"), t.v), t.v)
                     else -> {
                         val v = if (t.v.isRef) consume(coerce(genArg(e.args[1]), t.v)) else coerce(genExpr(e.args[1]), t.v)
+                        retainKey(k, t)
                         emit("call void @rt_map_put(ptr ${r.v}, i64 $k, i64 ${toSlot(v)})"); Val("", Ty.Unit)
                     }
                 }.also { releaseIfOwned(kv) }
@@ -4401,7 +4463,9 @@ class NativeBackend(private val prog: Program, private val genericClasses: Map<S
     private fun commonType(tails: List<E>): Ty? {
         fun generic(x: E) = x is CallE && (x.callee as? NameE)?.n?.let { it in genericFuns || it in genericClasses } == true
         if (tails.size < 2 || tails.none { generic(it) }) return null
-        val ts = tails.map { x -> try { probeType(x) } catch (c: CompileError) { null } }
+        // Uninformative alternatives must fail here (not default their type variables to Any?, see defaultUnbound).
+        noDefault++
+        val ts = try { tails.map { x -> try { probeType(x) } catch (c: CompileError) { null } } } finally { noDefault-- }
         if (ts.none { it == null }) return null
         val known = ts.filterNotNull().filter { (it is Ty.Cls || it is Ty.Iface) && fnSig(it) == null }.distinct()  // function types: left to the old path (kt35914)
         return known.singleOrNull()
@@ -4886,6 +4950,16 @@ class NativeBackend(private val prog: Program, private val genericClasses: Map<S
                 return Val(emitT("phi i1 [ ${if (e.op == "&&") "false" else "true"}, %$from ], [ ${b.v}, %$bFrom ]"), Ty.I1)
             }
             "?:" -> {
+                // `m[k] ?: d` on a map: `if (m.containsKey(k)) m[k] else d` (m[k] of an absent key does not yield null here).
+                val el = e.l
+                if (el is IndexE && probeType(el.recv) is Ty.MapTy) {
+                    val mv = genExpr(el.recv); val kv = genExpr(el.idx)
+                    return withTemps(listOf(mv, kv)) { (mx, kx) ->
+                        genExpr(IfE(CallE(MemberE(mx, "containsKey", false).also { it.line = line }, emptyList(), listOf(kx), null).also { it.line = line },
+                            Block(listOf(ExprS(IndexE(mx, kx).also { it.line = line }).also { it.line = line })),
+                            Block(listOf(ExprS(e.r).also { it.line = line }))).also { it.line = line })
+                    }
+                }
                 val a = genExpr(e.l)
                 if (a.t.llvm != "ptr") return a
                 if (a.t is Ty.NBox) elvisBox(a, e.r)?.let { return it }
@@ -5431,6 +5505,7 @@ declare i64 @rt_sb_len(ptr)
 declare void @rt_sb_release(ptr)
 declare ptr @rt_map_new()
 declare ptr @rt_smap_new()
+declare ptr @rt_omap_new(ptr, ptr, ptr)
 declare void @rt_sb_set_length(ptr, i64)
 declare ptr @rt_map_with_vrel(ptr, ptr)
 declare void @rt_map_put(ptr, i64, i64)

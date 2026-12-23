@@ -152,6 +152,8 @@ private fun keepIdx(q: Int, ts: List<Tok>, keep: Set<String>): Boolean {
 const val COLL_LIT = "\$collLit"
 
 /** Recursive-descent parser from tokens to a `Program`. */
+val KPROPERTY_TYPES = setOf("KProperty", "KProperty0", "KProperty1", "KProperty2", "KMutableProperty", "KMutableProperty0", "KMutableProperty1")
+
 class Parser(toks: List<Tok>) {
     /** Tokens padded with extra EOF tokens, so lookahead (`t[p + 1]`) at the end of an unclosed file is an error, not a crash. */
     private val t: List<Tok> = companionExtensions(if (toks.isNotEmpty() && toks.last().k == K.EOF) toks + List(8) { toks.last() } else toks)
@@ -342,9 +344,13 @@ class Parser(toks: List<Tok>) {
         if (ty == null && isVar) fail("delegated var properties need an explicit type")
         val dn = "\$dg\$$n"
         val d = dropLazyMode(expr())
-        fun call(m: String, extra: List<E>) = CallE(MemberE(NameE(dn).also { it.line = line }, m, false).also { it.line = line }, emptyList(), listOf(thisRef, NullL()) + extra, null).also { it.line = line }
-        // `by lazy { }` (the prelude's Lazy): read its `value`.
-        val g = FunD(gname, emptyList(), ty, null, if (isLazyCall(d)) MemberE(NameE(dn).also { it.line = line }, "value", false).also { it.line = line } else call("getValue", emptyList()), line)
+        // The property argument is a `KProperty` carrying the name (`by map` looks the value up by it).
+        fun prop(): E = CallE(NameE("KProperty").also { it.line = line }, emptyList(), listOf(StrL(listOf(n)).also { it.line = line }), null).also { it.line = line }
+        fun call(m: String, extra: List<E>) = CallE(MemberE(NameE(dn).also { it.line = line }, m, false).also { it.line = line }, emptyList(), listOf(thisRef, prop()) + extra, null).also { it.line = line }
+        // `by lazy { }` (the prelude's Lazy): read its `value`. A delegate that is not a constructor call (`by map`)
+        // may return a supertype (`Any?` from `Map<String, Any?>`): the declared type is a cast, as in Kotlin.
+        val get = if (ty != null && d !is CallE) AsE(call("getValue", emptyList()), ty, false).also { it.line = line } else call("getValue", emptyList())
+        val g = FunD(gname, emptyList(), ty, null, if (isLazyCall(d)) MemberE(NameE(dn).also { it.line = line }, "value", false).also { it.line = line } else get, line)
         val s = if (isVar) FunD(sname, listOf(Param("v\$", ty!!)), TypeRef("Unit", emptyList(), false),
             Block(listOf(ExprS(call("setValue", listOf(NameE("v\$")))).also { it.line = line })), null, line) else null
         // Without a declared type the getter's type is inferred from `getValue`.
@@ -823,7 +829,11 @@ class Parser(toks: List<Tok>) {
                     cd.inits, cd.superArgs, cd.typeParams, cd.enumEntries, cd.isValue, cd.superTypeArgs)
                 continue
             }
-            funs.add(FunD("ext$" + recv.name.replace('.', '_').replace("$", "") + (if (recv.name.startsWith("\$Fn")) "${recv.args.size}" else "") + "$" + f.name, listOf(Param("this", recv)) + f.params, f.ret, f.body, f.exprBody, f.line, f.typeParams))
+            val en = "ext$" + recv.name.replace('.', '_').replace("$", "") + (if (recv.name.startsWith("\$Fn")) "${recv.args.size}" else "") + "$" + f.name
+            // Overloads of one extension on one receiver (`String.replace(String, String)` / `(Regex, String)`) are
+            // renamed apart (`...$replace$ov1`); calls pick one by argument types (NativeBackend.pickExt).
+            val dup = funs.count { it.name == en || it.name.startsWith("$en\$ov") }
+            funs.add(FunD(if (dup == 0) en else "$en\$ov$dup", listOf(Param("this", recv)) + f.params, f.ret, f.body, f.exprBody, f.line, f.typeParams))
         }
     }
 
@@ -2399,6 +2409,8 @@ class Parser(toks: List<Tok>) {
             next()
         }
         val nullable = if (isOp("?")) { next(); true } else false
+        // Property references in delegates (`property: KProperty<*>`) are the prelude's non-generic `KProperty`.
+        if (name.removePrefix("kotlin.reflect.") in KPROPERTY_TYPES) return TypeRef("KProperty", emptyList(), nullable)
         val base = aliases[name]?.takeIf { args.isEmpty() }?.let { a -> TypeRef(a.name, a.args, a.nullable || nullable) }
             ?: genericAliases[name]?.takeIf { it.first.size == args.size }?.let { (tps, rhs) ->
                 val a = Subst(tps.zip(args).toMap()).ty(rhs); TypeRef(a.name, a.args, a.nullable || nullable) }
@@ -2938,6 +2950,11 @@ class Parser(toks: List<Tok>) {
                         else CallE(NameE(tk.s).also { it.line = tk.line }, ta, a, lam)
                     } ?: genericAliases[tk.s]?.takeIf { (tps, rhs) -> t[p].k == K.OP && t[p].s == "(" && rhs.args.map { it.name } == tps && rhs.args.none { it.args.isNotEmpty() || it.nullable } }
                         ?.let { NameE(it.second.name) }
+                    // `ConstraintSource()` through `typealias ConstraintSource<Y> = G<Y, C>` without type arguments: the alias's
+                    // own parameters are unconstrained here and become `Any` (C stays).
+                    ?: genericAliases[tk.s]?.takeIf { t[p].k == K.OP && t[p].s == "(" && it.second.name !in genericAliases }?.let { (tps, rhs) ->
+                        val al = Subst(tps.associateWith { TypeRef("Any", emptyList(), false) }).ty(rhs)
+                        CallE(NameE(al.name).also { it.line = tk.line }, al.args, args(), null) }
                     ?: NameE(tk.s)
                 }
             }
