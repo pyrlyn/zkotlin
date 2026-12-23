@@ -224,13 +224,13 @@ fun mangle(n: String, args: List<TypeRef>): String =
 
 /** Canonical spelling of a concrete type argument (`List<Int>` -> `ArrayList<Int>`), matching [tyRef]. */
 fun canon(t: TypeRef): TypeRef = TypeRef(when (t.name) { "List", "MutableList" -> "ArrayList"; "Map", "MutableMap" -> "HashMap"; else -> t.name },
-    t.args.map { canon(it) }, false)
+    t.args.map { canon(it) }, t.nullable && t.name in ANY_BOXED && t.name != "String")
 
 /** Concrete type back to a type reference (for type arguments inferred from values). */
 fun tyRef(t: Ty): TypeRef = when (t) {
     is Ty.ListTy -> TypeRef("ArrayList", listOf(tyRef(t.elem)), false)
     is Ty.MapTy -> TypeRef("HashMap", listOf(tyRef(t.k), tyRef(t.v)), false)
-    is Ty.NBox -> tyRef(t.inner) // generic instances do not track nullability
+    is Ty.NBox -> tyRef(t.inner).let { TypeRef(it.name, it.args, true) }
     else -> TypeRef(t.toString(), emptyList(), false)
 }
 

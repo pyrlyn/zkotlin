@@ -583,6 +583,7 @@ fun <T, K> ArrayList<T>.maxOf(selector: (T) -> K): K { if (size == 0) throw NoSu
 fun <T, K> ArrayList<T>.minOf(selector: (T) -> K): K { if (size == 0) throw NoSuchElementException(); var m = selector(get(0)); var i = 1; while (i < size) { val k = selector(get(i)); if (k < m) m = k; i++ }; return m }
 fun <T> ArrayList<T>.average(): Double { if (size == 0) return 0.0 / 0.0; var s = 0.0; for (x in this) s += x.toDouble(); return s / size }
 fun <T, R> ArrayList<T>.mapNotNull(transform: (T) -> R?): ArrayList<R> { val r = ArrayList<R>(); for (x in this) { val y = transform(x); if (y != null) r.add(y) }; return r }
+fun <T> ArrayList<T?>.filterNotNull(): ArrayList<T> { val r = ArrayList<T>(); for (x in this) if (x != null) r.add(x); return r }
 fun String.toList(): ArrayList<Char> { val r = ArrayList<Char>(); for (c in this) r.add(c); return r }
 fun String.filter(predicate: (Char) -> Boolean): String { val sb = StringBuilder(); for (c in this) if (predicate(c)) sb.append(c); return sb.toString() }
 fun String.filterNot(predicate: (Char) -> Boolean): String { val sb = StringBuilder(); for (c in this) if (!predicate(c)) sb.append(c); return sb.toString() }

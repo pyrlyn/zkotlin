@@ -104,7 +104,7 @@ class NativeBackend(internal val prog: Program, internal val genericClasses: Map
         // Inside generic instances `T?` stays `T` (substituted nullability is not tracked); AnyBox must exist.
         // A nullable type parameter bound to a primitive (`T?`, T = Int) is a boxed nullable primitive.
         if (t.nullable && t.args.isEmpty() && t.name in tenv && r !is Ty.NBox && r != Ty.Str && boxName(r) != null && "AnyBox${boxName(r)}" in classDecls) return Ty.NBox(r)
-        if (!t.nullable || t.name in tenv || tenv.isNotEmpty() || instLine >= 0 || boxName(r)?.let { "AnyBox$it" in classDecls } != true) return r
+        if (!t.nullable || t.name in tenv || boxName(r)?.let { "AnyBox$it" in classDecls } != true) return r
         return if (r != Ty.Str && boxName(r) != null && t.name !in setOf("Short", "UByte", "UShort")) Ty.NBox(r) else r
     }
 
@@ -3989,7 +3989,8 @@ class NativeBackend(internal val prog: Program, internal val genericClasses: Map
             (from is Ty.ListTy && to is Ty.ListTy && elemUpcast(from.elem, to.elem))
 
     internal fun unify(ref: TypeRef, t: Ty, tps: List<String>, env: MutableMap<String, Ty>) {
-        if (ref.name in tps) { if (ref.name !in env && t != Ty.Nothing) env[ref.name] = t; return }
+        // `T?` against `Int?` binds `T` to `Int`.
+        if (ref.name in tps) { if (ref.name !in env && t != Ty.Nothing) env[ref.name] = if (ref.nullable && t is Ty.NBox) t.inner else t; return }
         when {
             t is Ty.ListTy && ref.args.size == 1 -> unify(ref.args[0], t.elem, tps, env)
             t is Ty.MapTy && ref.args.size == 2 -> { unify(ref.args[0], t.k, tps, env); unify(ref.args[1], t.v, tps, env) }
@@ -4549,9 +4550,6 @@ class NativeBackend(internal val prog: Program, internal val genericClasses: Map
         // class with them substituted (the class is generated outside the instance's type bindings).
         val usedTps = if (tenv.isEmpty()) emptyList() else typeNamesIn(lamBodyT).filter { it in tenv }.distinct().sorted()
         val body1 = if (usedTps.isEmpty()) lamBodyT else Subst(usedTps.associateWith { tyRef(tenv.getValue(it)) }).block(lamBodyT)
-        // Function types do not track nullable primitives (`(B?) -> Int?` is `(B) -> Int`): a null result (from a
-        // safe call or a null literal in the body) would be unboxed and fail at run time.
-        if (rt is Ty.NBox && mayYieldNull(lamBodyT)) fail("lambdas returning a nullable ${rt.inner} are not supported")
         // A captured `Int?` stays nullable in its field ([tyRef] drops nullability, which would unbox a captured null).
         fun capRef(t: Ty) = if (t is Ty.NBox) tyRef(t.inner).let { TypeRef(it.name, it.args, true) } else tyRef(t)
         val name = mangle((if (susp) "\$LamS" else "\$Lam") + LamIds.id(b0), caps.map { capRef(it.second) } + (ptys + rt + usedTps.map { tenv.getValue(it) }).map { tyRef(it) })
@@ -4567,13 +4565,6 @@ class NativeBackend(internal val prog: Program, internal val genericClasses: Map
         }
         val v = genNamedCall(name, CallE(NameE(name), emptyList(), caps.map { (n, _) -> NameE(if (n == "\$outer") "\$self" else if (n == "\$recv" || n == "\$thisCap") "this" else n, line = line) }, null))
         return Val(v.v, fnT, v.owned)
-    }
-
-    /** Whether [b] contains a safe call or a null literal. */
-    internal fun mayYieldNull(b: Block): Boolean {
-        var hit = false
-        Subst(emptyMap(), rw = { x -> if (x is NullL || (x is MemberE && x.safe)) hit = true; null }).block(b)
-        return hit
     }
 
     /** Names used as types anywhere in [b] (declarations, casts, type arguments). */
