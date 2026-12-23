@@ -34,6 +34,8 @@ class CompilationContext {
     val libClasses = HashSet<String>()
     /** Top-level functions declared by the prelude or `Any` support, not by the program. */
     val libFuns = HashSet<String>()
+    /** The program needs `Any` though its text does not show it ([NeedAny]). */
+    var forceAny = false
     /** Basename used in `!DIFile` (and therefore zpit's `loc = "line L"` mapping). */
     var sourceFile: String = DEBUG_DEFAULT_FILE
     /** Directory component of `!DIFile`. */

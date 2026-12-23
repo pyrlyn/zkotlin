@@ -241,6 +241,9 @@ class NativeBackend(internal val prog: Program, internal val genericClasses: Map
         if (v.t == Ty.UnitV && t == Ty.Unit) return Val("", Ty.Unit)
         if (v.t == Ty.NBox(Ty.UnitV) && (t == Ty.Unit || t == Ty.UnitV)) return if (t == Ty.Unit) Val("", Ty.Unit) else Val("false", Ty.UnitV)
         if (isAny(t)) return toAny(v, t)
+        // Read-only collections are covariant: `List<Circle>` is a `List<Shape>`.
+        if (v.t is Ty.ListTy && t is Ty.ListTy && elemUpcast(v.t.elem, t.elem)) return Val(v.v, t, v.owned)
+        if (v.t is Ty.MapTy && t is Ty.MapTy && v.t.k == t.k && elemUpcast(v.t.v, t.v)) return Val(v.v, t, v.owned)
         // Into code that drops nullability (generic instances): a checked unbox, like `!!`.
         if (v.t is Ty.NBox && t !is Ty.NBox && t.llvm != "ptr" && t != Ty.Unit) return coerce(genNonNull(v), t)
         if (t is Ty.NBox && v.v != "null") {
@@ -3035,19 +3038,20 @@ class NativeBackend(internal val prog: Program, internal val genericClasses: Map
                 return Val(sb, Ty.SB, true)
             }
             "HashMap", "hashMapOf", "mutableMapOf", "LinkedHashMap", "linkedMapOf", "mapOf" -> {
-                // `mapOf(k to v, ...)`: the pairs are put in order; without type arguments the first pair gives them.
+                // `mapOf(k to v, ...)`: the pairs are put in order; without type arguments the expected type or the pairs give them.
                 fun pair(a: E): Pair<E, E>? = (a as? CallE)?.takeIf { it.args.size == 1 && it.lambda == null && (it.callee as? MemberE)?.n == "to" }?.let { (it.callee as MemberE).recv to it.args[0] }
                 val pairs = e.args.map { pair(it) ?: fail("$n arguments must be `key to value` pairs") }
                 val exp = expected.lastOrNull { it.first === e }?.second as? Ty.MapTy
                 if (e.typeArgs.size != 2 && pairs.isEmpty() && exp == null) fail("$n needs explicit key/value types, e.g. $n<Int, Long>()")
-                val t = (if (e.typeArgs.size != 2 && pairs.isEmpty()) exp!! else if (e.typeArgs.size == 2) mapTy(resolve(e.typeArgs[0]), resolve(e.typeArgs[1]))
-                    else mapTy(probeType(pairs[0].first) ?: fail("cannot infer the key type of $n"), probeType(pairs[0].second) ?: fail("cannot infer the value type of $n"))) as Ty.MapTy
+                fun join(xs: List<E>, what: String) = joinTypes(xs, xs.map { probeType(it) ?: fail("cannot infer the $what type of $n") })
+                val t = (if (e.typeArgs.size == 2) mapTy(resolve(e.typeArgs[0]), resolve(e.typeArgs[1])) else exp
+                    ?: mapTy(join(pairs.map { it.first }, "key"), join(pairs.map { it.second }, "value"))) as Ty.MapTy
                 val m0 = emitT("call ptr @${if (t.k == Ty.Str) "rt_smap_new" else "rt_map_new"}()")
                 // Reference values: the map owns them and releases them on overwrite and with itself.
                 val m = releaseFn(t.v)?.let { emitT("call ptr @rt_map_with_vrel(ptr $m0, ptr $it)") } ?: m0
                 for ((k, v) in pairs) {
                     val kv = genExpr(k)
-                    val vv = if (t.v.isRef) consume(coerce(genArg(v), t.v)) else coerce(genExpr(v), t.v)
+                    val vv = if (t.v.isRef) consume(coerce(argFor(v, t.v, true), t.v)) else coerce(genExpr(v), t.v)
                     emit("call void @rt_map_put(ptr $m, i64 ${mapKey(kv, t)}, i64 ${toSlot(vv)})")
                     releaseIfOwned(kv)
                 }
@@ -3228,17 +3232,19 @@ class NativeBackend(internal val prog: Program, internal val genericClasses: Map
                 if (capOnly) releaseIfOwned(genExpr(e.args[0]))
                 else if (n == "ArrayList" && e.args.isNotEmpty()) fail("ArrayList(collection) is not supported")
                 // Elements typed only together (`listOf(build { set(x) }, build {})`, also packed varargs): their common type.
-                val ct = if (capOnly || e.typeArgs.isNotEmpty()) null else commonType(e.args)
+                val exp = (expected.lastOrNull { it.first === e }?.second as? Ty.ListTy)?.elem
+                val ct = if (capOnly || e.typeArgs.isNotEmpty() || exp != null) null else commonType(e.args)
+                // `val x: List<Shape> = listOf(Circle(), Square())`: explicit or expected element type.
+                val known = e.typeArgs.singleOrNull()?.let { resolve(it) } ?: exp
                 // `listOf(bar<Char> {}, bar {})` (kt35914): a bare call takes the explicit type arguments of a sibling call
                 // of the same generic function.
                 val sib = e.args.filterIsInstance<CallE>().filter { it.typeArgs.isNotEmpty() && (it.callee as? NameE)?.n in genericFuns }
                     .groupBy { (it.callee as NameE).n }.mapValues { (_, l) -> l.map { it.typeArgs }.distinct().singleOrNull() }
                 fun withSib(a: E): E = if (a is CallE && a.typeArgs.isEmpty() && a.callee is NameE) sib[a.callee.n]?.let { ta ->
                     CallE(a.callee, ta, a.args, a.lambda, line = a.line) } ?: a else a
-                val vals = if (capOnly) emptyList() else e.args.map(::withSib).map { a -> if (ct != null) withExpected(a, ct) { genArg(a) } else genArg(a) }
+                val vals = if (capOnly) emptyList() else e.args.map(::withSib).map { a -> if (known != null) argFor(a, known, true) else if (ct != null) withExpected(a, ct) { genArg(a) } else genArg(a) }
                 // `val x: List<String> = listOf()`, a defaulted `List<T>` parameter: the expected type names the element.
-                val et = e.typeArgs.singleOrNull()?.let { resolve(it) } ?: vals.firstOrNull()?.t
-                    ?: (expected.lastOrNull { it.first === e }?.second as? Ty.ListTy)?.elem ?: fail("$n needs an explicit element type, e.g. $n<Long>()")
+                val et = known ?: vals.takeIf { it.isNotEmpty() }?.let { vs -> joinTypes(e.args, vs.map { it.t }) } ?: fail("$n needs an explicit element type, e.g. $n<Long>()")
                     .let { if (it == Ty.Unit) Ty.UnitV else it }
                 val rel = releaseFn(et) ?: "null"
                 val l = emitT("call ptr @rt_list_new(ptr $rel)")
@@ -3959,6 +3965,27 @@ class NativeBackend(internal val prog: Program, internal val genericClasses: Map
         val sb = supertypes(b)?.toSet() ?: return null
         return supertypes(a)?.firstOrNull { it in sb && !(it is Ty.Cls && it.name.substringBefore('$') in genericClasses) && !(it is Ty.Iface && instOrigin[it.name] != null) }
     }
+
+    /**
+     * The type of [items] of the types [ts] kept in one list or map: their least common supertype, `T?` next to a null,
+     * and `Any` for unrelated types. Int literals take the type of the other integers.
+     */
+    internal fun joinTypes(items: List<E>, ts: List<Ty>): Ty {
+        if (ts.distinct().size == 1 || ts.any { fnSig(it) != null || it == Ty.Unit || it == Ty.UnitV }) return ts[0]
+        fun lit(e: E): Boolean = e is IntL || (e is UnE && e.op == UnOp.NEG && lit(e.e))
+        val vals = ts.indices.filter { !(items[it] is NullL || ts[it] == Ty.Nothing) }
+        if (vals.isEmpty()) return ts[0]
+        val nullable = items.any { it is NullL } || ts.any { it is Ty.NBox }
+        val plain = vals.map { i -> i to ts[i].let { if (it is Ty.NBox) it.inner else it } }
+        val ds = plain.filter { (i, t) -> !(t == Ty.I32 && lit(items[i])) }.map { it.second }.distinct().takeIf { it.size == 1 && it[0].isInt } ?: plain.map { it.second }.distinct()
+        val t = ds.drop(1).fold(ds[0] as Ty?) { a, b -> a?.let { lub(it, b) } } ?: if ("Any" in ifaces) Ty.Iface("Any") else throw NeedAny()
+        return if (!nullable || t == Ty.Str || boxName(t) == null) t else if ("Any" in ifaces) Ty.NBox(t) else throw NeedAny()
+    }
+
+    /** May a list or map with elements of type [from] be used as one of [to]? Only references: they are stored alike. */
+    internal fun elemUpcast(from: Ty, to: Ty): Boolean =
+        from == to || ((from is Ty.Cls || from is Ty.Iface) && fnSig(from) == null && fits(from, to)) ||
+            (from is Ty.ListTy && to is Ty.ListTy && elemUpcast(from.elem, to.elem))
 
     internal fun unify(ref: TypeRef, t: Ty, tps: List<String>, env: MutableMap<String, Ty>) {
         if (ref.name in tps) { if (ref.name !in env && t != Ty.Nothing) env[ref.name] = t; return }

@@ -958,7 +958,7 @@ private val SUPER_DECL = Regex("""\binterface\s+\w|\b(sealed|abstract|open)\s+cl
  * `AnyBox<T>` classes. `anyToString__` / `anyEquals__` dispatch over the concrete (non-generic) classes.
  */
 fun withAny(src: String, p: Program): Program {
-    if (!ANY_USE.containsMatchIn(src) && !(DATA_DECL.containsMatchIn(src) && SUPER_DECL.containsMatchIn(src))) return p
+    if (!compilationContext.forceAny && !ANY_USE.containsMatchIn(src) && !(DATA_DECL.containsMatchIn(src) && SUPER_DECL.containsMatchIn(src))) return p
     // Lists (and `Array<T>`, also a list here) as `Any`: a box per primitive/String element type, and one for lists of
 // objects with the element type erased (as on the JVM).
     val boxes = (ANY_BOXED + ANY_BOXED_ARRAYS).joinToString("\n") { "class AnyBox$it(val v: $it)" } + "\nclass AnyBoxList(val v: ArrayList<Any>)\n" +

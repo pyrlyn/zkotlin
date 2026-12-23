@@ -1,0 +1,38 @@
+[1, two, 3.5, c, true, 6]
+6
+true
+true
+int str dbl ? ? ? 
+[Circle(r=1), Square(a=2), Empty]
+7
+3
+3
+12
+4
+15
+dog:woof cat:meow 
+woof
+{a=1, b=x, c=null}
+x
+c3;s4;
+c12;
+{n=1}
+[1, 2]
+1 null z 
+only 
+[1, null, 3]
+4
+[null, a]
+4
+[1.5, 1]
+[1, 2]
+[1, 2, -3]
+3000000001
+42
+[[Circle(r=1)], [Empty, Square(a=1)]]
+1
+[Circle(r=1), Empty]
+[1, a]
+2
+2
+b
