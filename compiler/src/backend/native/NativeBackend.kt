@@ -1786,7 +1786,7 @@ class NativeBackend(internal val prog: Program, internal val genericClasses: Map
             startBlock(le)
             }
         } else {
-            val coll = genExpr(it)
+            val coll = genExpr(it).let { c -> if (c.t == Ty.SB) sbText(c).also { releaseIfOwned(c) } else c }
             if (progKind(coll.t) != null) { iterProg(coll, s); scopes.removeAt(scopes.size - 1); return }
             if (coll.t is Ty.MapTy) { mapFor(coll, coll.t, s, lc, lb, ls, le); scopes.removeAt(scopes.size - 1); return }
             val elemT = when (val ct = coll.t) { is Ty.Arr -> ct.elem; Ty.Str -> Ty.Char; is Ty.ListTy -> ct.elem; else -> fail("cannot iterate over ${coll.t}") }
@@ -2380,6 +2380,7 @@ class NativeBackend(internal val prog: Program, internal val genericClasses: Map
         // An owned box (e.g. a call result in a template) is released once its value is appended.
         if (v.t is Ty.NBox) { appendVal(prefix, lead, unbox(Val(v.v, v.t, false), v.t.inner)); releaseIfOwned(v); return }
         when {
+            v.t == Ty.SB -> appendVal(prefix, lead, sbText(v))
             v.t == Ty.Str || v.t == Ty.RawPtr -> emit("call void @${prefix}str($lead ptr ${v.v})")
             v.t == Ty.Char -> emit("call void @${prefix}char($lead i32 ${v.v})")
             v.t.isUnsigned -> emit("call void @${prefix}u64($lead i64 ${coerce(v, Ty.U64).v})")
@@ -2558,7 +2559,7 @@ class NativeBackend(internal val prog: Program, internal val genericClasses: Map
                 "entries" -> return method(r, "kxEntries", CallE(MemberE(NullL(), "kxEntries", false), emptyList(), emptyList(), null))
                 else -> fail("unknown property $n")
             }
-            Ty.SB -> if (n == "length") Val(emitT("trunc i64 ${emitT("call i64 @rt_sb_len(ptr ${r.v})")} to i32"), Ty.I32) else fail("unknown property $n")
+            Ty.SB -> if (n == "length") Val(emitT("trunc i64 ${emitT("call i64 @rt_sb_len(ptr ${r.v})")} to i32"), Ty.I32) else property(sbText(r), n)
             Ty.Char -> if (n == "code") Val(r.v, Ty.I32) else fail("unknown property $n")
             Ty.Args -> if (n == "size") Val(emitT("sub i32 ${emitT("load i32, ptr @rt_argc")}, 1"), Ty.I32) else fail("unknown property $n")
             Ty.Str -> if (n == "length") Val(emitT("trunc i64 ${libcCall("strlen", listOf(r.v))} to i32"), Ty.I32) else fail("unknown property $n")
@@ -5171,7 +5172,7 @@ class NativeBackend(internal val prog: Program, internal val genericClasses: Map
         val eq = if (e.op == BinOp.IDENT) BinOp.EQ else BinOp.NE
         if (e.l is NullL || e.r is NullL) return genExpr(BinE(if (e.op == BinOp.IDENT) BinOp.EQ else BinOp.NE, e.l, e.r, line = e.line))
         val a = genExpr(e.l); val b = genExpr(e.r)
-        fun refOk(t: Ty) = (t is Ty.Cls && !t.name.startsWith("AnyBox")) || (t is Ty.Iface && !isAny(t)) || t is Ty.Arr || t is Ty.ListTy || t is Ty.MapTy
+        fun refOk(t: Ty) = (t is Ty.Cls && !t.name.startsWith("AnyBox")) || (t is Ty.Iface && !isAny(t)) || t is Ty.Arr || t is Ty.ListTy || t is Ty.MapTy || t == Ty.SB
         if (a.t.llvm != "ptr" && b.t.llvm != "ptr") return compare(eq, a, b)
         // An object against `Any`: objects are viewed as Any as is, so the pointers compare (a boxed primitive never
         // is that object). Two `Any`s stay refused: boxes of equal primitives are distinct here.

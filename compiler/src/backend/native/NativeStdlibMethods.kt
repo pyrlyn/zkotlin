@@ -278,6 +278,9 @@ internal fun NativeBackend.dataMethod(r: Val, n: String, e: CallE): Val? {
     return null
 }
 
+/** The text of the `StringBuilder` [r], which stays borrowed. */
+internal fun NativeBackend.sbText(r: Val) = Val(emitT("call ptr @rt_sb_tostring(ptr ${r.v})"), Ty.Str, true)
+
 /** `hashCode()` of the borrowed [v] (0 for null), as an i32. */
 private fun NativeBackend.hashOrZero(v: Val, e: CallE): String {
     fun hash() = coerce(method(v, "hashCode", CallE(e.callee, emptyList(), emptyList(), null, line = line)), Ty.I32).v
@@ -533,8 +536,10 @@ internal fun NativeBackend.method(r: Val, n: String, e0: CallE): Val {
         t.isInt && n == "toChar" -> Val(emitT("and i32 ${coerce(r, Ty.I32).v}, 65535"), Ty.Char)
         t == Ty.SB && n == "append" -> {
             withPendingTemp(r) {
-                val v = genExpr(e.args.single())
-                appendVal("rt_sb_", "ptr ${r.v}, ", v)
+                // `append(s, start, end)` takes a part of `s`; `append(a, b)` takes several strings.
+                val range = e.args.size == 3 && probeType(e.args[1])?.isInt == true
+                for (a in if (range) listOf(CallE(MemberE(e.args[0], "substring", false, line = line), emptyList(), e.args.drop(1), null, line = line)) else e.args)
+                    appendVal("rt_sb_", "ptr ${r.v}, ", genExpr(a))
             }
             return r
         }
@@ -550,7 +555,7 @@ internal fun NativeBackend.method(r: Val, n: String, e0: CallE): Val {
             emit("call void @rt_sb_set_length(ptr ${r.v}, i64 $len)")
             if (n == "clear") return r else Val("", Ty.Unit)
         }
-        t == Ty.SB && n == "toString" -> Val(emitT("call ptr @rt_sb_tostring(ptr ${r.v})"), Ty.Str, true)
+        t == Ty.SB && n == "toString" -> sbText(r)
         t is Ty.MapTy && e.args.isEmpty() && e.lambda == null && n in setOf("isEmpty", "isNotEmpty", "clear") -> when (n) {
             "clear" -> { emit("call void @rt_map_clear(ptr ${r.v})"); Val("", Ty.Unit) }
             else -> Val(emitT("icmp ${if (n == "isEmpty") "eq" else "ne"} i64 ${emitT("call i64 @rt_map_size(ptr ${r.v})")}, 0"), Ty.I1)
@@ -620,6 +625,8 @@ internal fun NativeBackend.method(r: Val, n: String, e0: CallE): Val {
             val i = coerce(genExpr(e.args.single()), Ty.I64)
             Val(fromSlot(emitT("call i64 @rt_list_remove_at(ptr ${r.v}, i64 ${i.v})"), t.elem), t.elem, t.elem.isRef)
         }
+        // The read-only functions of `CharSequence` work on the current text.
+        t == Ty.SB -> method(sbText(r), n, e0)
         else -> fail("unknown method ${r.t}.$n()")
     }
     releaseIfOwned(r)

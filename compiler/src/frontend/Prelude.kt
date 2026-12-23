@@ -970,7 +970,7 @@ fun String.toLongOrNull(): Long? { val v = kt_parseLong(this, -92233720368547758
 fun String.toIntOrNull(): Int? { val v = kt_parseLong(this, -2147483648L, 2147483647L); if (!kt_parseOk) return null; return v.toInt() }
 """
 private val STRING_NULLABLE_USE = Regex("""\.to(Int|Long)OrNull\(""")
-private val STRING_EXT_USE = Regex("""\.(substring|toInt|toLong|toIntOrNull|toLongOrNull)\(""")
+private val STRING_EXT_USE = Regex("""\.(substring|toInt|toLong|toIntOrNull|toLongOrNull)\(|\b(StringBuilder|buildString)\b""")
 
 /** Common String functions (byte-wise over the UTF-8 representation; case mapping is ASCII only). */
 const val STRING_MORE = """
@@ -1486,7 +1486,37 @@ fun Double.mod(other: Double): Double { val r = this % other; return if (r != 0.
 """
 
 /** Library parts that need no other part, by the text that uses them. */
+/** The functions of `StringBuilder` that change its text; the read-only ones are those of `String`. */
+private const val STRING_BUILDER_FUNS = """
+fun <T> StringBuilder.insert(index: Int, value: T): StringBuilder {
+    if (index < 0 || index > length) throw IndexOutOfBoundsException("offset " + index + ", length " + length)
+    val rest = toString().substring(index); setLength(index); append(value); append(rest); return this
+}
+fun <T> StringBuilder.insertRange(index: Int, value: T, startIndex: Int, endIndex: Int): StringBuilder = insert(index, value.toString().substring(startIndex, endIndex))
+fun <T> StringBuilder.appendRange(value: T, startIndex: Int, endIndex: Int): StringBuilder { append(value.toString().substring(startIndex, endIndex)); return this }
+fun StringBuilder.replace(start: Int, end: Int, value: String): StringBuilder {
+    if (start < 0 || start > length || start > end) throw IndexOutOfBoundsException("start " + start + ", end " + end + ", length " + length)
+    val rest = if (end < length) toString().substring(end) else ""
+    setLength(start); append(value); append(rest); return this
+}
+fun StringBuilder.setRange(startIndex: Int, endIndex: Int, value: String): StringBuilder = replace(startIndex, endIndex, value)
+fun StringBuilder.delete(start: Int, end: Int): StringBuilder = replace(start, end, "")
+fun StringBuilder.deleteRange(startIndex: Int, endIndex: Int): StringBuilder = replace(startIndex, endIndex, "")
+fun StringBuilder.deleteAt(index: Int): StringBuilder {
+    if (index < 0 || index >= length) throw IndexOutOfBoundsException("index " + index + ",length " + length)
+    return replace(index, index + 1, "")
+}
+fun StringBuilder.deleteCharAt(index: Int): StringBuilder = deleteAt(index)
+operator fun StringBuilder.set(index: Int, value: Char) {
+    if (index < 0 || index >= length) throw IndexOutOfBoundsException("index " + index + ",length " + length)
+    replace(index, index + 1, value.toString())
+}
+fun StringBuilder.setCharAt(index: Int, value: Char) { set(index, value) }
+fun StringBuilder.reverse(): StringBuilder { val s = toString(); setLength(0); var i = s.length - 1; while (i >= 0) { append(s[i]); i-- }; return this }
+"""
+
 private val EXTRA_PARTS = listOf(
+    Regex("""\b(StringBuilder|buildString)\b""") to STRING_BUILDER_FUNS,
     Regex("""\bkotlin\.math\b""") to MATH,
     Regex("""\.(mod|floorDiv|count(One|LeadingZero|TrailingZero)Bits|take(Highest|Lowest)OneBit|rotate(Left|Right))\(""") to NUMBER_FUNS,
 )
