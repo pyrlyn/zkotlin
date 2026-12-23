@@ -4,7 +4,8 @@ package zkotlin
  * kotlinx libraries written in Kotlin and merged into a program that uses them (like Prelude.kt):
  *
  * - kotlinx.coroutines subset: `runBlocking`, `coroutineScope`, `launch`, `async`/`await`, `Job` (join, cancel,
- *   isActive/isCompleted), `joinAll`, `awaitAll`, `yield`, `delay`, `Channel` (send/receive/trySend/close/consumeEach)
+ *   isActive/isCompleted), `joinAll`, `awaitAll`, `yield`, `delay`, `Channel` (send/receive/trySend/close/cancel/consumeEach/
+ *   iteration, all capacities, `SendChannel`/`ReceiveChannel`, `produce`)
  *   and cold `Flow` (`flow { emit(x) }`, `flowOf`, `map`, `filter`, `collect`, `toList`). Coroutines are CPS:
  *   suspend functions and suspend lambdas are LLVM coroutines (NativeBackend.genCoroutine) driven by a
  *   single-threaded scheduler: `join`, `await`, `receive`, `send` (full or rendezvous channel), `yield` and
@@ -626,7 +627,7 @@ class Deferred<T>(val compute: suspend () -> T) {
     }
     fun cancel() { job.cancel() }
 }
-class CoroutineScope {
+open class CoroutineScope {
     val children = ArrayList<Job>()
     var failure: Throwable? = null
     var owner: Job? = null
@@ -645,13 +646,17 @@ class CoroutineScope {
     }
     fun launch(context: CoroutineContext = EmptyCoroutineContext, block: suspend CoroutineScope.() -> Unit): Job {
         val child = CoroutineScope()
+        return kxLaunch(child, context) { block(child) }
+    }
+    // Starts body as a child job that runs in the given (new) scope.
+    fun kxLaunch(child: CoroutineScope, context: CoroutineContext, body: suspend () -> Unit): Job {
         val parent = this
         val h = kxHandlerOf(context)
         child.handler = if (h != null) h else handler
         // launch(SupervisorJob()): not a child for failure purposes, its exception goes to the handler.
         val detached = kxIsSupervisor(context)
         val j = Job {
-            kxRunScoped(child) { block(child) }
+            kxRunScoped(child, body)
             val f = child.failure
             if (f != null) { if (detached) kxHandle(child.handler, f) else parent.childFailed(f, child.handler) }
         }
@@ -791,48 +796,138 @@ suspend fun joinAll(jobs: List<Job>) { for (j in jobs) j.join() }
 suspend fun <T> awaitAll(ds: List<Deferred<T>>): List<T> { val r = ArrayList<T>(); for (d in ds) r.add(d.await()); return r }
 suspend fun List<Job>.joinAll() { for (j in this) j.join() }
 suspend fun <T> List<Deferred<T>>.awaitAll(): List<T> { val r = ArrayList<T>(); for (d in this) r.add(d.await()); return r }
-class Channel<T>(val capacity: Int) {
+interface SendChannel<T> {
+    val isClosedForSend: Boolean
+    suspend fun send(x: T)
+    fun trySend(x: T): Boolean
+    fun close(cause: Throwable? = null): Boolean
+}
+interface ReceiveChannel<T> {
+    val isEmpty: Boolean
+    val isClosedForReceive: Boolean
+    suspend fun receive(): T
+    suspend fun consumeEach(f: suspend (T) -> Unit)
+    suspend fun kxEach(f: suspend (T) -> Unit)
+    fun cancel()
+    operator fun iterator(): ChannelIterator<T>
+}
+class Channel<T>(requested: Int = RENDEZVOUS) : SendChannel<T>, ReceiveChannel<T> {
+    companion object {
+        const val RENDEZVOUS = 0
+        const val CONFLATED = -1
+        const val BUFFERED = -2
+        const val UNLIMITED = 2147483647
+    }
+    val capacity: Int = if (requested == BUFFERED) 64 else requested
     val buf = ArrayList<T>()
     val receivers = ArrayList<Job>()
     val senders = ArrayList<Job>()
     var sent = 0L
     var received = 0L
-    var isClosedForSend = false
-    val isEmpty: Boolean get() = buf.size == 0
-    val isClosedForReceive: Boolean get() = isClosedForSend && buf.size == 0
-    suspend fun send(x: T) {
-        if (isClosedForSend) throw IllegalStateException("Channel was closed")
-        while (capacity > 0 && buf.size >= capacity) { senders.add(KxSched.me()); kxSuspend() }
-        buf.add(x)
-        val ticket = sent
+    var closed = false
+    var closeCause: Throwable? = null
+    var cancelled = false
+    // The coroutine of `produce`, cancelled together with the channel.
+    var producer: Job? = null
+    override val isClosedForSend: Boolean get() = closed
+    override val isEmpty: Boolean get() = buf.size == 0
+    override val isClosedForReceive: Boolean get() = closed && buf.size == 0
+    private fun put(x: T) {
+        // Conflated: an element nobody received yet is replaced by the newer one.
+        if (capacity == CONFLATED && buf.size > 0) buf[0] = x else buf.add(x)
         sent++
         KxSched.wakeAll(receivers)
+    }
+    private fun closedError(message: String): Throwable {
+        val c = closeCause
+        return if (c != null) c else IllegalStateException(message)
+    }
+    override suspend fun send(x: T) {
+        if (closed) throw closedError("Channel was closed")
+        while (capacity > 0 && buf.size >= capacity) {
+            senders.add(KxSched.me()); kxSuspend()
+            if (cancelled) throw closedError("Channel was closed")
+        }
+        val ticket = sent
+        put(x)
         // Rendezvous (capacity 0): the sender resumes once a receiver took its element.
-        while (capacity == 0 && received <= ticket) { senders.add(KxSched.me()); kxSuspend() }
+        while (capacity == 0 && received <= ticket) {
+            senders.add(KxSched.me()); kxSuspend()
+            if (cancelled) throw closedError("Channel was closed")
+        }
     }
-    fun trySend(x: T): Boolean {
-        if (isClosedForSend || (capacity >= 0 && buf.size >= capacity)) return false
-        buf.add(x); sent++; KxSched.wakeAll(receivers); return true
+    override fun trySend(x: T): Boolean {
+        if (closed || (capacity >= 0 && buf.size >= capacity)) return false
+        put(x); return true
     }
-    suspend fun receive(): T {
+    // Waits for an element; false when the channel is closed and drained.
+    suspend fun kxAwait(): Boolean {
         while (buf.size == 0) {
-            if (isClosedForSend) throw ClosedReceiveChannelException("Channel was closed")
+            if (closed) { val c = closeCause; if (c != null) throw c; return false }
             receivers.add(KxSched.me()); kxSuspend()
         }
+        return true
+    }
+    fun kxTake(): T {
         received++
         KxSched.wakeAll(senders)
         return buf.removeAt(0)
     }
-    fun close() { isClosedForSend = true; KxSched.wakeAll(receivers) }
-    suspend fun consumeEach(f: suspend (T) -> Unit) {
-        while (true) {
-            while (buf.size == 0 && !isClosedForSend) { receivers.add(KxSched.me()); kxSuspend() }
-            if (buf.size == 0) return
-            received++
-            KxSched.wakeAll(senders)
-            f(buf.removeAt(0))
-        }
+    override suspend fun receive(): T {
+        if (!kxAwait()) throw ClosedReceiveChannelException("Channel was closed")
+        return kxTake()
     }
+    override fun close(cause: Throwable?): Boolean {
+        if (closed) return false
+        closed = true
+        closeCause = cause
+        KxSched.wakeAll(receivers)
+        return true
+    }
+    // Drops the buffered elements and fails every pending and later operation.
+    override fun cancel() {
+        if (cancelled) return
+        cancelled = true
+        if (!closed) closeCause = CancellationException("Channel was cancelled")
+        closed = true
+        while (buf.size > 0) buf.removeAt(buf.size - 1)
+        KxSched.wakeAll(receivers)
+        KxSched.wakeAll(senders)
+        val p = producer
+        producer = null
+        if (p != null) p.cancel()
+    }
+    override suspend fun kxEach(f: suspend (T) -> Unit) { while (kxAwait()) f(kxTake()) }
+    // A failing action cancels the channel, so its producer does not wait for a receiver that is gone.
+    override suspend fun consumeEach(f: suspend (T) -> Unit) {
+        try { kxEach(f) } catch (e: Throwable) { cancel(); throw e }
+    }
+    override operator fun iterator(): ChannelIterator<T> = ChannelIterator<T>(this)
+}
+// `for (x in channel)`: hasNext() suspends until there is an element and holds it for next().
+class ChannelIterator<T>(val channel: Channel<T>) {
+    val held = ArrayList<T>()
+    suspend operator fun hasNext(): Boolean {
+        if (held.size == 0 && channel.kxAwait()) held.add(channel.kxTake())
+        return held.size > 0
+    }
+    operator fun next(): T = held.removeAt(0)
+}
+class ProducerScope<T>(val channel: Channel<T>) : CoroutineScope(), SendChannel<T> {
+    override val isClosedForSend: Boolean get() = channel.isClosedForSend
+    override suspend fun send(x: T) { channel.send(x) }
+    override fun trySend(x: T): Boolean = channel.trySend(x)
+    override fun close(cause: Throwable?): Boolean = channel.close(cause)
+}
+// The channel closes when the block and its children are done, with their failure if there was one.
+fun <T> CoroutineScope.produce(context: CoroutineContext = EmptyCoroutineContext, capacity: Int = 0, block: suspend ProducerScope<T>.() -> Unit): ReceiveChannel<T> {
+    val ch = Channel<T>(capacity)
+    val p = ProducerScope<T>(ch)
+    ch.producer = kxLaunch(p, context) {
+        try { block(p); p.joinChildren(); ch.close() }
+        catch (e: Throwable) { val f = p.failure; ch.close(if (f != null) f else e); throw e }
+    }
+    return ch
 }
 class FlowCollector<T>(val sink: suspend (T) -> Unit) { suspend fun emit(x: T) { sink(x) } }
 class Flow<T>(val run: suspend (FlowCollector<T>) -> Unit) {
@@ -869,7 +964,7 @@ suspend fun <T> Flow<T>.first(): T {
     if (r.size == 0) throw NoSuchElementException("Expected at least one element")
     return r[0]
 }
-fun <T> Channel<T>.receiveAsFlow(): Flow<T> { val ch = this; return Flow<T> { out -> ch.consumeEach { out.emit(it) } } }
+fun <T> ReceiveChannel<T>.receiveAsFlow(): Flow<T> { val ch = this; return Flow<T> { out -> ch.kxEach { out.emit(it) } } }
 // ---- withTimeout / withContext / Dispatchers (single-threaded: dispatchers only name the context) ----
 object Dispatchers {
     val Default: CoroutineContext = EmptyCoroutineContext
