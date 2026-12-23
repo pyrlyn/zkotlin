@@ -93,7 +93,7 @@ Rule for every step: one change -> `compiler/test.sh` green, upstream 3093/3093,
 13. KT-60855 (`GenericLocalClassWithLeakingTypeParameter`) - deliberately skipped.
 
 ### P2 - coroutines
-14. Flow operators done (take/drop/onEach/transform/fold/count/first, receiveAsFlow). Channel capacities, `SendChannel`/`ReceiveChannel`, iteration, `cancel` and `produce` done (`coroutine_channels`). Left: `select`, `flatMap*`, `zip`/`combine`.
+14. Flow operators done (take/drop/onEach/transform/fold/count/first, receiveAsFlow). Channel capacities, `SendChannel`/`ReceiveChannel`, iteration, `cancel` and `produce` done (`coroutine_channels`). `flatMapConcat`/`flatMapMerge`/`flatMapLatest`, `zip` and `combine` done; operators take suspend lambdas (`coroutine_flow_combining`). Left: `select`.
 15. Done single-threaded: `withTimeout`/`withTimeoutOrNull` (virtual time), `withContext`, `Dispatchers.*`. Left: `delay` on a real clock (time is virtual by design of the deterministic scheduler).
 16. Done: cancelled child runs `finally`, frames freed under --leak-check (`kotlinx_coroutines_more`); finally-over-exception leaks fixed in codegen.
 17. Done: `runBlocking`, `coroutineScope` and `supervisorScope` return their block's value (`coroutine_scope_results`); `flow {}` infers its element type from `emit`.
