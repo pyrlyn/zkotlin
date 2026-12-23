@@ -411,6 +411,144 @@
     "raw_ns": "75140750,75202375,74953000,77657916,74803500",
     "flags": "--gc=incremental "
    }
+  },
+  {
+   "run": "gc-epoch-r1",
+   "date": "2026-10-31T19:59:56+02:00",
+   "commit": "2c9e4a9d3a4596de3ad20d445b1a803d503391f0",
+   "dirty": true,
+   "ref": null,
+   "gc": "epoch",
+   "machine": {
+    "model": "Mac15,9",
+    "cpu": "Apple M3 Max",
+    "os": "Darwin 27.0.1",
+    "load": "{ 9.42 18.69 17.45 }"
+   },
+   "toolchain": {
+    "clang": "Apple clang version 21.0.0 (clang-2100.4.1.1)",
+    "opt": "LLVM version 21.1.8"
+   },
+   "metrics": {
+    "ms": 81.024,
+    "raw_ns": "81136834,80262500,82493084,80913917,81020583",
+    "flags": "--gc=epoch "
+   }
+  },
+  {
+   "run": "gc-default-r1",
+   "date": "2026-10-31T20:00:21+02:00",
+   "commit": "2c9e4a9d3a4596de3ad20d445b1a803d503391f0",
+   "dirty": true,
+   "ref": null,
+   "gc": "default",
+   "machine": {
+    "model": "Mac15,9",
+    "cpu": "Apple M3 Max",
+    "os": "Darwin 27.0.1",
+    "load": "{ 10.81 18.28 17.34 }"
+   },
+   "toolchain": {
+    "clang": "Apple clang version 21.0.0 (clang-2100.4.1.1)",
+    "opt": "LLVM version 21.1.8"
+   },
+   "metrics": {
+    "ms": 75.089,
+    "raw_ns": "75404166,74914750,74948625,74904875,75636875",
+    "flags": "--gc=default "
+   }
+  },
+  {
+   "run": "gc-default-r2",
+   "date": "2026-10-31T20:00:40+02:00",
+   "commit": "2c9e4a9d3a4596de3ad20d445b1a803d503391f0",
+   "dirty": true,
+   "ref": null,
+   "gc": "default",
+   "machine": {
+    "model": "Mac15,9",
+    "cpu": "Apple M3 Max",
+    "os": "Darwin 27.0.1",
+    "load": "{ 9.30 17.45 17.06 }"
+   },
+   "toolchain": {
+    "clang": "Apple clang version 21.0.0 (clang-2100.4.1.1)",
+    "opt": "LLVM version 21.1.8"
+   },
+   "metrics": {
+    "ms": 76.022,
+    "raw_ns": "75685708,75854791,76524708,75384708,76688458",
+    "flags": "--gc=default "
+   }
+  },
+  {
+   "run": "gc-epoch-r2",
+   "date": "2026-10-31T20:00:59+02:00",
+   "commit": "2c9e4a9d3a4596de3ad20d445b1a803d503391f0",
+   "dirty": true,
+   "ref": null,
+   "gc": "epoch",
+   "machine": {
+    "model": "Mac15,9",
+    "cpu": "Apple M3 Max",
+    "os": "Darwin 27.0.1",
+    "load": "{ 8.41 16.71 16.81 }"
+   },
+   "toolchain": {
+    "clang": "Apple clang version 21.0.0 (clang-2100.4.1.1)",
+    "opt": "LLVM version 21.1.8"
+   },
+   "metrics": {
+    "ms": 76.228,
+    "raw_ns": "77316542,75256250,75679000,77666875,75687750",
+    "flags": "--gc=epoch "
+   }
+  },
+  {
+   "run": "gc-epoch-r3",
+   "date": "2026-10-31T20:01:23+02:00",
+   "commit": "2c9e4a9d3a4596de3ad20d445b1a803d503391f0",
+   "dirty": true,
+   "ref": null,
+   "gc": "epoch",
+   "machine": {
+    "model": "Mac15,9",
+    "cpu": "Apple M3 Max",
+    "os": "Darwin 27.0.1",
+    "load": "{ 7.56 15.84 16.49 }"
+   },
+   "toolchain": {
+    "clang": "Apple clang version 21.0.0 (clang-2100.4.1.1)",
+    "opt": "LLVM version 21.1.8"
+   },
+   "metrics": {
+    "ms": 76.503,
+    "raw_ns": "77675000,76509417,75797459,76919166,76081750",
+    "flags": "--gc=epoch "
+   }
+  },
+  {
+   "run": "gc-default-r3",
+   "date": "2026-10-31T20:01:47+02:00",
+   "commit": "2c9e4a9d3a4596de3ad20d445b1a803d503391f0",
+   "dirty": true,
+   "ref": null,
+   "gc": "default",
+   "machine": {
+    "model": "Mac15,9",
+    "cpu": "Apple M3 Max",
+    "os": "Darwin 27.0.1",
+    "load": "{ 7.21 15.09 16.20 }"
+   },
+   "toolchain": {
+    "clang": "Apple clang version 21.0.0 (clang-2100.4.1.1)",
+    "opt": "LLVM version 21.1.8"
+   },
+   "metrics": {
+    "ms": 76.306,
+    "raw_ns": "77321166,76739791,76137125,76040333,75709042",
+    "flags": "--gc=default "
+   }
   }
  ]
 }

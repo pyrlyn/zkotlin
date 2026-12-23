@@ -1,0 +1,7 @@
+alloc_throughput 0.000
+big_live_churn 234.375
+cyclic_garbage 0.473
+huge_live_churn 667.369
+live_heap_churn 5.187
+short_lived 0.000
+wide_graph_churn 1588.057
