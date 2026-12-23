@@ -38,7 +38,8 @@ Full description (object layout, RC + Perceus, regions, cycle collector, ownersh
 | `KX_GC_BUDGET_US` | run | per-step budget of `incremental` (default 500) |
 | `KX_GC_FREE_BUDGET_US` | run | `epoch`: freeing budget per epoch boundary (default half of `KX_GC_TARGET_PAUSE_US`, i.e. 1500) |
 | `KX_GC_THREADS` | run | `epoch`: collector threads (default min(cores, 4)) |
-| `KX_GC_MAX_QUEUED` | run | `epoch`: logs the collector may lag before the program waits (default: adaptive, 2-16) |
+| `KX_GC_MAX_QUEUED` | run | `epoch`: logs the collector may lag before the program waits (default: adaptive, 1-16). A set value makes the wait unbounded |
+| `KX_GC_QUEUE_HARD` | run | `epoch`: queued logs past which the program waits without a time limit (default 128) |
 | `KX_GC_EXIT_DRAIN` | run | `epoch`: `1` drains the queue at exit in any build |
 
 ## Selecting an implementation

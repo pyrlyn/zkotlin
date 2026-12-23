@@ -10,8 +10,9 @@
 //     which logs the object as modified.
 //   * Epoch boundary (log full, LOG_CAP entries): the log is handed to the collector (one mutex
 //     round-trip) and the mutator frees objects the collector found dead, under a time budget
-//     (KX_GC_FREE_BUDGET_US, default half of KX_GC_TARGET_PAUSE_US). The boundary is the only pause; it blocks only if the
-//     collector falls more than KX_GC_MAX_QUEUED (adaptive 2-16 by default) logs behind (back-pressure).
+//     (KX_GC_FREE_BUDGET_US, default half of KX_GC_TARGET_PAUSE_US). The boundary is the only pause; it waits only if the
+//     collector falls more than KX_GC_MAX_QUEUED (adaptive 1-16 by default) logs behind (back-pressure), and then for
+//     at most KX_GC_TARGET_PAUSE_US per log, unless KX_GC_QUEUE_HARD logs are queued.
 // Collector (background thread), per log, in order:
 //   1. apply all increments, then all decrements (the mutator is single-threaded, so no count drops to
 //      zero early); every touched object is marked dirty. Count zero -> dead: decrement its traced children
@@ -40,6 +41,7 @@
 // k-fold during a major (both measured worse, see bench/results/gc/exp/combined).
 // Program exit drains the queue only for --leak-check / --alloc malloc builds or KX_GC_EXIT_DRAIN=1.
 // See compiler/gc/docs/architecture.md, section 7.
+#include <errno.h>
 #include <pthread.h>
 #include <stdatomic.h>
 #include <stdint.h>
@@ -47,6 +49,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/mman.h>
+#include <time.h>
 #include <unistd.h>
 #include "kxgc.h"
 
@@ -206,16 +209,24 @@ void rt_cc_dead(void *p) { (void)p; rt_panic("epoch GC: rt_cc_dead"); }
 #define LOG_CAP 32768
 #define MAX_QUEUED_DEFAULT 16   /* logs (256 KiB each) the collector may fall behind; KX_GC_MAX_QUEUED */
 static size_t max_queued;
-#define Q_ADAPT_START 4
-#define Q_ADAPT_MIN 2
+/* A batch is validated only behind the whole queue, so the limit is also how long garbage waits. The bounded wait in
+ * handoff keeps pauses at the target with any limit, which leaves no reason to start high (measured on cyclic_garbage:
+ * peak RSS 17 MiB at 1 log, 23 at 4, same time and pauses). */
+#define Q_ADAPT_START 1
+#define Q_ADAPT_MIN 1
 #define Q_ADAPT_MAX 16   /* was 64: a starved collector (busy machine) doubled it to 64 within a few hand-offs; 64 queued
-                          * logs are 16 MiB of logs plus the garbage they hold back, and exceed the early-validation
-                          * scan (EARLY_SCAN_MAX = 32 logs), so every candidate also waited for the whole queue:
-                          * 2x peak RSS on live_heap_churn (78 vs 36 MiB) in about 1 run of 6 under load */
+                          * logs are 16 MiB of logs plus the garbage they hold back, since a batch of candidates is
+                          * validated only behind the whole queue: 2x peak RSS on live_heap_churn (78 vs 36 MiB) in
+                          * about 1 run of 6 under load */
 #define Q_ADAPT_COOL 16  /* hand-offs between two doublings */
 #define Q_ADAPT_WINDOW 64
 static int q_fixed, q_win, q_win_bad, q_cool, pool_len;   /* guarded by mu */
-static int64_t q_target_ns; static size_t dbg_q_max;
+static int64_t q_target_ns; static size_t dbg_q_max, dbg_q_peak;
+/* Logs (256 KiB each) past which the mutator waits without a time limit, KX_GC_QUEUE_HARD. Below it a wait ends at the
+ * pause target, so a log costs the mutator at most the target and a long detection is absorbed by a queue that grows
+ * by one log per target pause (measured on wide_graph_churn: 32 logs 75 ms max pause, 64 logs 32 ms, 128 logs 4 ms). */
+#define Q_HARD_DEFAULT 128
+static size_t q_hard;
 static int major_slack = -1;          /* KX_GC_MAJOR_SLACK: queue limit multiplier while a major runs (default 1: off; measured: the mutator fills any slack within a major) */
 static _Atomic int c_in_major;         /* collector is in a major detection */
 enum { OP_INC = 0, OP_DEC = 1, OP_MOD = 2 };
@@ -262,6 +273,7 @@ static void handoff(void) {
         const char *e = getenv("KX_GC_MAX_QUEUED");
         if (e && atoi(e) > 0) { max_queued = (size_t)atoi(e); q_fixed = 1; } else max_queued = Q_ADAPT_START;
         e = getenv("KX_GC_TARGET_PAUSE_US"); q_target_ns = (e && *e ? atoll(e) : 3000) * 1000;   /* KX_GC_TARGET_PAUSE_US, default 3 ms */
+        e = getenv("KX_GC_QUEUE_HARD"); q_hard = e && *e ? (size_t)atoll(e) : Q_HARD_DEFAULT;
     }
     if (major_slack < 0) { const char *e = getenv("KX_GC_MAJOR_SLACK"); major_slack = e && *e ? atoi(e) : 1; if (major_slack < 1) major_slack = 1; }
     /* a major detection is one long collector step: let the queue grow (bounded) instead of stopping the
@@ -269,7 +281,18 @@ static void handoff(void) {
      * so the mutator never waits for the whole backlog at once */
 #define Q_LIMIT() (atomic_load_explicit(&c_in_major, memory_order_relaxed) ? max_queued * (size_t)major_slack : max_queued)
     int64_t d = 0;
-    if (q_len > Q_LIMIT()) { int64_t w0 = rt_nanos(); while (q_len > Q_LIMIT()) pthread_cond_wait(&cv_done, &mu); d = rt_nanos() - w0; dbg_bp_ns += d; if (d > dbg_bp_max) dbg_bp_max = d; }
+    if (q_len > dbg_q_peak) dbg_q_peak = q_len;
+    if (q_len > Q_LIMIT()) {
+        int64_t w0 = rt_nanos(); int timed_out = 0;
+        struct timespec until; clock_gettime(CLOCK_REALTIME, &until);
+        until.tv_nsec += q_target_ns % 1000000000; until.tv_sec += q_target_ns / 1000000000 + until.tv_nsec / 1000000000; until.tv_nsec %= 1000000000;
+        while (q_len > Q_LIMIT()) {
+            if (q_fixed || q_len >= q_hard) pthread_cond_wait(&cv_done, &mu);
+            else if (timed_out) break;
+            else timed_out = pthread_cond_timedwait(&cv_done, &mu, &until) == ETIMEDOUT;
+        }
+        d = rt_nanos() - w0; dbg_bp_ns += d; if (d > dbg_bp_max) dbg_bp_max = d;
+    }
     /* Adaptive queue depth (unless KX_GC_MAX_QUEUED is set): a back-pressure wait longer than the pause
      * target doubles the limit (up to Q_ADAPT_MAX, at most once per Q_ADAPT_COOL hand-offs); a window of
      * Q_ADAPT_WINDOW hand-offs with no wait over a quarter of the target and the queue never past half the
@@ -372,7 +395,7 @@ static size_t c_threshold = 10000;
 static int64_t major_ratio = MAJOR_RATIO;   /* adaptive: doubles after a major that found (almost) no garbage */
 /* Candidate cycles of one detection, validated together: set i has id first_id + i and members
  * members[ends[i-1] .. ends[i]). One allocation per detection; batches are validated in FIFO order. */
-typedef struct Batch { struct Batch *next; uint64_t valid_after, first_id; int tried; size_t nsets; size_t *ends; void *members[]; } Batch;
+typedef struct Batch { struct Batch *next; uint64_t valid_after, first_id; size_t nsets; size_t *ends; void *members[]; } Batch;
 static Batch *cands, *cands_tail;
 static uint64_t next_set_id = 1;
 static int64_t dbg_dem_touch, dbg_dem_other, dbg_prom, dbg_major_visits, dbg_minor_visits, dbg_roots_k, dbg_t_mark, dbg_t_scan, dbg_t_apply, dbg_t_valid, dbg_t_detect, c_stable_n, c_deferred_new, dbg_majors, c_traversed, dbg_members, dbg_sets, dbg_pass, dbg_fail_delta, dbg_fail_sigma, dbg_dead, dbg_logs;
@@ -646,7 +669,7 @@ static void batch_close(uint64_t valid_after) {
     size_t bsz = sizeof(Batch) + n * sizeof(void *) + k * sizeof(size_t);
     Batch *b = malloc(bsz); if (!b) rt_panic("OutOfMemoryError");
     dbg_batch_bytes += (int64_t)bsz; if (dbg_batch_bytes > dbg_batch_peak) dbg_batch_peak = dbg_batch_bytes;
-    b->next = NULL; b->tried = 0; b->valid_after = valid_after; b->first_id = cw_first_id; b->nsets = k;
+    b->next = NULL; b->valid_after = valid_after; b->first_id = cw_first_id; b->nsets = k;
     memcpy(b->members, cw_m.items, n * sizeof(void *));
     b->ends = (size_t *)(b->members + n);
     for (size_t i = 0; i < k; i++) b->ends[i] = (size_t)(uintptr_t)cw_ends.items[i];
@@ -997,70 +1020,6 @@ static size_t validate_ready(uint64_t upto, int force) {
     }
     return freed;
 }
-// Early validation: a batch normally waits until the log that was current when its detection ended has
-// been APPLIED (valid_after < applied seq), i.e. behind the whole queue. Once that log has merely been
-// HANDED OFF, every RC operation made before the detection ended is in an applied or a queued log. If no
-// queued log mentions a member or a member's traced child (the objects validation reads or decrements),
-// applying those logs first would not change anything validation looks at, so the batch is validated at
-// once. Otherwise it waits as before. Queued logs are immutable once handed off; scanning them is bounded
-// by EARLY_SCAN_MAX entries (KX_GC_EARLY_SCAN; 0 disables).
-#define EARLY_SCAN_MAX (32 * LOG_CAP)
-static int64_t early_scan_max = -1, dbg_early_ok, dbg_early_hit, dbg_early_skip;
-/* Open-addressing pointer set; `used` lists the occupied slots so clearing costs O(n), not O(capacity) */
-typedef struct { void **k; size_t cap, n; PtrStack used; } PSet;
-static PSet es;
-static void ps_clear(PSet *s) { for (size_t i = 0; i < s->used.len; i++) s->k[(size_t)(uintptr_t)s->used.items[i]] = NULL; s->used.len = 0; s->n = 0; }
-static void ps_add(PSet *s, void *p) {
-    if ((s->n + 1) * 2 > s->cap) {
-        void **old = s->k; size_t oc = s->cap; s->cap = oc ? oc * 2 : 1024; s->k = calloc(s->cap, sizeof(void *)); if (!s->k) rt_panic("OutOfMemoryError"); s->n = 0; s->used.len = 0;
-        for (size_t i = 0; i < oc; i++) if (old[i]) ps_add(s, old[i]);
-        free(old);
-    }
-    size_t m = s->cap - 1, i = (size_t)(((uint64_t)(uintptr_t)p >> 3) * 0x9E3779B97F4A7C15ULL >> 20) & m;
-    while (s->k[i]) { if (s->k[i] == p) return; i = (i + 1) & m; }
-    s->k[i] = p; s->n++; stack_push(&s->used, (void *)(uintptr_t)i);
-}
-static int ps_has(PSet *s, void *p) {
-    if (!s->cap) return 0;
-    size_t m = s->cap - 1, i = (size_t)(((uint64_t)(uintptr_t)p >> 3) * 0x9E3779B97F4A7C15ULL >> 20) & m;
-    while (s->k[i]) { if (s->k[i] == p) return 1; i = (i + 1) & m; }
-    return 0;
-}
-static void es_child(void *t) { if (t && is_traced(t)) ps_add(&es, t); }
-#define ES_MAX_LOGS 64
-static size_t try_early(uint64_t applied_seq) {
-    if (early_scan_max < 0) { const char *e = getenv("KX_GC_EARLY_SCAN"); early_scan_max = e && *e ? atoll(e) : EARLY_SCAN_MAX; }
-    if (!early_scan_max) return 0;
-    Log *pend[ES_MAX_LOGS]; size_t np = 0, entries = 0; uint64_t h;
-    pthread_mutex_lock(&mu);
-    h = handed;
-    for (Log *l = q_head; l && np < ES_MAX_LOGS; l = l->next) { pend[np++] = l; entries += l->n; }
-    int complete = np == q_len;
-    pthread_mutex_unlock(&mu);
-    (void)applied_seq;
-    size_t freed = 0;
-    Batch **pp = &cands;
-    while (*pp) {
-        Batch *b = *pp;
-        if (b->tried || h <= b->valid_after) { pp = &b->next; continue; }
-        b->tried = 1;
-        if (!complete || (int64_t)entries > early_scan_max) { dbg_early_skip++; pp = &b->next; continue; }
-        size_t n = b->nsets ? b->ends[b->nsets - 1] : 0;
-        ps_clear(&es);
-        for (size_t i = 0; i < n; i++) { ps_add(&es, b->members[i]); vtab(b->members[i])->trav(b->members[i], es_child); }
-        int hit = 0;
-        for (size_t j = 0; j < np && !hit; j++)
-            for (size_t i = 0; i < pend[j]->n; i++) if (ps_has(&es, (void *)(pend[j]->a[i] & ~(uintptr_t)3))) { hit = 1; break; }
-        if (hit) { dbg_early_hit++; pp = &b->next; continue; }
-        dbg_early_ok++;
-        *pp = b->next; if (cands_tail == b) cands_tail = NULL;
-        if (!cands_tail) for (Batch *t = cands; t; t = t->next) cands_tail = t;
-        size_t start = 0;
-        for (size_t i = 0; i < b->nsets; i++) { freed += validate(b->first_id + i, (Members){ b->ends[i] - start, b->members + start }); start = b->ends[i]; }
-        batch_free(b);
-    }
-    return freed;
-}
 static void publish_returns(void) {
     if (!c_ret.len) return;
     pthread_mutex_lock(&mu); stack_move(&ret_shared, &c_ret); pthread_mutex_unlock(&mu);
@@ -1102,7 +1061,7 @@ static void *collector_main(void *arg) {
             pthread_cond_broadcast(&cv_done);
             pthread_mutex_unlock(&mu);
             int64_t ta = rt_nanos(); apply_log(l); dbg_logs++;
-            int64_t tb = rt_nanos(); size_t freed = validate_ready(l->seq, 0); freed += try_early(l->seq);
+            int64_t tb = rt_nanos(); size_t freed = validate_ready(l->seq, 0);
             int64_t tc = rt_nanos(); dbg_t_apply += tb - ta; dbg_t_valid += tc - tb;
             int64_t major_at = major_ratio * (c_stable_n > (int64_t)c_threshold ? c_stable_n : (int64_t)c_threshold);
             /* Carry-over (opt-in, KX_GC_CARRY_QUEUE): while the queue holds that many logs, only apply logs and
@@ -1171,15 +1130,15 @@ static void epoch_debug(void) {
         (long long)ep_epochs, (long long)dbg_logs, (long long)ep_detections, (long long)dbg_sets, (long long)dbg_pass, (long long)dbg_fail_delta, (long long)dbg_fail_sigma, (long long)dbg_dead, (long long)dbg_majors, (long long)c_stable_n, c_deferred.len);
     if (e && *e) fprintf(stderr, "epoch: collector apply=%.1fms validate=%.1fms detect=%.1fms (mark %.1f scan %.1f) threads=%d parallel=%lld (ns/visit ser %.1f par %.1f wake %.0f)\n", dbg_t_apply/1e6, dbg_t_valid/1e6, dbg_t_detect/1e6, dbg_t_mark/1e6, dbg_t_scan/1e6, n_threads, (long long)dbg_par_det, ns_ser, ns_par, par_wake_ns);
     if (e && *e) fprintf(stderr, "epoch: roots=%lld minor-visits=%lld major-visits=%lld members=%lld\n", (long long)dbg_roots_k, (long long)dbg_minor_visits, (long long)dbg_major_visits, (long long)dbg_members);
-    if (e && *e) fprintf(stderr, "epoch: prom=%lld dem-touch=%lld held=%lld held-max=%lld major-steps=%lld side-minors=%lld side-visits=%lld early ok=%lld hit=%lld skip=%lld qmax=%zu q=%zu\n", (long long)dbg_prom, (long long)dbg_dem_touch, (long long)dbg_held, (long long)dbg_held_max, (long long)im_steps, (long long)dbg_side_minors, (long long)dbg_side_visits, (long long)dbg_early_ok, (long long)dbg_early_hit, (long long)dbg_early_skip, dbg_q_max, max_queued);
+    if (e && *e) fprintf(stderr, "epoch: prom=%lld dem-touch=%lld held=%lld held-max=%lld major-steps=%lld side-minors=%lld side-visits=%lld qmax=%zu q=%zu qpeak=%zu\n", (long long)dbg_prom, (long long)dbg_dem_touch, (long long)dbg_held, (long long)dbg_held_max, (long long)im_steps, (long long)dbg_side_minors, (long long)dbg_side_visits, dbg_q_max, max_queued, dbg_q_peak);
     if (e && *e) fprintf(stderr, "epoch: backpressure total=%.3fms max=%.3fms boundary max=%.3fms last collect=%.3fms\n", dbg_bp_ns/1e6, dbg_bp_max/1e6, dbg_bmax/1e6, dbg_exit_ns/1e6);
     if (e && *e) fprintf(stderr, "epoch: exit live-traced=%lld ret-pending=%zu roots=%zu deferred=%zu cands=%d\n", (long long)(atomic_load(&t_allocs) - atomic_load(&t_frees)), ret_local.len - ret_pos, c_roots.len, c_deferred.len, cands != NULL);
     if (e && *e) {
         size_t wk = 0; for (int i = 0; i < n_threads; i++) wk += workers[i].work.cap + workers[i].black.cap + workers[i].marked.cap;
-        fprintf(stderr, "epoch: mem MiB slabs=%.1f logs=%lld(%.1f) batches-peak=%.1f stacks(cap): roots=%.1f deferred=%.1f work=%.1f ret=%.1f ret-shared=%.1f ret-local=%.1f im-seen=%.1f hold=%.1f cw=%.1f dying=%.1f workers=%.1f es=%.1f\n",
+        fprintf(stderr, "epoch: mem MiB slabs=%.1f logs=%lld(%.1f) batches-peak=%.1f stacks(cap): roots=%.1f deferred=%.1f work=%.1f ret=%.1f ret-shared=%.1f ret-local=%.1f im-seen=%.1f hold=%.1f cw=%.1f dying=%.1f workers=%.1f\n",
             dbg_slab_bytes / 1048576.0, (long long)dbg_log_allocs, dbg_log_allocs * (double)sizeof(Log) / 1048576.0, dbg_batch_peak / 1048576.0,
             c_roots.cap * 8 / 1048576.0, c_deferred.cap * 8 / 1048576.0, c_work.cap * 8 / 1048576.0, c_ret.cap * 8 / 1048576.0, ret_shared.cap * 8 / 1048576.0, ret_local.cap * 8 / 1048576.0,
-            im_seen.cap * 8 / 1048576.0, c_hold.cap * 8 / 1048576.0, (cw_m.cap + cw_ends.cap) * 8 / 1048576.0, c_dying.cap * 8 / 1048576.0, wk * 8 / 1048576.0, es.cap * 8 / 1048576.0);
+            im_seen.cap * 8 / 1048576.0, c_hold.cap * 8 / 1048576.0, (cw_m.cap + cw_ends.cap) * 8 / 1048576.0, c_dying.cap * 8 / 1048576.0, wk * 8 / 1048576.0);
         fprintf(stderr, "epoch: mem MiB side-minor tab=%.1f stacks=%.1f\n", sm_cap * sizeof(SmEnt) / 1048576.0, (sm_work.cap + sm_black.cap + sm_roots.cap + sm_retry.cap) * 8 / 1048576.0);
     }
 }

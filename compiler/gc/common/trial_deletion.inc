@@ -25,38 +25,53 @@ static PtrStack cc_blacken;   /* ScanBlack work list (separate: scan_black runs 
 static PtrStack cc_garbage;   /* garbage found by CollectWhite, freed by the caller */
 static PtrStack cc_acyclic;   /* acyclic children of garbage, released after CollectRoots */
 static size_t cc_traced;      /* objects visited by mark_gray in the current collection */
+static PfQueue cc_pf;         /* edges of the running MarkGray or ScanBlack */
 
-/* MarkGray child visitor: trial-delete the internal reference to a cyclic child. */
-static void mark_gray_child(void *child) {
-    if (child && is_cyclic(child)) { (*header(child))--; stack_push(&cc_work, child); }
+/* MarkGray child visitor: trial-delete the internal reference to a cyclic child. Coloring at the push keeps
+ * each object on the stack at most once, however many edges reach it. */
+static void mark_gray_edge(void *child) {
+    if (!is_cyclic(child)) return;
+    (*header(child))--;
+    if (color(child) == GRAY) return;
+    CC_VISIT(child);
+    set_color(child, GRAY);
+    cc_traced++;
+    stack_push(&cc_work, child);
 }
+static void mark_gray_child(void *child) { if (child && (child = pf_swap(&cc_pf, child))) mark_gray_edge(child); }
 static void mark_gray(void *root) {
-    size_t traced = 0;
+    if (color(root) == GRAY) return;
+    CC_VISIT(root);
+    set_color(root, GRAY);
+    cc_traced++;
     stack_push(&cc_work, root);
-    while (cc_work.len) {
-        void *obj = stack_pop(&cc_work);
-        if (color(obj) == GRAY) continue;
-        CC_VISIT(obj);
-        set_color(obj, GRAY);
-        traced++;
-        vtab(obj)->trav(obj, mark_gray_child);
+    for (;;) {
+        void *child;
+        if (cc_work.len) { void *obj = stack_pop(&cc_work); vtab(obj)->trav(obj, mark_gray_child); }
+        else if ((child = pf_take(&cc_pf))) mark_gray_edge(child);
+        else break;
     }
-    cc_traced += traced;
 }
 
 /* ScanBlack child visitor: undo the trial deletion and restore the child. */
-static void scan_black_child(void *child) {
-    if (!child || !is_cyclic(child)) return;
+static void scan_black_edge(void *child) {
+    if (!is_cyclic(child)) return;
     (*header(child))++;
     if (color(child) != BLACK) { set_color(child, BLACK); stack_push(&cc_blacken, child); }
 }
+static void scan_black_child(void *child) { if (child && (child = pf_swap(&cc_pf, child))) scan_black_edge(child); }
 static void scan_black(void *obj) {
     set_color(obj, BLACK);
     stack_push(&cc_blacken, obj);
-    while (cc_blacken.len) { void *x = stack_pop(&cc_blacken); vtab(x)->trav(x, scan_black_child); }
+    for (;;) {
+        void *child;
+        if (cc_blacken.len) { void *x = stack_pop(&cc_blacken); vtab(x)->trav(x, scan_black_child); }
+        else if ((child = pf_take(&cc_pf))) scan_black_edge(child);
+        else break;
+    }
 }
 
-static void scan_child(void *child) { if (child && is_cyclic(child)) stack_push(&cc_work, child); }
+static void scan_child(void *child) { if (child && is_cyclic(child) && color(child) == GRAY) stack_push(&cc_work, child); }
 static void scan(void *root) {
     stack_push(&cc_work, root);
     while (cc_work.len) {
@@ -98,13 +113,17 @@ static void release_acyclic_children(void) {
 
 /* Adaptive trigger. CC_THRESHOLD buffered roots start a collection. A collection whose trial deletion
  * traced far more objects than it reclaimed (the roots were live, e.g. relinked list nodes in a cache)
- * doubles the threshold, up to CC_MAX_THRESHOLD, so live structures are not re-traced every 10k
- * decrements; a productive collection resets it. "Unproductive" = reclaimed < traced / CC_PRODUCTIVE_RATIO. */
+ * raises the threshold so live structures are not re-traced every 10k decrements: it doubles up to
+ * CC_MAX_THRESHOLD, and beyond that follows the traced size, so the buffer pays for the next trace of a
+ * large heap at CC_TRACED_PER_ROOT visits per root. Garbage held back grows with the heap, like a heap
+ * growth factor. A productive collection resets it. "Unproductive" = reclaimed < traced / CC_PRODUCTIVE_RATIO. */
 #define CC_THRESHOLD 10000
 #define CC_MAX_THRESHOLD (1u << 18)
 #define CC_PRODUCTIVE_RATIO 4
+#define CC_TRACED_PER_ROOT 4
 static size_t cc_threshold = CC_THRESHOLD;
 static void adapt_threshold(size_t reclaimed) {
-    if (reclaimed * CC_PRODUCTIVE_RATIO < cc_traced) { if (cc_threshold < CC_MAX_THRESHOLD) cc_threshold *= 2; }
-    else cc_threshold = CC_THRESHOLD;
+    if (reclaimed * CC_PRODUCTIVE_RATIO >= cc_traced) { cc_threshold = CC_THRESHOLD; return; }
+    if (cc_threshold < CC_MAX_THRESHOLD) cc_threshold *= 2;
+    if (cc_threshold < cc_traced / CC_TRACED_PER_ROOT) cc_threshold = cc_traced / CC_TRACED_PER_ROOT;
 }

@@ -55,6 +55,23 @@ static void stack_push(PtrStack *s, void *obj) {
 }
 static inline void *stack_pop(PtrStack *s) { return s->items[--s->len]; }
 
+/* FIFO of edges waiting for their target's header: the prefetch issued at the push has landed by the time a
+ * full queue hands the edge back, which turns a graph walk's cache misses into parallel ones. */
+#define PF_DEPTH 16
+typedef struct { void *q[PF_DEPTH]; unsigned head, len; } PfQueue;
+/* Queues p; returns the oldest edge once the queue is full, else NULL. */
+static inline void *pf_swap(PfQueue *f, void *p) {
+    __builtin_prefetch(p, 1);
+    if (f->len < PF_DEPTH) { f->q[(f->head + f->len++) & (PF_DEPTH - 1)] = p; return NULL; }
+    void *old = f->q[f->head]; f->q[f->head] = p; f->head = (f->head + 1) & (PF_DEPTH - 1);
+    return old;
+}
+static inline void *pf_take(PfQueue *f) {
+    if (!f->len) return NULL;
+    void *old = f->q[f->head]; f->head = (f->head + 1) & (PF_DEPTH - 1); f->len--;
+    return old;
+}
+
 /* Adds one collector pause to the statistics. */
 static inline void stats_add_pause(KxGcStats *st, int64_t pause_ns) {
     st->pause_ns_total += pause_ns;

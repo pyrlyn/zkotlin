@@ -126,7 +126,12 @@ Ownership rules:
 - All passes use explicit stacks; deep structures cannot overflow the C stack.
 
 Adaptive threshold: if a collection reclaimed less than 1/4 of what it traced (the roots were live, e.g.
-relinked LRU nodes), the threshold doubles, up to 2^18; a productive collection resets it to 10 000.
+relinked LRU nodes), the threshold doubles, up to 2^18, and is raised to 1/4 of the traced count, so a collection
+that walks a large live graph waits for roots in proportion to it; a productive collection resets it to 10 000.
+
+MarkGray and the scan back to black run edges through a FIFO of 16 prefetched targets (`PfQueue`), which turns the
+cache misses of a graph walk into parallel ones. `epoch` does not use it: measured there it gained nothing and
+slowed `big_live_churn` from 836 to 1260 ms.
 
 Limitation: cycles through an ArrayList/HashMap are not traced by the RC implementations.
 
@@ -158,8 +163,11 @@ changes the generated code for traced (cyclic) classes only:
 
 Epoch boundary (log full, 32768 entries): the mutator hands the log over (one mutex round-trip) and frees
 dead objects returned by the collector under `KX_GC_FREE_BUDGET_US` (default half the target pause, 1.5 ms); allocation also frees
-two returned objects per call. If the collector is more than `KX_GC_MAX_QUEUED` logs behind (adaptive 2-16
-by default, starting at 4; 256 KiB each), the boundary waits (back-pressure); that wait is counted as a pause.
+two returned objects per call. If the collector is more than `KX_GC_MAX_QUEUED` logs behind (adaptive 1-16
+by default, starting at 1; 256 KiB each), the boundary waits (back-pressure); that wait is counted as a pause.
+The wait ends at the pause target even if the collector is still behind, so a long detection does not stop the
+mutator for its whole length: the queue absorbs it, growing by one log per target pause, up to `KX_GC_QUEUE_HARD`
+logs (128 by default, 32 MiB), where the wait has no time limit. A set `KX_GC_MAX_QUEUED` always waits for the queue.
 
 The collector, per log: applies all increments, then all decrements (single mutator, so no count drops to
 zero early), marking each touched object dirty; count zero frees the object (its traced children are
@@ -228,7 +236,8 @@ collection event callback.
 | `KX_GC_BUDGET_US` | run time, `incremental` only: per-step budget in microseconds (default 500) |
 | `KX_GC_FREE_BUDGET_US` | run time, `epoch` only: time per epoch boundary for freeing returned objects (default half of `KX_GC_TARGET_PAUSE_US`: 1500) |
 | `KX_GC_THREADS` | run time, `epoch` only: collector threads for parallel trial deletion (default min(cores, 4)) |
-| `KX_GC_MAX_QUEUED` | run time, `epoch` only: logs the collector may fall behind before the program waits (default: adaptive, 2-16) |
+| `KX_GC_MAX_QUEUED` | run time, `epoch` only: logs the collector may fall behind before the program waits (default: adaptive, 1-16); a set value makes the wait unbounded |
+| `KX_GC_QUEUE_HARD` | run time, `epoch` only: queued logs past which the program waits without a time limit (default 128) |
 | `KX_GC_EXIT_DRAIN=1` | run time, `epoch` only: drain the queue at exit even without `--leak-check` / `--alloc malloc` |
 | `KX_GC_DEBUG=1` | run time, `epoch` only: print epoch/detection/validation counters at each full collection |
 
