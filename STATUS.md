@@ -103,7 +103,7 @@ Kernel time ns (in-process clock), peak RSS (`/usr/bin/time -l`), CPU % = (user+
   `Array<*>` from `Any`, overloads on `Array<A>` / `Array<B>` receivers, calling `main(args)` from code.
 - kotlinx subsets (`compiler/src/frontend/Kotlinx.kt`, tests `kotlinx_coroutines`, `kotlinx_serialization`):
   coroutines (`runBlocking` (also nested) and `coroutineScope`, both returning their block's value, `launch`, `async`/`await`, `Job` with cancellation
-  (`cancel`, `isActive`, `CancellationException` at suspension points, children cancelled with the parent), `Channel` (all capacities, iteration, `produce`),
+  (`cancel`, `isActive`, `CancellationException` at suspension points, children cancelled with the parent), `Channel` (all capacities, iteration, `produce`, `receiveCatching`), `select`/`selectUnbiased`,
   cold `Flow`): CPS. `suspend fun` and suspend function types (`suspend () -> T`, `suspend R.() -> T`) compile to LLVM
   switched-resume coroutines (state machines whose live locals are spilled into a heap frame by CoroSplit); a suspend
   call from a coroutine creates the callee's coroutine and awaits it. A single-threaded scheduler drives the jobs, so

@@ -22,12 +22,12 @@ fun main() = runBlocking {
 
     val conflated = Channel<String>(Channel.CONFLATED)
     conflated.send("old"); conflated.send("new")
-    println(conflated.trySend("newest"))
+    println(conflated.trySend("newest").isSuccess)
     println(conflated.receive() + " " + conflated.isEmpty)
 
     val buffered = Channel<Int>(Channel.BUFFERED)
     var accepted = 0
-    while (buffered.trySend(accepted)) accepted++
+    while (buffered.trySend(accepted).isSuccess) accepted++
     println(accepted)
     println(buffered.close().toString() + " " + buffered.close())
 

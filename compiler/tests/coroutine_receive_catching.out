@@ -1,0 +1,23 @@
+true false false 1 1 null Value(1)
+2
+3
+false true true null null
+no element
+true null broken
+broken
+cancelled
+a 1 false
+b x null
+a null true
+b null gone
+sent 7
+took 7
+100
+true
+timeout
+got 9
+true false
+false true false null
+full
+true true done
+1
