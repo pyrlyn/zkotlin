@@ -281,7 +281,7 @@ private fun NativeBackend.hashOrZero(v: Val, e: CallE): String {
 
 internal fun NativeBackend.method(r: Val, n: String, e0: CallE): Val {
     // `map + map` and `map += map`; the extensions `plus` and `plusAssign` take a pair.
-    if (r.t is Ty.MapTy && (n == "plus" || n == "plusAssign") && e0.args.size == 1 && probeType(e0.args[0]) is Ty.MapTy)
+    if ((n == "plus" || n == "plusAssign") && e0.args.size == 1 && mapArgs(r.t) != null && mapArgs(probeType(e0.args[0])) != null)
         return method(r, if (n == "plus") "plusMap" else "putAll", e0)
     val t = r.t
     // `equals`/`hashCode`/`toString` that a supertype does not declare are the object's own: dispatch as `Any`.
@@ -417,8 +417,8 @@ internal fun NativeBackend.method(r: Val, n: String, e0: CallE): Val {
     }
     // The list functions of sets, ranges, primitive arrays, strings and maps work on a copy of the elements.
     if (n in COLLECTION_FUN_NAMES && "kxEntries" in extFuns && !hasMember(t, n) && !(n == "forEach" && t is Ty.MapTy)) {
-        val copy = if (t is Ty.MapTy) "kxEntries" else "toList"
-        if (t is Ty.MapTy || t is Ty.Arr || t == Ty.Str || n != "reversed" && t is Ty.Cls && t.name in compilationContext.libClasses && hasMember(t, copy) || t is Ty.Cls && instOrigin[t.name]?.first == "HashSet" && "HashSet" in compilationContext.libClasses)
+        val copy = if (mapArgs(t) != null) "kxEntries" else "toList"
+        if (mapArgs(t) != null || t is Ty.Arr || t == Ty.Str || n != "reversed" && t is Ty.Cls && t.name in compilationContext.libClasses && hasMember(t, copy) || t is Ty.Cls && instOrigin[t.name]?.first == "HashSet" && "HashSet" in compilationContext.libClasses)
             return method(method(r, copy, CallE(MemberE((e0.callee as? MemberE)?.recv ?: e0.callee, copy, false, line = line), emptyList(), emptyList(), null, line = line)), n, e0)
     }
     // `x.p(args)` for a property `p` of function type with a getter (a class getter or an extension property): invoke its value.

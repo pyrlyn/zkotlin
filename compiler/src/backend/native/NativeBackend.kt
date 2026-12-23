@@ -162,9 +162,23 @@ class NativeBackend(internal val prog: Program, internal val genericClasses: Map
     internal var mainParams = false
 
     internal fun mapTy(k: Ty, v: Ty): Ty {
-        if (!(k.isInt || k == Ty.Char || k == Ty.Str)) fail("HashMap keys must be Int/Long/Char/String, found $k")
+        if ((!(k.isInt || k == Ty.Char || k == Ty.Str) || v is Ty.NBox) && k != Ty.Unit && k != Ty.RawPtr && v != Ty.Unit && v != Ty.RawPtr && OBJ_MAP in genericClasses) {
+            if ("Any" !in ifaces) throw NeedAny() // `get` returns `V?`
+            return instanceTy(OBJ_MAP, listOf(tyRef(k), tyRef(v)))
+        }
+        if (!(k.isInt || k == Ty.Char || k == Ty.Str)) fail("HashMap keys of type $k are not supported")
         if (v == Ty.Unit || v is Ty.NBox || v == Ty.RawPtr || (v.llvm == "ptr" && releaseFn(v) == null)) fail("HashMap values of type $v are not supported")
         return Ty.MapTy(k, v)
+    }
+
+    /** The key and value types of a map: the runtime's map or the library's [OBJ_MAP]. */
+    internal fun mapArgs(t: Ty?): Pair<Ty, Ty>? = when {
+        t is Ty.MapTy -> t.k to t.v
+        t is Ty.Cls && instOrigin[t.name]?.first == OBJ_MAP -> {
+            val saved = tenv; tenv = emptyMap()
+            try { instOrigin.getValue(t.name).second.map { resolve(it) }.let { it[0] to it[1] } } finally { tenv = saved }
+        }
+        else -> null
     }
 
     internal fun isAny(t: Ty) = t is Ty.Iface && t.name == "Any"
@@ -1470,7 +1484,7 @@ class NativeBackend(internal val prog: Program, internal val genericClasses: Map
                 BinOp.ofOrNull(s.op.dropLast(1))?.let { OP_FUNS[it] }?.takeIf { s.op != "=" }?.let { base ->
                     val tt = probeType(tg)
                     fun has(n: String) = tt != null && (hasMember(tt, n) || hasMext(n, tt) || extFuns[n]?.any { extMatches(tt, it.params[0].type, it.typeParams) } == true)
-                    if ((tt is Ty.Cls || tt is Ty.Iface) && has(base + "Assign") && !has(base) || tt is Ty.MapTy && has(base + "Assign") && !assignable(tg)) {
+                    if ((tt is Ty.Cls || tt is Ty.Iface) && mapArgs(tt) == null && has(base + "Assign") && !has(base) || mapArgs(tt) != null && has(base + "Assign") && !assignable(tg)) {
                         releaseIfOwned(genExpr(CallE(MemberE(tg, base + "Assign", false, line = s.line), emptyList(), listOf(s.value), null, line = s.line)))
                         return
                     }
@@ -3069,11 +3083,19 @@ class NativeBackend(internal val prog: Program, internal val genericClasses: Map
                 // `mapOf(k to v, ...)`: the pairs are put in order; without type arguments the expected type or the pairs give them.
                 fun pair(a: E): Pair<E, E>? = (a as? CallE)?.takeIf { it.args.size == 1 && it.lambda == null && (it.callee as? MemberE)?.n == "to" }?.let { (it.callee as MemberE).recv to it.args[0] }
                 val pairs = e.args.map { pair(it) ?: fail("$n arguments must be `key to value` pairs") }
-                val exp = expected.lastOrNull { it.first === e }?.second as? Ty.MapTy
+                val exp = expected.lastOrNull { it.first === e }?.second?.takeIf { mapArgs(it) != null }
                 if (e.typeArgs.size != 2 && pairs.isEmpty() && exp == null) fail("$n needs explicit key/value types, e.g. $n<Int, Long>()")
                 fun join(xs: List<E>, what: String) = joinTypes(xs, xs.map { probeType(it) ?: fail("cannot infer the $what type of $n") })
                 val t = (if (e.typeArgs.size == 2) mapTy(resolve(e.typeArgs[0]), resolve(e.typeArgs[1])) else exp
-                    ?: mapTy(join(pairs.map { it.first }, "key"), join(pairs.map { it.second }, "value"))) as Ty.MapTy
+                    ?: mapTy(join(pairs.map { it.first }, "key"), join(pairs.map { it.second }, "value")))
+                if (t is Ty.Cls) {
+                    val (kt, vt) = mapArgs(t) ?: throw missing.values.last()
+                    return withTemps(listOf(genExpr(CallE(NameE(OBJ_MAP, line = line), listOf(tyRef(kt), tyRef(vt)), emptyList(), null, line = line)))) { (x) ->
+                        for ((k, v) in pairs) releaseIfOwned(genExpr(CallE(MemberE(x, "put", false, line = line), emptyList(), listOf(k, v), null, line = line)))
+                        genExpr(x)
+                    }
+                }
+                t as Ty.MapTy
                 val m0 = emitT("call ptr @${if (t.k == Ty.Str) "rt_smap_new" else "rt_map_new"}()")
                 // Reference values: the map owns them and releases them on overwrite and with itself.
                 val m = releaseFn(t.v)?.let { emitT("call ptr @rt_map_with_vrel(ptr $m0, ptr $it)") } ?: m0
@@ -4033,7 +4055,7 @@ class NativeBackend(internal val prog: Program, internal val genericClasses: Map
             t is Ty.Cls || t is Ty.Iface -> {
                 val n = if (t is Ty.Cls) t.name else (t as Ty.Iface).name
                 val o = instOrigin[n]
-                if (o != null && o.first == ref.name && o.second.size == ref.args.size) {
+                if (o != null && (o.first == ref.name || o.first == OBJ_MAP && ref.name in MAP_TYPES) && o.second.size == ref.args.size) {
                     val saved = tenv; tenv = emptyMap()
                     val tys = try { o.second.map { resolve(it) } } finally { tenv = saved }
                     ref.args.forEachIndexed { i, a -> unify(a, tys[i], tps, env) }
@@ -4051,11 +4073,11 @@ class NativeBackend(internal val prog: Program, internal val genericClasses: Map
         if (recv.name in tps) return true
         return when (t) {
             is Ty.ListTy -> recv.name in LISTY
-            is Ty.MapTy -> recv.name in setOf("Map", "MutableMap", "HashMap", "LinkedHashMap")
+            is Ty.MapTy -> recv.name in MAP_TYPES
             is Ty.Cls -> {
                 val ci = classes.getValue(t.name)
                 val names = (listOf(t.name) + ci.ancestors + ci.supers)
-                recv.name in names || names.any { instOrigin[it]?.first == recv.name }
+                recv.name in names || names.any { instOrigin[it]?.first == recv.name } || recv.name in MAP_TYPES && instOrigin[t.name]?.first == OBJ_MAP
             }
             is Ty.Iface -> recv.name == t.name || instOrigin[t.name]?.first == recv.name ||
                 // Extension on a function type (`fun (suspend () -> T).startCoroutine`).

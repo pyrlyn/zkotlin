@@ -40,7 +40,7 @@ internal fun NativeBackend.isCheck(v: Val, t: TypeRef): String {
     if (isAny(v.t) && target != null && target !is Ty.Cls && target !is Ty.Iface && anyBoxName(target) == null) fail("type check of Any against $target is not supported")
     val boxed = if (isAny(v.t)) target?.let { anyBoxName(it) } else null
     val special = if (isAny(v.t) && t.name in LISTY && (star || target is Ty.ListTy)) (if (target is Ty.ListTy) listOfNotNull(anyBoxName(target)?.let { "AnyBox$it" }) else (listOf("") + ANY_BOXED).map { "AnyBoxList$it" } + classes.keys.filter { it.startsWith("AnyBoxOf\$ArrayList") })
-    else if (isAny(v.t) && star && t.name in setOf("Map", "MutableMap", "HashMap", "LinkedHashMap")) classes.keys.filter { it.startsWith("AnyBoxOf\$HashMap") }
+    else if (isAny(v.t) && star && t.name in MAP_TYPES) classes.keys.filter { it.startsWith("AnyBoxOf\$HashMap") } + instanceClasses(OBJ_MAP, true)
     else if (isAny(v.t) && star && t.name in setOf("Set", "MutableSet", "LinkedHashSet")) instanceClasses("HashSet", true)
     else if (target == null && !star) when (t.name) {
         "Number" -> if (isAny(v.t)) listOf("Int", "Long", "Double", "Float", "Byte", "UInt", "ULong").map { "AnyBox$it" } else emptyList()
