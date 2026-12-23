@@ -446,24 +446,24 @@ fun <T> ArrayList<T>.contentToString(): String { var s = "["; var i = 0; for (x 
 fun <T> ArrayList<T>.contentEquals(o: ArrayList<T>): Boolean { if (size != o.size) return false; var i = 0; while (i < size) { if (get(i) != o.get(i)) return false; i++ }; return true }
 """
 private val ARRAY_EXT_USE = Regex("""\.(reversedArray|copyOf|contentToString|toList|reversed|iterator|contentEquals)\(|[(,=]\s*\*\s*\w|\bvararg\b[^)]*=|\bStringBuilder\b""")
-/** Sets: an insertion-ordered `HashSet<T>` class over a list (Kotlin's default sets keep insertion order too). */
+/** Sets: an insertion-ordered `HashSet<T>` class over the keys of a map (Kotlin's default sets keep insertion order too). */
 const val SETS = """
 class HashSet<T>() {
-    val items = ArrayList<T>()
-    val size: Int get() = items.size
-    fun add(x: T): Boolean { if (items.contains(x)) return false; items.add(x); return true }
+    val kxMap = HashMap<T, Boolean>()
+    val size: Int get() = kxMap.size
+    fun add(x: T): Boolean { if (kxMap.containsKey(x)) return false; kxMap.put(x, true); return true }
     fun addAll(xs: ArrayList<T>): Boolean { var ch = false; for (x in xs) if (add(x)) ch = true; return ch }
-    fun remove(x: T): Boolean = items.remove(x)
-    fun contains(x: T): Boolean = items.contains(x)
-    fun isEmpty(): Boolean = items.size == 0
-    fun isNotEmpty(): Boolean = items.size != 0
-    fun clear() { items.clear() }
-    fun toList(): ArrayList<T> { val r = ArrayList<T>(); for (x in items) r.add(x); return r }
-    fun first(): T = items.first()
-    override fun hashCode(): Int { var h = 0; for (x in items) h += x.hashCode(); return h }
-    fun equals(o: HashSet<T>): Boolean { if (o.size != size) return false; for (x in items) if (!o.contains(x)) return false; return true }
-    operator fun iterator() = items.iterator()
-    override fun toString(): String = "${'$'}items"
+    fun remove(x: T): Boolean { if (!kxMap.containsKey(x)) return false; kxMap.remove(x); return true }
+    fun contains(x: T): Boolean = kxMap.containsKey(x)
+    fun isEmpty(): Boolean = kxMap.isEmpty()
+    fun isNotEmpty(): Boolean = kxMap.isNotEmpty()
+    fun clear() { kxMap.clear() }
+    fun toList(): ArrayList<T> = kxMap.keys
+    fun first(): T { for ((k, v) in kxMap) return k; throw NoSuchElementException("Collection is empty.") }
+    override fun hashCode(): Int { var h = 0; for ((k, v) in kxMap) h += k.hashCode(); return h }
+    fun equals(o: HashSet<T>): Boolean { if (o.size != size) return false; for ((k, v) in kxMap) if (!o.contains(k)) return false; return true }
+    operator fun iterator() = kxMap.keys.iterator()
+    override fun toString(): String = "" + kxMap.keys
 }
 fun <T> emptySet(): HashSet<T> = HashSet<T>()
 fun <T> setOf(vararg xs: T): HashSet<T> { val s = HashSet<T>(); for (x in xs) s.add(x); return s }
@@ -598,8 +598,6 @@ fun String.takeWhile(predicate: (Char) -> Boolean): String { var i = 0; while (i
 fun String.dropWhile(predicate: (Char) -> Boolean): String { var i = 0; while (i < length && predicate(this[i])) i++; return substring(i, length) }
 fun String.reversed(): String { val sb = StringBuilder(); var i = length - 1; while (i >= 0) { sb.append(this[i]); i-- }; return sb.toString() }
 fun String.chunked(size: Int): ArrayList<String> { if (size <= 0) throw IllegalArgumentException("size " + size + " must be greater than zero."); val r = ArrayList<String>(); var i = 0; while (i < length) { r.add(substring(i, if (i + size < length) i + size else length)); i += size }; return r }
-data class MapEntry__<K, V>(val key: K, val value: V) { override fun toString(): String = "" + key + "=" + value }
-fun <K, V> HashMap<K, V>.kxEntries(): ArrayList<MapEntry__<K, V>> { val r = ArrayList<MapEntry__<K, V>>(); for ((k, v) in this) r.add(MapEntry__(k, v)); return r }
 fun <K, V> HashMap<K, V>.toList(): ArrayList<Pair<K, V>> { val r = ArrayList<Pair<K, V>>(); for ((k, v) in this) r.add(Pair(k, v)); return r }
 fun <K, V> HashMap<K, V>.filter(predicate: (MapEntry__<K, V>) -> Boolean): HashMap<K, V> { val m = HashMap<K, V>(); for ((k, v) in this) if (predicate(MapEntry__(k, v))) m.put(k, v); return m }
 fun <K, V> HashMap<K, V>.filterNot(predicate: (MapEntry__<K, V>) -> Boolean): HashMap<K, V> { val m = HashMap<K, V>(); for ((k, v) in this) if (!predicate(MapEntry__(k, v))) m.put(k, v); return m }
@@ -769,6 +767,8 @@ class HashMap__<K, V>() {
 
 /** Further functions of maps. */
 const val MAP_FUNS = """
+data class MapEntry__<K, V>(val key: K, val value: V) { override fun toString(): String = "" + key + "=" + value }
+fun <K, V> HashMap<K, V>.kxEntries(): ArrayList<MapEntry__<K, V>> { val r = ArrayList<MapEntry__<K, V>>(); for ((k, v) in this) r.add(MapEntry__(k, v)); return r }
 fun <K, V> emptyMap(): HashMap<K, V> = HashMap<K, V>()
 fun <K, V> HashMap<K, V>.contains(key: K): Boolean = containsKey(key)
 fun <K, V> HashMap<K, V>.containsValue(value: V): Boolean { for ((k, v) in this) if (v == value) return true; return false }
@@ -1150,7 +1150,7 @@ fun <T : Any> CPointer.asStableRef(): StableRef<T> = StableRef<T>(this)
 private val ARC_REFS_USE = Regex("""\bWeakReference\b|\bStableRef\b|\bstableRefOf\b|\basStableRef\b""")
 
 fun withPrelude(src: String, p: Program): Program {
-    val idx = INDICES_USE.containsMatchIn(src); val ranges = idx || RANGE_USE.containsMatchIn(src); val result = RESULT_USE.containsMatchIn(src) || COROUTINES_USE.containsMatchIn(src); val strx = STRING_EXT_USE.containsMatchIn(src) || COLLECTION_FUNS_USE.containsMatchIn(src) || STRING_FORMAT_USE.containsMatchIn(src); val exc = result || MAP_FUNS_USE.containsMatchIn(src) || STRING_FORMAT_USE.containsMatchIn(src) || MAP_GET_VALUE_USE.containsMatchIn(src) || PROPERTIES_USE.containsMatchIn(src) || COLLECTION_FUNS_USE.containsMatchIn(src) || COROUTINES_USE.containsMatchIn(src) || SERIALIZATION_USE.containsMatchIn(src) || EXC_USE.containsMatchIn(src); val zip = ZIP_USE.containsMatchIn(src); val sets = SETS_USE.containsMatchIn(src); val maps = MAP_FUNS_USE.containsMatchIn(src); val pairs = zip || maps || COLLECTION_FUNS_USE.containsMatchIn(src) || PAIR_USE.containsMatchIn(src)
+    val idx = INDICES_USE.containsMatchIn(src); val ranges = idx || RANGE_USE.containsMatchIn(src); val result = RESULT_USE.containsMatchIn(src) || COROUTINES_USE.containsMatchIn(src); val strx = STRING_EXT_USE.containsMatchIn(src) || COLLECTION_FUNS_USE.containsMatchIn(src) || STRING_FORMAT_USE.containsMatchIn(src); val exc = result || MAP_FUNS_USE.containsMatchIn(src) || SETS_USE.containsMatchIn(src) || STRING_FORMAT_USE.containsMatchIn(src) || MAP_GET_VALUE_USE.containsMatchIn(src) || PROPERTIES_USE.containsMatchIn(src) || COLLECTION_FUNS_USE.containsMatchIn(src) || COROUTINES_USE.containsMatchIn(src) || SERIALIZATION_USE.containsMatchIn(src) || EXC_USE.containsMatchIn(src); val zip = ZIP_USE.containsMatchIn(src); val sets = SETS_USE.containsMatchIn(src); val maps = sets || COLLECTION_FUNS_USE.containsMatchIn(src) || MAP_FUNS_USE.containsMatchIn(src); val pairs = zip || maps || COLLECTION_FUNS_USE.containsMatchIn(src) || PAIR_USE.containsMatchIn(src)
     val cmp = COMPARABLE_USE.containsMatchIn(src); val arrx = sets || COLLECTION_FUNS_USE.containsMatchIn(src) || ARRAY_EXT_USE.containsMatchIn(src); val lists = arrx || LIST_USE.containsMatchIn(src); val linit = LIST_INIT_USE.containsMatchIn(src); val scope = COROUTINES_USE.containsMatchIn(src) || SCOPE_USE.containsMatchIn(src); val aon = ARRAY_OF_NULLS_USE.containsMatchIn(src); val amore = ARRAY_MORE_USE.containsMatchIn(src); val lz = LAZY_USE.containsMatchIn(src); val anyObj = ANY_OBJ_USE.containsMatchIn(src); val mm = MIN_MAX_USE.containsMatchIn(src); val el = EMPTY_LIST_USE.containsMatchIn(src); val mmod = MEMORY_MODEL_USE.containsMatchIn(src); val kcls = KCLASS_USE.containsMatchIn(src)
     val coro = COROUTINES_USE.containsMatchIn(src); val ser = SERIALIZATION_USE.containsMatchIn(src); val bytes = BYTES_USE.containsMatchIn(src); val strm = STRING_MORE_USE.containsMatchIn(src); val fmt = STRING_FORMAT_USE.containsMatchIn(src); val colls = COLLECTION_FUNS_USE.containsMatchIn(src); val mgv = MAP_GET_VALUE_USE.containsMatchIn(src); val props = PROPERTIES_USE.containsMatchIn(src)
     val arcRefs = ARC_REFS_USE.containsMatchIn(src)
