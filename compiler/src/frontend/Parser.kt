@@ -2779,8 +2779,10 @@ class Parser(toks: List<Tok>) {
                     next()
                     expectOp("="); skipNLOnly()
                     val d = "\$d${destructN++}"
+                    // The value first: a lambda in it would take the pending statements into its own body.
+                    val value = expr()
                     names.forEachIndexed { i, n -> if (n != "_") pendingStmts.add(destructVar(d, n, i, isVar || n in vars, line)) }
-                    VarS(d, false, null, expr())
+                    VarS(d, false, null, value)
                 } else {
                 val name = ident()
                 val ty = if (isOp(":")) { next(); type() } else null
