@@ -3272,10 +3272,16 @@ class NativeBackend(internal val prog: Program, internal val genericClasses: Map
                 body.setLength(sb); allocas.setLength(sa); cur = sc; term = st
                 cd.ctorParams.forEachIndexed { i, p -> unify(p.type, tys[i], cd.typeParams, env) }
                 // `block(Controller())` / `val c: Controller<String> = Controller()`: the rest from the expected type.
-                if (cd.typeParams.any { it !in env }) expected.lastOrNull { it.first === e }?.second?.let { ex ->
+                expected.lastOrNull { it.first === e }?.second?.let { ex ->
                     val one = LinkedHashMap<String, Ty>()
                     unify(TypeRef(n, cd.typeParams.map { TypeRef(it, emptyList(), false) }, false), ex, cd.typeParams, one)
-                    for ((k, v) in one) if (k !in env) env[k] = v
+                    // `val b: Box<Int?> = Box(1)`: the expected arguments replace the inferred ones if the values fit them.
+                    val wider = cd.typeParams.all { it in one } && cd.typeParams.any { it in env && env[it] != one[it] } && cd.ctorParams.indices.all { i ->
+                        val pt = probe { val sv = tenv; tenv = sv + one; try { resolve(cd.ctorParams[i].type) } finally { tenv = sv } }
+                        val at = if (pt == null || tys[i] == pt) pt else probe { argFor(e.args[i], pt).t }
+                        pt != null && at != null && (at == pt || at == Ty.RawPtr && pt.llvm == "ptr" || pt == Ty.NBox(at) || e.args[i] is IntL && pt.isInt || elemUpcast(at, pt) || fits(at, pt))
+                    }
+                    for ((k, v) in one) if (wider || k !in env) env[k] = v
                 }
                 // `when { ... -> build { setTypeVariable(x) }; else -> Buildee() }`: the sibling builder's type.
                 cd.typeParams.map { tp -> tyRef(env[tp] ?: fail("cannot infer type parameter $tp of $n; pass it explicitly")) }
@@ -3373,7 +3379,9 @@ class NativeBackend(internal val prog: Program, internal val genericClasses: Map
      */
     /** `fun <T> f(): T` with an expected result type: T is the expected type. */
     internal fun bindExpectedRet(f: FunD, e: CallE, env: MutableMap<String, Ty>) {
-        val r = f.ret ?: return
+        // `fun <T> call(fn: () -> T) = fn()`: the result type of the called parameter.
+        val called = ((f.exprBody as? CallE)?.callee as? NameE)?.n
+        val r = f.ret ?: f.params.firstOrNull { it.name == called }?.type?.takeIf { baseFn(it.name) == "\$Fn" && !it.nullable }?.args?.last() ?: return
         // The call may have been normalized (trailing lambda, defaults) into a new CallE with the same callee.
         val ex = (expected.lastOrNull { it.first === e } ?: expected.lastOrNull()?.takeIf { it.first.callee === e.callee })?.second ?: return
         if (r.name in f.typeParams && r.name !in env && r.args.isEmpty() && !r.nullable && ex !is Ty.NBox) env[r.name] = ex
