@@ -397,7 +397,11 @@ class NativeBackend(internal val prog: Program, internal val genericClasses: Map
             for (m in c.methods) {
                 line = m.line
                 if (m.typeParams.isNotEmpty()) {
-                    if (c.name in poly || c.superClass != null) fail("generic method '${m.name}' in an open class hierarchy is not supported")
+                    // Instances of a generic method are called directly, never through a vtable: that is only right
+                    // while no other class of the hierarchy declares the method.
+                    val overridable = (m.body == null && m.exprBody == null) || classOrder.any { d -> d !== c && d.methods.any { it.name == m.name } &&
+                        (d.name in classes.getValue(c.name).ancestors || c.name in classes.getValue(d.name).ancestors) }
+                    if (overridable) fail("overriding generic method '${m.name}' is not supported")
                     continue
                 }
                 if (m.ret == null && m.exprBody != null) { inferPending.add(m to c); continue }
@@ -1635,11 +1639,11 @@ class NativeBackend(internal val prog: Program, internal val genericClasses: Map
         val it = if (it0 is BinE && it0.op == BinOp.RANGE && probeType(it0.l).let { t -> (t is Ty.Cls || t is Ty.Iface) && progKind(t) == null })
             CallE(MemberE(it0.l, "rangeTo", false, line = it0.line), emptyList(), listOf(it0.r), null, line = it0.line)
         else it0
-        // `for (x in c)` over a class with `operator fun iterator()` (hasNext/next): a while loop over the iterator.
+        // `for (x in c)` over a class or interface with `operator fun iterator()` (hasNext/next): a while loop over the iterator.
         if (!(it is BinE && it.op in setOf(BinOp.RANGE, BinOp.UNTIL, BinOp.DOWN_TO, BinOp.STEP))) {
             val pt = probeType(it)
-            val cn = (pt as? Ty.Cls)?.name
-            if (cn != null && classes[cn]?.methods?.containsKey("iterator") == true) {
+            val methods = when (pt) { is Ty.Cls -> classes[pt.name]?.methods; is Ty.Iface -> ifaces[pt.name]?.methods; else -> null }
+            if (methods?.containsKey("iterator") == true) {
                 val l = s.line
                 fun <X : E> mk(x: X): X = x.also { e -> e.line = l }
                 fun call(r: E, n: String) = mk(CallE(mk(MemberE(r, n, false)), emptyList(), emptyList(), null))
