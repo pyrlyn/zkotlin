@@ -142,6 +142,8 @@ class NativeBackend(internal val prog: Program, internal val genericClasses: Map
         "ShortArray" -> Ty.Arr(Ty.I32)
         "UByteArray", "UShortArray" -> Ty.Arr(Ty.U32)
         "StringBuilder" -> Ty.SB
+        // Properties passed to delegates know their name only, so the type arguments do not matter.
+        "KProperty", "KProperty0", "KProperty1", "KMutableProperty", "KMutableProperty0", "KMutableProperty1" -> if ("KProperty" in classes) Ty.Cls("KProperty") else fail("unknown type $t")
         "ArcWeak" -> if (arcMode) Ty.Weak else fail("WeakReference and StableRef need --memory=arc")
         "HashMap", "LinkedHashMap", "MutableMap", "Map" -> mapTy(resolve(t.args[0]), resolve(t.args[1]))
         // `Sequence<T>` is an (eager) list here: finite sequences iterate the same values in the same order.

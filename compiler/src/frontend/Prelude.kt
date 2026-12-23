@@ -552,6 +552,49 @@ fun <T> lazyOf(value: T): Lazy<T> = Lazy({ value })
 """
 private val LAZY_USE = Regex("""\blazy(Of)?\b""")
 
+/** `map.getValue(key)`, also behind properties delegated to a map. */
+const val MAP_GET_VALUE = """
+fun <K, V> HashMap<K, V>.getValue(key: K): V {
+    if (!containsKey(key)) throw NoSuchElementException("Key " + key + " is missing in the map.")
+    return get(key)
+}
+"""
+private val MAP_GET_VALUE_USE = Regex("""\.getValue\(|\bby\b""")
+
+/** What a delegate sees of its property (only the name), the delegate interfaces and `Delegates`. */
+const val PROPERTIES = """
+class KProperty(val name: String) {
+    override fun toString(): String = "property " + name + " (Kotlin reflection is not available)"
+}
+interface ReadOnlyProperty<T, V> { operator fun getValue(thisRef: T, property: KProperty): V }
+interface ReadWriteProperty<T, V> {
+    operator fun getValue(thisRef: T, property: KProperty): V
+    operator fun setValue(thisRef: T, property: KProperty, value: V)
+}
+class KxNotNull<T> {
+    private val slot = ArrayList<T>()
+    operator fun getValue(thisRef: Any?, property: KProperty): T {
+        if (slot.size == 0) throw IllegalStateException("Property " + property.name + " should be initialized before get.")
+        return slot.get(0)
+    }
+    operator fun setValue(thisRef: Any?, property: KProperty, value: T) { if (slot.size > 0) slot.removeAt(0); slot.add(value) }
+}
+class KxObservable<T>(var current: T, val onChange: (KProperty, T, T) -> Unit) {
+    operator fun getValue(thisRef: Any?, property: KProperty): T = current
+    operator fun setValue(thisRef: Any?, property: KProperty, value: T) { val old = current; current = value; onChange(property, old, value) }
+}
+class KxVetoable<T>(var current: T, val onChange: (KProperty, T, T) -> Boolean) {
+    operator fun getValue(thisRef: Any?, property: KProperty): T = current
+    operator fun setValue(thisRef: Any?, property: KProperty, value: T) { if (onChange(property, current, value)) current = value }
+}
+object Delegates {
+    fun <T> notNull(): KxNotNull<T> = KxNotNull<T>()
+    fun <T> observable(initialValue: T, onChange: (KProperty, T, T) -> Unit): KxObservable<T> = KxObservable<T>(initialValue, onChange)
+    fun <T> vetoable(initialValue: T, onChange: (KProperty, T, T) -> Boolean): KxVetoable<T> = KxVetoable<T>(initialValue, onChange)
+}
+"""
+private val PROPERTIES_USE = Regex("""\bK(Mutable)?Property[01]?\b|\bRead(Only|Write)Property\b|\bDelegates\b""")
+
 /** `Any()`: a plain object with identity equality (an empty class, typed as `Any`). */
 const val ANY_OBJ = """
 class KtAnyObject
@@ -883,12 +926,12 @@ fun <T : Any> CPointer.asStableRef(): StableRef<T> = StableRef<T>(this)
 private val ARC_REFS_USE = Regex("""\bWeakReference\b|\bStableRef\b|\bstableRefOf\b|\basStableRef\b""")
 
 fun withPrelude(src: String, p: Program): Program {
-    val idx = INDICES_USE.containsMatchIn(src); val ranges = idx || RANGE_USE.containsMatchIn(src); val result = RESULT_USE.containsMatchIn(src) || COROUTINES_USE.containsMatchIn(src); val strx = STRING_EXT_USE.containsMatchIn(src) || STRING_FORMAT_USE.containsMatchIn(src); val exc = result || STRING_FORMAT_USE.containsMatchIn(src) || COROUTINES_USE.containsMatchIn(src) || SERIALIZATION_USE.containsMatchIn(src) || EXC_USE.containsMatchIn(src); val zip = ZIP_USE.containsMatchIn(src); val sets = SETS_USE.containsMatchIn(src); val pairs = zip || PAIR_USE.containsMatchIn(src)
+    val idx = INDICES_USE.containsMatchIn(src); val ranges = idx || RANGE_USE.containsMatchIn(src); val result = RESULT_USE.containsMatchIn(src) || COROUTINES_USE.containsMatchIn(src); val strx = STRING_EXT_USE.containsMatchIn(src) || STRING_FORMAT_USE.containsMatchIn(src); val exc = result || STRING_FORMAT_USE.containsMatchIn(src) || MAP_GET_VALUE_USE.containsMatchIn(src) || PROPERTIES_USE.containsMatchIn(src) || COROUTINES_USE.containsMatchIn(src) || SERIALIZATION_USE.containsMatchIn(src) || EXC_USE.containsMatchIn(src); val zip = ZIP_USE.containsMatchIn(src); val sets = SETS_USE.containsMatchIn(src); val pairs = zip || PAIR_USE.containsMatchIn(src)
     val cmp = COMPARABLE_USE.containsMatchIn(src); val arrx = sets || ARRAY_EXT_USE.containsMatchIn(src); val lists = arrx || LIST_USE.containsMatchIn(src); val linit = LIST_INIT_USE.containsMatchIn(src); val scope = COROUTINES_USE.containsMatchIn(src) || SCOPE_USE.containsMatchIn(src); val aon = ARRAY_OF_NULLS_USE.containsMatchIn(src); val amore = ARRAY_MORE_USE.containsMatchIn(src); val lz = LAZY_USE.containsMatchIn(src); val anyObj = ANY_OBJ_USE.containsMatchIn(src); val mm = MIN_MAX_USE.containsMatchIn(src); val el = EMPTY_LIST_USE.containsMatchIn(src); val mmod = MEMORY_MODEL_USE.containsMatchIn(src); val kcls = KCLASS_USE.containsMatchIn(src)
-    val coro = COROUTINES_USE.containsMatchIn(src); val ser = SERIALIZATION_USE.containsMatchIn(src); val bytes = BYTES_USE.containsMatchIn(src); val strm = STRING_MORE_USE.containsMatchIn(src); val fmt = STRING_FORMAT_USE.containsMatchIn(src)
+    val coro = COROUTINES_USE.containsMatchIn(src); val ser = SERIALIZATION_USE.containsMatchIn(src); val bytes = BYTES_USE.containsMatchIn(src); val strm = STRING_MORE_USE.containsMatchIn(src); val fmt = STRING_FORMAT_USE.containsMatchIn(src); val mgv = MAP_GET_VALUE_USE.containsMatchIn(src); val props = PROPERTIES_USE.containsMatchIn(src)
     val arcRefs = ARC_REFS_USE.containsMatchIn(src)
-    if (!arcRefs && !fmt && !strm && !bytes && !strx && !coro && !ser && !sets && !arrx && !kcls && !ranges && !exc && !pairs && !cmp && !lists && !linit && !scope && !aon && !amore && !lz && !anyObj && !mm && !el && !mmod) return p
-    val text = (if (ranges) INT_PROGRESSION + LONG_PROGRESSION + CHAR_PROGRESSION + (if (UNSIGNED_USE.containsMatchIn(src)) UNSIGNED_PROGRESSION else "") else "") + (if (exc) EXCEPTION_CLASSES else "") + (if (result) RESULT else "") + (if (pairs) PAIRS else "") + (if (zip) ZIP_EXT else "") + (if (sets) SETS else "") + (if (cmp) COMPARABLE else "") + (if (lists) LIST_EXT else "") + (if (arrx) ARRAY_EXT else "") + (if (lists && ranges) RANGE_LIST_EXT + (if (UNSIGNED_USE.containsMatchIn(src)) UNSIGNED_RANGE_LIST_EXT else "") else "") + (if (idx) INDICES else "") + (if (linit) LIST_INIT else "") + (if (scope) SCOPE_FUNS else "") + (if (aon) ARRAY_OF_NULLS else "") + (if (amore) ARRAY_MORE else "") + (if (lz) LAZY else "") + (if (anyObj) ANY_OBJ else "") + (if (mm) MIN_MAX else "") + (if (el) EMPTY_LIST else "") + (if (mmod) MEMORY_MODEL else "") + (if (kcls) KCLASS else "") + (if (strx || strm) STRING_EXT else "") + (if (strm) STRING_MORE else "") + (if (fmt) STRING_FORMAT else "") + (if (strx && STRING_NULLABLE_USE.containsMatchIn(src)) STRING_NULLABLE else "") + (if (coro) KOTLINX_COROUTINES else "") + (if (ser) KOTLINX_SERIALIZATION else "") + (if (bytes) BYTES else "") + (if (arcRefs) ARC_REFS else "")
+    if (!arcRefs && !mgv && !props && !fmt && !strm && !bytes && !strx && !coro && !ser && !sets && !arrx && !kcls && !ranges && !exc && !pairs && !cmp && !lists && !linit && !scope && !aon && !amore && !lz && !anyObj && !mm && !el && !mmod) return p
+    val text = (if (ranges) INT_PROGRESSION + LONG_PROGRESSION + CHAR_PROGRESSION + (if (UNSIGNED_USE.containsMatchIn(src)) UNSIGNED_PROGRESSION else "") else "") + (if (exc) EXCEPTION_CLASSES else "") + (if (result) RESULT else "") + (if (pairs) PAIRS else "") + (if (zip) ZIP_EXT else "") + (if (sets) SETS else "") + (if (cmp) COMPARABLE else "") + (if (lists) LIST_EXT else "") + (if (arrx) ARRAY_EXT else "") + (if (lists && ranges) RANGE_LIST_EXT + (if (UNSIGNED_USE.containsMatchIn(src)) UNSIGNED_RANGE_LIST_EXT else "") else "") + (if (idx) INDICES else "") + (if (linit) LIST_INIT else "") + (if (scope) SCOPE_FUNS else "") + (if (aon) ARRAY_OF_NULLS else "") + (if (amore) ARRAY_MORE else "") + (if (lz) LAZY else "") + (if (anyObj) ANY_OBJ else "") + (if (mm) MIN_MAX else "") + (if (el) EMPTY_LIST else "") + (if (mmod) MEMORY_MODEL else "") + (if (kcls) KCLASS else "") + (if (strx || strm) STRING_EXT else "") + (if (strm) STRING_MORE else "") + (if (fmt) STRING_FORMAT else "") + (if (mgv) MAP_GET_VALUE else "") + (if (props) PROPERTIES else "") + (if (strx && STRING_NULLABLE_USE.containsMatchIn(src)) STRING_NULLABLE else "") + (if (coro) KOTLINX_COROUTINES else "") + (if (ser) KOTLINX_SERIALIZATION else "") + (if (bytes) BYTES else "") + (if (arcRefs) ARC_REFS else "")
     val lib = Parser(Lexer(text).lex()).program()
     compilationContext.libClasses.addAll(lib.classes.map { it.name })
     compilationContext.libFuns.addAll(lib.funs.map { it.name })
@@ -904,7 +947,7 @@ val ANY_BOXED_ARRAYS = listOf("IntArray", "LongArray", "DoubleArray", "FloatArra
 // Nullable primitives (`Int?`) and safe calls (`a?.x` may yield one) are boxed like `Any`.
 // A nullable type parameter (`T?`, short names) may be instantiated with a primitive, which is boxed too.
 // Channels and the flows built on them need it for `ChannelResult<T>.getOrNull()`.
-private val ANY_USE = Regex("""\bAny\b|\b(Int|Long|Double|Float|Boolean|Char|UInt|ULong|Byte|Short|UByte|UShort)\?|\?\.|\b[A-Z]\?|\bResult\b|\brunCatching\b|\bNumber\b|\.to(Int|Long)OrNull\(|\bkotlin\.coroutines\b|\bContinuation\b|\bkotlinx\.coroutines\.(channels|flow)\b|\bChannel<|\bflow(Of)?\s*[<{(]|\.format\(""")
+private val ANY_USE = Regex("""\bAny\b|\b(Int|Long|Double|Float|Boolean|Char|UInt|ULong|Byte|Short|UByte|UShort)\?|\?\.|\b[A-Z]\?|\bResult\b|\brunCatching\b|\bNumber\b|\.to(Int|Long)OrNull\(|\bkotlin\.coroutines\b|\bContinuation\b|\bkotlinx\.coroutines\.(channels|flow)\b|\bChannel<|\bflow(Of)?\s*[<{(]|\.format\(|\bK(Mutable)?Property|\bRead(Only|Write)Property\b|\bDelegates\b""")
 
 // Data classes behind an interface or a superclass: `==`, `hashCode` and `toString` dispatch on the dynamic type.
 private val DATA_DECL = Regex("""\bdata\s+(class|object)\b""")

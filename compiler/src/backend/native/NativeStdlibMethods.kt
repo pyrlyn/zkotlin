@@ -269,6 +269,20 @@ internal fun NativeBackend.method(r: Val, n: String, e0: CallE): Val {
         val has = hasMember(t, m) || extFuns[m]?.any { extMatches(t, it.params[0].type, it.typeParams) } == true || hasMext(m, t)
         return if (has) method(r, m, CallE(MemberE((e0.callee as MemberE).recv, m, false, line = e0.line), emptyList(), e0.args, null, line = e0.line)) else r
     }
+    // Compiler-generated accesses to a delegate `$dg$x` carry the declared type of the property as a type argument.
+    val dg = ((e0.callee as? MemberE)?.recv as? NameE)?.n?.takeIf { it.startsWith("\$dg\$") && (n == "getValue" || n == "setValue") }
+    if (dg != null && e0.args.size == (if (n == "getValue") 2 else 3)) {
+        // `val x: T by map`: the value of the key "x", cast to the declared type.
+        if (t is Ty.MapTy) {
+            val key = strL(dg.substringAfterLast('$'))
+            val m = e0.callee.recv
+            if (n == "setValue") return method(r, "put", CallE(MemberE(m, "put", false, line = line), emptyList(), listOf(key, e0.args[2]), null, line = line))
+            val v = CallE(MemberE(m, "getValue", false, line = line), emptyList(), listOf(key), null, line = line)
+            releaseIfOwned(r)
+            return genExpr(e0.typeArgs.singleOrNull()?.takeIf { resolve(it) != t.v }?.let { AsE(v, it, false, line = line) } ?: v)
+        }
+        if (e0.typeArgs.isNotEmpty()) return method(r, n, CallE(e0.callee, emptyList(), e0.args, e0.lambda, line = line))
+    }
     // A property reference is itself a delegate (`val y by ::x`, `by a::x`, `by A::x`): `getValue(thisRef, p)` is
     // `get()`, or `get(thisRef)` for an unbound reference; `setValue` likewise calls `set`. These are stdlib
     // extensions, so a user extension on `Any`/`Any?`/`T` takes precedence (not supported on references: an error).

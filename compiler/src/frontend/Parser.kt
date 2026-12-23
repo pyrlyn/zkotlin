@@ -220,14 +220,14 @@ class Parser(toks: List<Tok>) {
      * with context parameters): the getter `$get$x()` (read like an object accessor), the setter `$tset$x(v)`.
      */
     /**
-     * Delegated property `val x: T by d` (no `KProperty` metadata): a hidden field `$dg$x = d`, the getter
+     * Delegated property `val x: T by d` (see [propertyRef] for the `KProperty` argument): a hidden field `$dg$x = d`, the getter
      * `d.getValue(thisRef, null)` and for `var` the setter `d.setValue(thisRef, null, v)`.
      */
     private fun delegated(n: String, ty: TypeRef?, isVar: Boolean, thisRef: E, gname: String, sname: String, dn: String = "\$dg\$$n",
                           provideRef: E = thisRef): Pair<FieldD, List<FunD>> {
         val line = next().line; skipNLOnly()
-        val d = provided(typedLazy(dropLazyMode(expr()), ty), provideRef)
-        fun call(m: String, extra: List<E>) = CallE(MemberE(NameE(dn, line = line), m, false, line = line), emptyList(), listOf(thisRef, NullL()) + extra, null, line = line)
+        val d = provided(typedLazy(dropLazyMode(expr()), ty), provideRef, n)
+        fun call(m: String, extra: List<E>) = CallE(MemberE(NameE(dn, line = line), m, false, line = line), listOfNotNull(ty), listOf(thisRef, propertyRef(n, line)) + extra, null, line = line)
         // `by lazy { }` (the prelude's Lazy): read its `value`.
         val g = FunD(gname, emptyList(), ty, null, if (isLazyCall(d)) MemberE(NameE(dn, line = line), "value", false, line = line) else call("getValue", emptyList()), line)
         val s = if (!isVar) null else if (ty != null) FunD(sname, listOf(Param("v\$", ty)), TypeRef("Unit", emptyList(), false),
@@ -238,11 +238,15 @@ class Parser(toks: List<Tok>) {
         return FieldD(dn, null, false, d) to listOfNotNull(g, s)
     }
     /**
-     * A property delegate expression [d] as `d.$provideDelegate(thisRef, null)`: the backend calls `provideDelegate`
+     * A property delegate expression [d] of the property [n] as `d.$provideDelegate(thisRef, property)`: the backend calls `provideDelegate`
      * when the delegate's type has that operator and otherwise yields `d` itself.
      */
-    private fun provided(d: E, thisRef: E): E = if (isLazyCall(d)) d
-        else CallE(MemberE(d, "\$provideDelegate", false, line = d.line), emptyList(), listOf(thisRef, NullL()), null, line = d.line)
+    private fun provided(d: E, thisRef: E, n: String): E = if (isLazyCall(d)) d
+        else CallE(MemberE(d, "\$provideDelegate", false, line = d.line), emptyList(), listOf(thisRef, propertyRef(n, d.line)), null, line = d.line)
+    /** The `property` argument of delegate operators: a `KProperty` with the name if the source uses it, else null. */
+    private fun propertyRef(n: String, line: Int): E =
+        if (usesKProperty) CallE(NameE("KProperty", line = line), emptyList(), listOf(strL(n)), null, line = line) else NullL()
+    private val usesKProperty = t.any { it.k == K.ID && (it.s == "Delegates" || it.s.startsWith("KProperty") || it.s.startsWith("KMutableProperty")) }
     /** `lazy(LazyThreadSafetyMode.X) { }` -> `lazy { }` (single-threaded, the mode does not matter). */
     private fun dropLazyMode(d: E): E = if (isLazyCall(d) && d is CallE && d.lambda != null && d.args.size == 1 && (d.args[0] as? MemberE)?.recv.let { it is NameE && it.n == "LazyThreadSafetyMode" })
         CallE(d.callee, d.typeArgs, emptyList(), d.lambda, line = d.line) else d
@@ -2250,9 +2254,11 @@ class Parser(toks: List<Tok>) {
 
     /** Delegated local variables (`val x by d`) of the function body being parsed. */
     private var localDelegs = HashSet<String>()
-    /** Reads of a delegated local `x` become `$dg$x.getValue(null, null)`, assignments `$dg$x.setValue(null, null, v)`. */
+    /** Declared types of delegated locals. */
+    private val localDelegTypes = HashMap<String, TypeRef?>()
+    /** Reads of a delegated local `x` become `$dg$x.getValue(null, property)`, assignments `$dg$x.setValue(null, property, v)`. */
     private fun delegLocals(b: Block, names: Set<String>): Block {
-        fun call(n: String, m: String, line: Int, extra: List<E>) = CallE(MemberE(NameE("\$dg\$$n", line = line), m, false, line = line), emptyList(), listOf<E>(NullL(), NullL()) + extra, null, line = line)
+        fun call(n: String, m: String, line: Int, extra: List<E>) = CallE(MemberE(NameE("\$dg\$$n", line = line), m, false, line = line), listOfNotNull(localDelegTypes[n]), listOf<E>(NullL(), propertyRef(n, line)) + extra, null, line = line)
         var sb: Subst? = null
         sb = Subst(emptyMap(), rw = { x -> if (x is NameE && x.n in names) (if (x.n in lazyLocals) MemberE(NameE("\$dg\$${x.n}", line = x.line), "value", false, line = x.line)
             else call(x.n, "getValue", x.line, emptyList())) else null },
@@ -2720,8 +2726,8 @@ class Parser(toks: List<Tok>) {
                 val ty = if (isOp(":")) { next(); type() } else null
                 if (isId("by")) {
                     next(); skipNLOnly()
-                    localDelegs.add(name)
-                    val d = provided(typedLazy(dropLazyMode(expr()), ty), NullL()); if (isLazyCall(d)) lazyLocals.add(name) else lazyLocals.remove(name)
+                    localDelegs.add(name); localDelegTypes[name] = ty
+                    val d = provided(typedLazy(dropLazyMode(expr()), ty), NullL(), name); if (isLazyCall(d)) lazyLocals.add(name) else lazyLocals.remove(name)
                     return VarS("\$dg\$$name", false, null, d, line = line)
                 }
                 // `val x: T` without an initializer (assigned later, definite assignment is not checked): a variable
