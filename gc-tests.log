@@ -1,0 +1,21 @@
+SKIP gc-unit epoch -O1 (deferred RC)
+SKIP gc-unit epoch -O3 (deferred RC)
+PASS gc epoch acyclic_stress
+PASS gc-leaks epoch acyclic_stress
+PASS gc-asan epoch acyclic_stress
+PASS gc epoch cycles
+PASS gc-leaks epoch cycles
+PASS gc-asan epoch cycles
+PASS gc epoch cycles_in_lists
+PASS gc-leaks epoch cycles_in_lists
+PASS gc-asan epoch cycles_in_lists
+PASS gc epoch rc_survivors
+PASS gc-leaks epoch rc_survivors
+PASS gc-asan epoch rc_survivors
+PASS gc epoch reuse
+PASS gc-leaks epoch reuse
+PASS gc-asan epoch reuse
+PASS gc-epoch queue_spike (qmax=16 logs=18)
+PASS gc-unknown
+GC ALL PASSED
+exit 0

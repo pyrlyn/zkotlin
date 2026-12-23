@@ -1,0 +1,62 @@
+src/backend/native/NativeBackend.kt:685:77: warning: unnecessary non-null assertion (!!) on a non-null receiver of type 'CompileError'.
+                if (lastErr != null && inferPending.size == 1) throw lastErr!!
+                                                                            ^^
+src/backend/native/NativeBackend.kt:925:64: warning: cast is redundant.
+            } else if (onStack) { line = s.line; genStackObj(s as VarS) } else {
+                                                               ^^^^^^^
+src/backend/native/NativeBackend.kt:1761:121: warning: cast is redundant.
+    private fun isSafeCall(e: E): Boolean = (e is MemberE && e.safe) || (e is CallE && e.callee is MemberE && (e.callee as MemberE).safe)
+                                                                                                                        ^^^^^^^^^^
+src/backend/native/NativeBackend.kt:1903:87: warning: cast is redundant.
+        if (callee is MemberE && !callee.safe && callee.recv is NameE && (callee.recv as NameE).n == "super") return superCall(callee.n, e)
+                                                                                      ^^^^^^^^
+src/backend/native/NativeBackend.kt:2826:94: warning: check for instance is always 'false'.
+            n in opOf && e0.args.size == 1 && e0.args[0] !is NamedE && e0.lambda == null && (e0 !is CallE || !e0.infix || extFuns[n]?.none { extMatches(t, it.params[0].type, it.typeParams) } != false))
+                                                                                             ^^^^^^^^^^^^
+src/frontend/Parser.kt:148:84: warning: cast is redundant.
+            srw = { st: S -> if (st is AssignS && st.target is NameE && (st.target as NameE).n == "field") AssignS(NameE(bfn), st.op, sub0!!.e(st.value)).also { it.line = st.line } else null })
+                                                                                   ^^^^^^^^
+src/frontend/Parser.kt:419:160: warning: cast is redundant.
+                    if (isConst && constOwner != null && (f.init is IntL || f.init is BoolL || f.init is CharL || f.init is DblL || (f.init is StrL && (f.init as StrL).parts.all { it is String })))
+                                                                                                                                                               ^^^^^^^
+src/frontend/Parser.kt:420:63: warning: unnecessary non-null assertion (!!) on a non-null receiver of type 'E'.
+                        { constVals["$constOwner.$n"] = f.init!!; if ('$' in constOwner) constVals["${constOwner.substringBefore('$')}.$n"] = f.init!! }
+                                                              ^^
+src/frontend/Parser.kt:420:149: warning: unnecessary non-null assertion (!!) on a non-null receiver of type 'E'.
+                        { constVals["$constOwner.$n"] = f.init!!; if ('$' in constOwner) constVals["${constOwner.substringBefore('$')}.$n"] = f.init!! }
+                                                                                                                                                    ^^
+src/frontend/Parser.kt:1004:80: warning: cast is redundant.
+                    c is MemberE && c.n in privs && c.recv is NameE && (c.recv as NameE).n == "this" -> MemberE(c.recv, nn(c.n), false)
+                                                                               ^^^^^^^^
+src/frontend/Parser.kt:1050:64: warning: cast is redundant.
+                    c is MemberE && c.recv is NameE && (c.recv as NameE).n == "this" -> known[c.n]
+                                                               ^^^^^^^^
+src/frontend/Parser.kt:1659:73: warning: cast is redundant.
+        if (e !is MemberE || e.recv !is StrL || lam != null || !(e.recv as StrL).parts.all { it is String }) return null
+                                                                        ^^^^^^^
+src/frontend/Parser.kt:1660:28: warning: cast is redundant.
+        val text = (e.recv as StrL).parts.joinToString("") { it as String }
+                           ^^^^^^^
+built compiler/build/newkotlinc.kexe
+/Users/listepo/grok/kotlinx-bench-kn/bench/data/words.txt 52428815
+== sum
+== alloc
+== bigheap
+== closures
+== cycles
+== dispatch
+== file
+== free
+== hashmap
+== lru
+== matmul
+== nbody
+== recursion
+== refpass
+== sort
+== strings
+== trees
+
+real	5m33.398s
+user	5m27.720s
+sys	0m28.728s
