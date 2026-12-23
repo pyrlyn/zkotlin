@@ -53,7 +53,7 @@ internal fun NativeBackend.coSuspend() {
  * suspending this coroutine each time the callee suspends (a resume of this one resumes the callee first).
  */
 internal fun NativeBackend.awaitCall(call: String, ret: Ty): Val {
-    if (!inCoroutine) fail("suspend function called outside a coroutine (call it from a suspend function or a suspend lambda)")
+    requireCoroutine()
     val unit = ret == Ty.Unit || ret == Ty.Nothing
     val slot = if (unit) "null" else "%co.slot${tmpN++}".also { allocas.append("  $it = alloca ${ret.llvm}\n") }
     val head = "call ${ret.llvm} "

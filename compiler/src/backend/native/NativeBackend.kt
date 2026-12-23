@@ -39,6 +39,8 @@ class NativeBackend(internal val prog: Program, internal val genericClasses: Map
     internal var retTy: Ty = Ty.Unit
     /** The function being generated is a coroutine (suspend fun or suspend lambda): it may suspend and await. */
     internal var inCoroutine = false
+    /** The lambda whose body is being probed for its type, see [requireCoroutine]. */
+    internal var probedLambda: Block? = null
     internal var line = 0
     /** True while a prelude or `Any` function is being lowered, so closures it creates stay unmapped. */
     internal var compilingLibrary = false
@@ -3499,6 +3501,7 @@ class NativeBackend(internal val prog: Program, internal val genericClasses: Map
         val sig = sigs[n] ?: fail("unknown function '$n'")
         val all = allArgs(e)
         if (sig.params.size != all.size) fail("$n expects ${sig.params.size} arguments")
+        funDecls[n]?.let { suspendingCopy(it, e) }?.let { return genGenericCall(it, e) }
         val vals = evalArgs(all.size) { i -> coerce(argFor(all[i], sig.params[i]), sig.params[i]) }
         val args = vals.filter { it.t != Ty.Args }.joinToString(", ") { "${it.t.llvm} ${it.v}" }
         val call = "call ${sig.ret.llvm} @k.$n($args)"
@@ -3527,6 +3530,7 @@ class NativeBackend(internal val prog: Program, internal val genericClasses: Map
     }
 
     internal fun genGenericCall(f: FunD, e: CallE, cls: ClassInfo? = null, recv: Val? = null): Val {
+        suspendingCopy(f, e)?.let { return genGenericCall(it, e, cls, recv) }
         if (f.params.size != allArgs(e).size) fail("${f.name} expects ${f.params.size} arguments")
         val env = LinkedHashMap<String, Ty>()
         if (e.typeArgs.isNotEmpty()) {
@@ -4046,10 +4050,10 @@ class NativeBackend(internal val prog: Program, internal val genericClasses: Map
      */
     internal fun probeGenericRet(f: FunD, sym: String, ps: List<Ty>, cls: ClassInfo?): Ty {
         if (!probingGeneric.add(sym)) fail("recursive generic function '${f.name}' needs an explicit return type")
-        val snap = Snapshot(); val so = owner; val sr = retTy; val sl = line
+        val snap = Snapshot(); val so = owner; val sr = retTy; val sl = line; val sco = inCoroutine; val spl = probedLambda
         val savedScopes = ArrayList(scopes); val sts = ArrayList(tryStack); val sfs = ArrayList(finStack)
         try {
-            owner = cls; retTy = Ty.Unit; line = f.line
+            owner = cls; retTy = Ty.Unit; line = f.line; inCoroutine = f.isSuspend; probedLambda = null
             scopes.clear(); scopes.add(Scope())
             f.params.forEachIndexed { i, p -> declare(p.name, ps[i], false, false) }
             val t = genExpr(f.exprBody!!).t
@@ -4058,7 +4062,7 @@ class NativeBackend(internal val prog: Program, internal val genericClasses: Map
         } finally {
             probingGeneric.remove(sym)
             scopes.clear(); scopes.addAll(savedScopes); tryStack.clear(); tryStack.addAll(sts); finStack.clear(); finStack.addAll(sfs)
-            snap.restore(); owner = so; retTy = sr; line = sl
+            snap.restore(); owner = so; retTy = sr; line = sl; inCoroutine = sco; probedLambda = spl
         }
     }
 
@@ -4679,10 +4683,11 @@ class NativeBackend(internal val prog: Program, internal val genericClasses: Map
                 // Probe the body's type in the current context; the probe's IR is rolled back.
                 val sb = body.length; val sa = allocas.length; val sc = cur; val st = term; val sm = HashSet(moveNodes)
                 val sco = inCoroutine; inCoroutine = susp
+                val spl = probedLambda; probedLambda = b0
                 scopes.add(Scope())
                 pnames.forEachIndexed { i, n -> val l = declare(n, ptys[i], false, false); if ((declared.isEmpty() && !asRecvFn && recvAt < 0) || i < recvAt) scopes.last().vars["\$ctx\$p${tmpN++}"] = l }
                 val t = try { genBlockBody(b0, true).t } finally {
-                    scopes.removeAt(scopes.size - 1); inCoroutine = sco
+                    scopes.removeAt(scopes.size - 1); inCoroutine = sco; probedLambda = spl
                     body.setLength(sb); allocas.setLength(sa); cur = sc; term = st; moveNodes.clear(); moveNodes.addAll(sm)
                 }
                 if (t == Ty.Nothing) Ty.Unit else t
@@ -4697,6 +4702,7 @@ class NativeBackend(internal val prog: Program, internal val genericClasses: Map
         fun capRef(t: Ty) = if (t is Ty.NBox) tyRef(t.inner).let { TypeRef(it.name, it.args, true) } else tyRef(t)
         val name = mangle((if (susp) "\$LamS" else "\$Lam") + LamIds.id(b0), caps.map { capRef(it.second) } + (ptys + rt + usedTps.map { tenv.getValue(it) }).map { tyRef(it) })
         if (compilingLibrary) compilationContext.libClasses.add(name)
+        compilationContext.lambdaBlocks[name] = b0
         if (name !in classes) {
             // Implicit parameters are also context values (a lambda of a `context(A) () -> R` type).
             val m = FunD("invoke", pnames.mapIndexed { i, n -> Param(n, tyRef(ptys[i]), ctx = declared.isEmpty() && !asRecvFn) }, tyRef(rt), null,
@@ -4847,6 +4853,7 @@ class NativeBackend(internal val prog: Program, internal val genericClasses: Map
             return genGenericCall(f, e, classes.getValue(impl), r)
         }
         val sig = methodSigs["${ci.name}.$n"] ?: fail("unknown method ${ci.name}.$n()")
+        if (ci.name !in poly) ci.impl[n]?.let { impl -> classDecls[impl]?.methods?.firstOrNull { it.name == n }?.let { suspendingCopy(it, e) }?.let { return genGenericCall(it, e, classes.getValue(impl), r) } }
         val args = methodArgs(sig, e, r)
         if (ci.name in poly && compilationContext.clrObjects) {
             val targets = subclassesOf(ci.name).mapNotNull { sub -> classes[sub]?.impl?.get(n)?.let { clrObjectId(sub) to "m.$it.$n" } }

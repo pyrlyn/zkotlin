@@ -83,6 +83,7 @@ fun compileGenerics(p00: Program): String {
                 inst[m] = Subst(cd.typeParams.zip(args).toMap()).cls(cd, m)
             }
             is NonLocalReturn -> {}
+            is SuspendingLambda -> x.cls?.let { extraClasses.remove(it) }
             else -> throw x
         }
     }

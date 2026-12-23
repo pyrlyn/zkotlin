@@ -46,6 +46,12 @@ class CompilationContext {
     val nonLocalReturns = HashSet<Pair<Int, Int>>()
     /** Calls rewritten for such a return, by lambda and return type: later passes must meet the same lambda blocks. */
     val nonLocalCalls = HashMap<Pair<Block, Ty>, E>()
+    /** Lambdas compiled to classes, by class name. */
+    val lambdaBlocks = HashMap<String, Block>()
+    /** Lambdas passed to plain (inline) functions that call suspend functions, found by earlier passes (SuspendingLambdas.kt). */
+    val suspendingLambdas = HashSet<Block>()
+    /** Suspending copies of functions, by the function and the indices of its suspending parameters. */
+    val suspendingCopies = HashMap<Pair<FunD, List<Int>>, FunD>()
     /** Bodies of `for` loops over maps with the entry replaced by a key and a value variable (see mapFor). */
     internal val mapLoops = HashMap<Block, MapLoop>()
     /** Basename used in `!DIFile` (and therefore zpit's `loc = "line L"` mapping). */
