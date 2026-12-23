@@ -1349,6 +1349,13 @@ class NativeBackend(internal val prog: Program, internal val genericClasses: Map
                 }
                 genStmt(s)
             }
+            // So do `require(x is T)` and `requireNotNull(x)`.
+            val chk = ((s as? ExprS)?.e as? CallE)?.takeIf { it.args.size == 1 }
+            val chkN = (chk?.callee as? NameE)?.n
+            if (!term && chk != null && chkN != null && lookup(chkN) == null && chkN !in funDecls) when (chkN) {
+                "check", "require" -> applyCasts(smartCasts(chk.args[0], true))
+                "checkNotNull", "requireNotNull" -> applyCasts(smartCasts(BinE(BinOp.NE, chk.args[0], NullL()).also { it.line = line }, true))
+            }
             // `if (x !is T) return` narrows x for the rest of the block.
             val ifs = (s as? ExprS)?.e as? IfE
             if (!term && ifs != null && ifs.el == null && ifs.th.stmts.lastOrNull().let { it is RetS || it is JumpS || (it is ExprS && ((it.e as? CallE)?.callee as? NameE)?.n == "\$throw") })
@@ -2183,6 +2190,13 @@ class NativeBackend(internal val prog: Program, internal val genericClasses: Map
         // A `null` branch takes the type of the other (reference) branches.
         val typed = res.filter { it.first.v != "null" }.ifEmpty { res }
         var t = typed[0].first.t
+        if (exhaustive && typed.size < res.size && typed.all { it.first.t == t }) {
+            // `if (c) f() else null` with a Unit `f`: a `Unit?`, as for a safe call.
+            if (t == Ty.Unit || t == Ty.UnitV)
+                return Val(emitT("phi ptr " + res.joinToString(", ") { "[ ${if (it.first.v == "null") "null" else "@rt_unit_sentinel"}, %${it.second} ]" }), Ty.NBox(Ty.UnitV))
+            // Boxing a primitive needs the `Any` support.
+            if ("Any" !in ifaces && t != Ty.Str && boxName(t) != null) throw NeedAny()
+        }
         // `if (c) 5 else null`: a primitive and a null branch make an `Int?` (boxed after the join).
         if (exhaustive && res.size > 1 && res.any { it.first.v == "null" } && typed.all { it.first.t == t && it.first.v != "null" } && canBox(t)) {
             val isNull = emitT("phi i1 " + res.joinToString(", ") { "[ ${it.first.v == "null"}, %${it.second} ]" })
@@ -2570,19 +2584,16 @@ class NativeBackend(internal val prog: Program, internal val genericClasses: Map
     internal fun canBox(t: Ty) = t != Ty.Str && boxName(t)?.let { "AnyBox$it" in classDecls } == true
 
     /** `v!!`: NullPointerException on null; a nullable primitive is unboxed. */
-    internal fun genNonNull(v: Val): Val {
-        if (v.t.llvm != "ptr") return v
-        // `null!!` (an untyped null literal) always throws: its type is Nothing.
-        if (v.v == "null" && v.t == Ty.RawPtr) {
-            if (excMode) throwNew("NullPointerException", Val("null", Ty.Str))
-            else { emit("call void @rt_panic(ptr ${cstr("NullPointerException")})"); emit("unreachable"); term = true }
-            return Val("undef", Ty.Nothing)
-        }
-        val ok = label("nn.ok"); val bad = label("nn.null")
-        condBr(emitT("icmp ne ptr ${v.v}, null"), ok, bad)
-        startBlock(bad)
+    internal fun genNonNull(v: Val, raise: () -> Unit = {
         if (excMode) throwNew("NullPointerException", Val("null", Ty.Str))
         else { emit("call void @rt_panic(ptr ${cstr("NullPointerException")})"); emit("unreachable"); term = true }
+    }): Val {
+        if (v.t.llvm != "ptr") return v
+        // `null!!` (an untyped null literal) always throws: its type is Nothing.
+        if (v.v == "null" && v.t == Ty.RawPtr) { raise(); return Val("undef", Ty.Nothing) }
+        val ok = label("nn.ok"); val bad = label("nn.null")
+        condBr(emitT("icmp ne ptr ${v.v}, null"), ok, bad)
+        startBlock(bad); raise()
         startBlock(ok)
         return if (v.v == "null") Val("null", v.t) else if (v.t is Ty.NBox) unbox(v, v.t.inner) else v
     }
@@ -2650,7 +2661,10 @@ class NativeBackend(internal val prog: Program, internal val genericClasses: Map
         return Val(emitT("phi ptr [ null, %$from ], [ ${v.v}, %$vFrom ]"), v.t, !unitR && (v.t is Ty.NBox || v.owned))
     }
 
-    /** Stdlib scope functions with a lambda literal (`let`, `also`, `run`, `repeat`), lowered to plain blocks. */
+    /**
+     * Stdlib scope functions with a lambda literal (`let`, `also`, `takeIf`, `takeUnless`, `run`, `repeat`), lowered
+     * to plain blocks. [stmt]: the value is not used.
+     */
     internal fun scopeFn(e: CallE, stmt: Boolean = false): Block? {
         val body = e.lambda ?: return null
         val c = e.callee
@@ -2666,21 +2680,27 @@ class NativeBackend(internal val prog: Program, internal val genericClasses: Map
             }
             return null
         }
-        if (c !is MemberE || c.n !in setOf("let", "also") || e.args.isNotEmpty() || e.typeArgs.isNotEmpty() || extFuns.containsKey(c.n)) return null
+        if (c !is MemberE || c.n !in setOf("let", "also", "takeIf", "takeUnless") || e.args.isNotEmpty() || e.typeArgs.isNotEmpty() ||
+            extFuns[c.n].orEmpty().any { it.name !in compilationContext.libFuns }) return null
         if (body.params.size > 1) return null
         val p = body.params.firstOrNull() ?: "it"
         val pt = body.paramTypes.firstOrNull()
         fun inner(recv: E): Block {
+            if (c.n.startsWith("take")) {
+                val n = "\$sf${scopeN++}"
+                val test = CallE(NameE("run").l(), emptyList(), emptyList(), Block(listOf(VarS(p, false, pt, NameE(n).l()).l()) + body.stmts), line = e.line)
+                val keep = Block(listOf(ExprS(NameE(n).l()).l())); val drop = Block(listOf(ExprS(NullL().l()).l()))
+                return Block(listOf(VarS(n, false, null, recv).l(),
+                    ExprS(IfE(test, if (c.n == "takeIf") keep else drop, if (c.n == "takeIf") drop else keep).l()).l()))
+            }
             val ss = ArrayList<S>(); ss.add(VarS(p, false, pt, recv).l()); ss.addAll(body.stmts)
             if (c.n == "also") ss.add(ExprS(NameE(p).l()).l())
             return Block(ss)
         }
         if (!c.safe) return inner(c.recv)
-        // `x?.let { }` only as a statement (its nullable value is not supported).
-        if (!stmt) return null
         val tn = "\$sf${scopeN++}"
         return Block(listOf(VarS(tn, false, null, c.recv).l(),
-            ExprS(IfE(BinE(BinOp.NE, NameE(tn).l(), NullL().l()).l(), inner(NameE(tn).l()), null).l()).l()))
+            ExprS(IfE(BinE(BinOp.NE, NameE(tn).l(), NullL().l()).l(), inner(NameE(tn).l()), if (stmt) null else Block(listOf(ExprS(NullL().l()).l()))).l()).l()))
     }
     internal var scopeN = 0
 
@@ -3234,6 +3254,14 @@ class NativeBackend(internal val prog: Program, internal val genericClasses: Map
                 if (excMode) { throwNew(if (n == "error") "IllegalStateException" else "NotImplementedError", m); return Val("undef", Ty.Nothing) }
                 emit("call void @rt_panic(ptr ${m.v})"); emit("unreachable"); term = true
                 return Val("undef", Ty.Nothing)
+            }
+            "checkNotNull", "requireNotNull" -> {
+                val v = if (e.typeArgs.isEmpty()) genExpr(e.args[0]) else argFor(e.args[0], resolve(TypeRef(e.typeArgs[0].name, e.typeArgs[0].args, true)), true)
+                return genNonNull(v) {
+                    val m = if (e.lambda != null) coerce(genBlockBody(e.lambda, true), Ty.Str) else Val(cstr("Required value was null."), Ty.Str)
+                    if (excMode) throwNew(if (n == "checkNotNull") "IllegalStateException" else "IllegalArgumentException", m)
+                    else { emit("call void @rt_panic(ptr ${m.v})"); if (!term) { emit("unreachable"); term = true } }
+                }
             }
             "check", "require" -> {
                 val c = coerce(genExpr(e.args[0]), Ty.I1)

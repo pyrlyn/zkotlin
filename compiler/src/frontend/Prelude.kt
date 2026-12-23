@@ -731,8 +731,10 @@ fun <T> T.also(block: (T) -> Unit): T { block(this); return this }
 fun <T, R> T.let(block: (T) -> R): R = block(this)
 fun <T, R> T.run(block: T.() -> R): R = block(this)
 fun <T, R> with(receiver: T, block: T.() -> R): R = block(receiver)
+fun <T> T.takeIf(predicate: (T) -> Boolean): T? { if (predicate(this)) return this; return null }
+fun <T> T.takeUnless(predicate: (T) -> Boolean): T? { if (predicate(this)) return null; return this }
 """
-private val SCOPE_USE = Regex("""\.(apply)\s*[({]|\.(also|let|run)\s*\(|\bwith\s*\(""")
+private val SCOPE_USE = Regex("""\.(apply|run)\s*[({]|\.(also|let|takeIf|takeUnless)\s*\(|\bwith\s*\(""")
 
 /** `lazy { }`: computes the value on first use (single-threaded; `by lazy(LazyThreadSafetyMode.X) { }` drops the mode).
  * `by lazy { }` reads `.value` (see Parser.delegated). */
