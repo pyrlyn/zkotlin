@@ -1071,7 +1071,7 @@ class JvmBackend(private val ir: String, private val className: String, private 
                 }
                 "sqrt" -> math("sqrt", t, 1)
                 "fabs" -> { push(ops[0]); c.static("java/lang/Math", "abs", if (kind(t) == 'F') "(F)F" else "(D)D") }
-                "floor", "ceil", "rint", "exp", "log", "log10", "sin", "cos", "tan", "pow", "atan2" ->
+                "floor", "ceil", "rint", "exp", "log", "log10", "sin", "cos", "tan", "asin", "acos", "atan", "sinh", "cosh", "tanh", "pow", "atan2" ->
                     math(base, t, if (base == "pow" || base == "atan2") 2 else 1)
                 "nearbyint", "roundeven" -> math("rint", t, 1)
                 "trunc" -> math("trunc", t, 1, KXRT)

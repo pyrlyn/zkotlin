@@ -32,8 +32,22 @@ private fun compileOnce(src: String, sourceFile: String, sourceDir: String, emit
     return try { compileInContext(stripCombinedBindings(src), clrExports) } finally { compilationContext = previous }
 }
 
+/** `kotlin.math.max(a, b)` -> `max(a, b)`, unless the program has a function or property of that name. */
+private fun unqualifyMath(toks: List<Tok>): List<Tok> {
+    val ts = toks.filter { it.k != K.NL }.map { it.s }
+    if ("kotlin" !in ts) return toks
+    val declared = ts.indices.filter { it > 0 && ts[it - 1] in setOf("fun", "val", "var") }.map { ts[it] }.toSet()
+    val out = ArrayList<Tok>(toks.size); var i = 0
+    while (i < toks.size) {
+        if (i + 4 < toks.size && toks[i].k == K.ID && (0..3).all { toks[i + it].s == listOf("kotlin", ".", "math", ".")[it] } && toks[i + 4].s !in declared &&
+            (i == 0 || toks[i - 1].s !in setOf("import", "package", "."))) i += 4
+        out.add(toks[i++])
+    }
+    return out
+}
+
 private fun compileInContext(src: String, clrExports: MutableSet<String>?): String {
-    var toks = Lexer(src).lex()
+    var toks = unqualifyMath(Lexer(src).lex())
     // Text whose words decide which prelude parts are merged (withPrelude / withAny scan it), with the generated code.
     var text = src
     renameSuspendMain(toks)?.let { renamed ->

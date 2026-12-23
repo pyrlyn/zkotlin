@@ -419,6 +419,8 @@ internal fun NativeBackend.method(r: Val, n: String, e0: CallE): Val {
         if (n == "inv" && e0.args.isEmpty())
             return withTemps(listOf(r)) { (x) -> genExpr(BinE(BinOp.XOR, x, UnE(UnOp.NEG, IntL(1, t == Ty.I64 || t == Ty.U64), line = line), line = line)) }
     }
+    // `x.pow(y)` of kotlin.math: `y` may be an Int.
+    if (n == "pow" && t.isFp && e0.args.size == 1 && n !in extFuns) return mathCall("pow", t, r, genExpr(e0.args[0]))
     // Enum entries compare by position.
     if (n == "compareTo" && isEnumTy(t) && !hasMember(t, n) && e0.args.size == 1) return withTemps(listOf(r)) { (x) ->
         genExpr(BinE(BinOp.MINUS, MemberE(x, "ordinal", false, line = line), MemberE(e0.args[0], "ordinal", false, line = line), line = line)) }
