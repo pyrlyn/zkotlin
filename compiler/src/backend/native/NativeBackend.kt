@@ -2875,6 +2875,21 @@ class NativeBackend(internal val prog: Program, internal val genericClasses: Map
     /** Type of [e] without emitting code (generation is rolled back), or null if it does not compile. */
     internal fun probeType(e: E): Ty? = probe { genExpr(e).t }
 
+    /** The type of the variable of `for (x in iter)`, or null when it is not a range, list, array or string. */
+    internal fun loopVarType(iter: E): Ty? {
+        val r = (if (iter is BinE && iter.op == BinOp.STEP) iter.l else iter) as? BinE
+        if (r == null || r.op !in setOf(BinOp.RANGE, BinOp.UNTIL, BinOp.DOWN_TO))
+            return when (val t = probeType(iter)) { is Ty.Arr -> t.elem; Ty.Str -> Ty.Char; is Ty.ListTy -> t.elem; else -> null }
+        val lo = probeType(r.l) ?: return null; val hi = probeType(r.r) ?: return null
+        val wide = setOf(Ty.I64, Ty.U64)
+        return when {
+            lo is Ty.Cls || lo is Ty.Iface || hi is Ty.Cls || hi is Ty.Iface -> null
+            lo == Ty.Char && hi == Ty.Char -> Ty.Char
+            lo.isUnsigned || hi.isUnsigned -> if (lo in wide || hi in wide) Ty.U64 else Ty.U32
+            else -> if (lo in wide || hi in wide) Ty.I64 else Ty.I32
+        }
+    }
+
     /** [probeType] with extra names in scope (lambda parameters of known types). */
     internal fun probeWith(ps: List<Pair<String, Ty>>, e: E): Ty? {
         if (ps.isEmpty()) return probeType(e)
@@ -3558,16 +3573,22 @@ class NativeBackend(internal val prog: Program, internal val genericClasses: Map
         }
         /** Lambda-local `val`s: name -> declared type or initializer (types flow through them). */
         val locals = HashMap<String, VarS>()
+        /** Every local and loop variable of the body in source order, with the expression that gives its type. */
+        val typed = ArrayList<Pair<String, () -> Ty?>>()
         /** `x = value` assignments to plain names (`temp = materialize()`). */
         val assigns = ArrayList<Pair<String, E>>()
         fun stImpl(s: S) {
             when (s) {
                 is ExprS -> ex(s.e)
-                is VarS -> { locals[s.name] = s; ex(s.init) }
+                is VarS -> {
+                    locals[s.name] = s
+                    typed.add(s.name to { s.type?.let { try { resolve(it) } catch (x: CompileError) { null } } ?: probeType(s.init) })
+                    ex(s.init)
+                }
                 is AssignS -> { if (s.op == "=" && s.target is NameE) assigns.add(s.target.n to s.value); ex(s.value) }
                 is RetS -> ex(s.e)
                 is WhileS -> { ex(s.cond); s.body.stmts.forEach { stImpl(it) } }
-                is ForS -> { ex(s.iter); s.body.stmts.forEach { stImpl(it) } }
+                is ForS -> { typed.add(s.name to { loopVarType(s.iter) }); ex(s.iter); s.body.stmts.forEach { stImpl(it) } }
                 else -> {}
             }
         }
@@ -3719,6 +3740,20 @@ class NativeBackend(internal val prog: Program, internal val genericClasses: Map
             c.args.forEachIndexed { i, a -> val dt = decl?.params?.getOrNull(i)?.type ?: om?.params?.getOrNull(i)?.type
                 if (dt?.nullable != true || refNullable(dt)) sink(a, ps[i]) }
         }
+        // `for (i in 1..3) emit(i)`, `var n = 0; emit(n + 1)`: a name declared with two different types stays unknown.
+        val known by lazy {
+            val out = ArrayList(lamParams)
+            val clash = HashSet<String>()
+            for ((n, type) in typed) {
+                val sc = Scope().also { sc -> out.forEach { (k, t) -> sc.vars[k] = Local("%probe.$k", t, false) } }
+                scopes.add(sc)
+                val t = try { type() } finally { scopes.removeAt(scopes.size - 1) }
+                val old = out.firstOrNull { it.first == n }
+                if (t == null || t == Ty.Unit || t == Ty.RawPtr || t == Ty.Nothing || (old != null && old.second != t)) { clash.add(n); out.removeAll { it.first == n } }
+                else if (old == null && n !in clash) out.add(n to t)
+            }
+            out
+        }
         val nothingArgs = HashMap<String, HashSet<Ty>>()
         val sameAs = ArrayList<Pair<String, String>>()
         for (c in calls) {
@@ -3736,7 +3771,7 @@ class NativeBackend(internal val prog: Program, internal val genericClasses: Map
                     rets[o.callee.n]?.let { subst(it) }?.let { r -> if (r.name in tps && r.args.isEmpty() && r.name != pr.name) sameAs.add(pr.name to r.name) }
                 val t = (if (o is NameE && lookup(o.n) == null) locals[o.n]?.type?.let { try { resolve(it) } catch (x: CompileError) { null } } else null)
                     ?: (if (o is NameE && lookup(o.n) == null) recvField(o.n) else null)
-                    ?: probeWith(lamParams, o) ?: return@forEachIndexed
+                    ?: probeWith(lamParams, o) ?: probeWith(known, o) ?: return@forEachIndexed
                 // `yield(null)` / `yield(throw e)`: `Nothing?` / `Nothing` unless something else binds it (below).
                 if (pr.name in tps && pr.args.isEmpty() && ((t == Ty.RawPtr && o is NullL) || t == Ty.Nothing)) nothingArgs.getOrPut(pr.name) { HashSet() }.add(t)
                 if (t != Ty.Unit && t != Ty.RawPtr && t != Ty.Args) unify(pr, t, tps, env)
