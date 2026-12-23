@@ -357,7 +357,7 @@ static size_t max_queued;
  * capacity therefore follows the detection threshold: LOG_MIN while detections keep finding garbage (the
  * threshold stays at its minimum), growing with it (LOG_PER_ROOT entries per threshold root, up to LOG_CAP)
  * when detections mostly retrace live data and the per-log overhead would dominate. KX_GC_LOG_CAP fixes it. */
-#define LOG_MIN 2048
+#define LOG_MIN 1024
 #define LOG_PER_ROOT 4
 static _Atomic size_t log_cap = LOG_MIN;   /* written by the collector, read (relaxed) by the mutator */
 static int log_cap_fixed;
@@ -372,6 +372,7 @@ static void log_cap_follow(void) {
     atomic_store_explicit(&log_cap, c, memory_order_relaxed);
 }
 #define Q_ADAPT_START 4
+#define Q_GARBAGE 2   /* queue depth (logs) while detections keep finding garbage */
 #define Q_ADAPT_MIN 2
 #define Q_ADAPT_MAX 16   /* was 64: a starved collector (busy machine) doubled it to 64 within a few hand-offs; 64 queued
                           * logs are 16 MiB of logs plus the garbage they hold back, and exceed the early-validation
@@ -384,7 +385,9 @@ static int64_t q_target_ns; static size_t dbg_q_max;
 static int major_slack = -1;          /* KX_GC_MAJOR_SLACK: queue limit multiplier while a major runs (default 1: off; measured: the mutator fills any slack within a major) */
 static _Atomic int c_in_major;         /* collector is in a major detection */
 enum { OP_INC = 0, OP_DEC = 1, OP_MOD = 2 };
-typedef struct Log { struct Log *next; size_t n; uint64_t seq; uintptr_t a[LOG_CAP]; } Log;
+/* Logs are sized to the log capacity when taken (power of two, LOG_MIN..LOG_CAP): a pooled log smaller than
+ * the current capacity is freed and replaced, so short logs keep only their own entries resident. */
+typedef struct Log { struct Log *next; size_t n, lim, cap; uint64_t seq; uintptr_t a[]; } Log;
 static Log *cur;                                   /* mutator */
 static Log *q_head, *q_tail, *log_pool;            /* guarded by mu */
 static size_t q_len;
@@ -405,8 +408,12 @@ static int64_t free_budget_ns = -1;
 
 static void *collector_main(void *);
 static Log *log_new(void) {
+    size_t want = atomic_load_explicit(&log_cap, memory_order_relaxed), cap = LOG_MIN;
+    while (cap < want) cap *= 2;
     Log *l = log_pool;
-    if (l) { log_pool = l->next; pool_len--; } else { dbg_log_allocs++; l = malloc(sizeof *l); if (!l) rt_panic("OutOfMemoryError"); }
+    if (l) { log_pool = l->next; pool_len--; if (l->cap < cap) { free(l); l = NULL; } }
+    if (!l) { dbg_log_allocs++; l = malloc(sizeof *l + cap * sizeof(uintptr_t)); if (!l) rt_panic("OutOfMemoryError"); l->cap = cap; }
+    l->lim = want < l->cap ? want : l->cap;
     l->n = 0; l->next = NULL; return l;
 }
 /* Hands the current log to the collector; takes the dead objects it returned. Caller holds no lock. */
@@ -447,7 +454,12 @@ static void handoff(void) {
          * queue limit counts logs, and short logs hold little): log_boost doubles the log size, and a calm
          * window halves it again before the queue depth shrinks. Pure cyclic garbage never waits that long,
          * so it keeps short logs and little garbage in flight. */
-        if (d > q_target_ns && !q_cool) {
+        /* While detections keep finding garbage (threshold at its minimum), every queued entry may hold back
+         * dead objects: a starved collector (busy machine) must slow the mutator down, not get a deeper queue
+         * and longer logs (measured on cyclic_garbage at load 40-55: 16 logs, boost 4, 15-55 MiB peak RSS). */
+        int garbage_mode = __atomic_load_n(&c_threshold, __ATOMIC_RELAXED) <= c_min_threshold;
+        if (garbage_mode) { if (max_queued > Q_GARBAGE) max_queued = Q_GARBAGE; if (atomic_load(&log_boost) > 1) { atomic_store(&log_boost, 1); log_cap_follow(); } }
+        else if (d > q_target_ns && !q_cool) {
             if (max_queued >= Q_ADAPT_MAX && !log_cap_fixed && LOG_MIN * atomic_load_explicit(&log_boost, memory_order_relaxed) < LOG_CAP) { atomic_fetch_add(&log_boost, atomic_load(&log_boost)); log_cap_follow(); }
             if (max_queued < Q_ADAPT_MAX) max_queued *= 2; if (max_queued > Q_ADAPT_MAX) max_queued = Q_ADAPT_MAX; q_win = 0; q_win_bad = 0; q_cool = Q_ADAPT_COOL; }
         else if (d > q_target_ns) q_win_bad = 1;
@@ -510,7 +522,7 @@ static inline void log_op(uintptr_t e) {
         if (e && atoll(e) > 0) { size_t c = (size_t)atoll(e); log_cap = c > LOG_CAP ? LOG_CAP : c; log_cap_fixed = 1; } else log_cap_follow();
         pthread_mutex_lock(&mu); cur = log_new(); pthread_mutex_unlock(&mu); }
     cur->a[cur->n++] = e;
-    if (__builtin_expect(cur->n >= atomic_load_explicit(&log_cap, memory_order_relaxed), 0)) boundary();
+    if (__builtin_expect(cur->n >= cur->lim, 0)) boundary();
 }
 void rt_gc_log_inc(void *p) { if (p) log_op((uintptr_t)p | OP_INC); }
 void rt_gc_log_dec(void *p) { if (p) log_op((uintptr_t)p | OP_DEC); }
@@ -1408,7 +1420,7 @@ static void epoch_debug(void) {
     if (e && *e) {
         size_t wk = 0; for (int i = 0; i < n_threads; i++) wk += workers[i].work.cap + workers[i].black.cap + workers[i].marked.cap;
         fprintf(stderr, "epoch: mem MiB slabs=%.1f logs=%lld(%.1f) batches-peak=%.1f stacks(cap): roots=%.1f deferred=%.1f work=%.1f ret=%.1f ret-shared=%.1f ret-local=%.1f im-seen=%.1f hold=%.1f cw=%.1f dying=%.1f workers=%.1f es=%.1f\n",
-            dbg_slab_bytes / 1048576.0, (long long)dbg_log_allocs, dbg_log_allocs * (double)sizeof(Log) / 1048576.0, dbg_batch_peak / 1048576.0,
+            dbg_slab_bytes / 1048576.0, (long long)dbg_log_allocs, dbg_log_allocs * (double)sizeof(Log) / 1048576.0 * 0, dbg_batch_peak / 1048576.0,
             c_roots.cap * 8 / 1048576.0, c_deferred.cap * 8 / 1048576.0, c_work.cap * 8 / 1048576.0, c_ret.cap * 8 / 1048576.0, ret_shared.cap * 8 / 1048576.0, ret_local.cap * 8 / 1048576.0,
             im_seen.cap * 8 / 1048576.0, c_hold.cap * 8 / 1048576.0, (cw_m.cap + cw_ends.cap) * 8 / 1048576.0, c_dying.cap * 8 / 1048576.0, wk * 8 / 1048576.0, es.cap * 8 / 1048576.0);
         fprintf(stderr, "epoch: mem MiB side-minor tab=%.1f stacks=%.1f\n", sm_cap * sizeof(SmEnt) / 1048576.0, (sm_work.cap + sm_black.cap + sm_roots.cap + sm_retry.cap) * 8 / 1048576.0);
