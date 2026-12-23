@@ -1,4 +1,4 @@
 alloc_throughput 0.000
-cyclic_garbage 47.319
-live_heap_churn 447.040
+cyclic_garbage 44.803
+live_heap_churn 453.761
 short_lived 0.000
