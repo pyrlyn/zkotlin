@@ -102,7 +102,7 @@ Kernel time ns (in-process clock), peak RSS (`/usr/bin/time -l`), CPU % = (user+
   as a data class's `toString` does; Kotlin prints `[I@hash` for a bare primitive array). Not yet: smart casts to
   `Array<*>` from `Any`, overloads on `Array<A>` / `Array<B>` receivers, calling `main(args)` from code.
 - kotlinx subsets (`compiler/src/frontend/Kotlinx.kt`, tests `kotlinx_coroutines`, `kotlinx_serialization`):
-  coroutines (`runBlocking` (also nested), `coroutineScope`, `launch`, `async`/`await`, `Job` with cancellation
+  coroutines (`runBlocking` (also nested) and `coroutineScope`, both returning their block's value, `launch`, `async`/`await`, `Job` with cancellation
   (`cancel`, `isActive`, `CancellationException` at suspension points, children cancelled with the parent), `Channel`,
   cold `Flow`): CPS. `suspend fun` and suspend function types (`suspend () -> T`, `suspend R.() -> T`) compile to LLVM
   switched-resume coroutines (state machines whose live locals are spilled into a heap frame by CoroSplit); a suspend

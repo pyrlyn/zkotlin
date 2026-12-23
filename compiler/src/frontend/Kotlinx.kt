@@ -9,7 +9,7 @@ package zkotlin
  *   suspend functions and suspend lambdas are LLVM coroutines (NativeBackend.genCoroutine) driven by a
  *   single-threaded scheduler: `join`, `await`, `receive`, `send` (full or rendezvous channel), `yield` and
  *   `delay` really suspend the calling coroutine. `delay` uses virtual time (timers ordered by wake-up time).
- *   `runBlocking`/`coroutineScope` return Unit (generic `T = Unit` parameters are not supported yet).
+ *   `runBlocking`, `coroutineScope` and `supervisorScope` return their block's value.
  * - kotlinx.serialization subset: `@Serializable` classes get a generated `KSerializer` (`X.serializer()`), `Json`
  *   with `encodeToString`/`decodeFromString(serializer, ...)`, `parseToJsonElement`, and the `JsonElement` tree
  *   (`JsonObject`, `JsonArray`, `JsonPrimitive`, `JsonNull`). Supported property types: Int, Long, Double, Boolean,
@@ -707,23 +707,28 @@ suspend fun kxRunScoped(s: CoroutineScope, body: suspend () -> Unit) {
     catch (e: Throwable) { s.fail(e) }
     s.joinChildrenQuiet()
 }
-fun runBlocking(block: suspend CoroutineScope.() -> Unit) {
+// The block's value travels in a list: T may be nullable or Unit, so "no value yet" needs no sentinel.
+fun <T> runBlocking(block: suspend CoroutineScope.() -> T): T {
     val s = CoroutineScope()
-    val root = Job { kxRunScoped(s) { block(s) } }
+    val r = ArrayList<T>()
+    val root = Job { kxRunScoped(s) { r.add(block(s)) } }
     s.owner = root; root.scope = s; root.scopes.add(s)
     KxSched.wake(root)
     KxSched.runUntil(root)
     if (KxSched.current == null) KxSched.drainDetached()
     val f = s.failure
     if (f != null) throw f
+    if (r.size == 0) throw CancellationException("Job was cancelled")
+    return r[0]
 }
-suspend fun coroutineScope(block: suspend CoroutineScope.() -> Unit) {
+suspend fun <T> coroutineScope(block: suspend CoroutineScope.() -> T): T {
     val j = KxSched.me()
     val s = CoroutineScope()
     s.owner = j
     j.scopes.add(s)
+    val r = ArrayList<T>()
     var cancelled = false
-    try { block(s); s.joinChildren() }
+    try { r.add(block(s)); s.joinChildren() }
     catch (e: CancellationException) { cancelled = true }
     catch (e: Throwable) { s.fail(e) }
     s.joinChildrenQuiet()
@@ -731,16 +736,18 @@ suspend fun coroutineScope(block: suspend CoroutineScope.() -> Unit) {
     val f = s.failure
     if (f != null) throw f
     if (cancelled) throw CancellationException("Job was cancelled")
+    return r[0]
 }
-suspend fun supervisorScope(block: suspend CoroutineScope.() -> Unit) {
+suspend fun <T> supervisorScope(block: suspend CoroutineScope.() -> T): T {
     val j = KxSched.me()
     val s = CoroutineScope()
     s.owner = j
     s.supervisor = true
     if (j.scopes.size > 0) s.handler = j.scopes[j.scopes.size - 1].handler
     j.scopes.add(s)
+    val r = ArrayList<T>()
     var cancelled = false
-    try { block(s); s.joinChildren() }
+    try { r.add(block(s)); s.joinChildren() }
     catch (e: CancellationException) { cancelled = true }
     catch (e: Throwable) { s.fail(e) }
     s.joinChildrenQuiet()
@@ -748,6 +755,7 @@ suspend fun supervisorScope(block: suspend CoroutineScope.() -> Unit) {
     val f = s.failure
     if (f != null) throw f
     if (cancelled) throw CancellationException("Job was cancelled")
+    return r[0]
 }
 class CoroutineExceptionHandler(val handler: (CoroutineContext, Throwable) -> Unit) : CoroutineContext
 class KxSupervisorJob : CoroutineContext
