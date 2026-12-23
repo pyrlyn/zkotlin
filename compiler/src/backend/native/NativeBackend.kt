@@ -2812,6 +2812,7 @@ class NativeBackend(internal val prog: Program, internal val genericClasses: Map
     }
 
     internal fun genCall(e: CallE): Val {
+        resultCall(e)?.let { return genBlockBody(it, true) }
         nonLocalCall(e)?.let { return genExpr(it) }
         val callee = e.callee
         if (callee is MemberE && !callee.safe && callee.recv is NameE && (callee.recv).n == "super") return superCall(callee.n, e)

@@ -261,6 +261,7 @@ class Result<T>(val value__: T?, val exc__: Throwable?) {
     val isFailure: Boolean get() = exc__ != null
     fun getOrNull(): T? = if (exc__ == null) value__ else null
     fun exceptionOrNull(): Throwable? = exc__
+    fun failure__(): Throwable = exc__!!
     fun getOrThrow(): T { val e = exc__; if (e != null) throw e; return value__ as T }
     fun getOrDefault(defaultValue: T): T = if (exc__ == null) value__ as T else defaultValue
     fun <R> fold(onSuccess: (T) -> R, onFailure: (Throwable) -> R): R { val e = exc__; return if (e == null) onSuccess(value__ as T) else onFailure(e) }
@@ -285,6 +286,7 @@ class Result<T>(val value__: T?, val exc__: Throwable?) {
         fun <T> failure(exception: Throwable): Result<T> = Result<T>(null, exception)
     }
 }
+fun <T> success__(value: T): Result<T> = Result<T>(value, null)
 fun <T> runCatching(block: () -> T): Result<T> {
     try { return Result<T>(block(), null) } catch (e: Throwable) { return Result<T>(null, e) }
 }
