@@ -1682,8 +1682,19 @@ fun withPrelude(src: String, p: Program): Program {
     compilationContext.libClasses.addAll(lib.classes.map { it.name })
     compilationContext.libFuns.addAll(lib.funs.map { it.name })
     val taken = p.funs.map { it.name }.toSet() + p.classes.map { it.name }
-    return Program(p.funs + lib.funs.filter { it.name !in taken }, p.classes + lib.classes.filter { it.name !in taken },
+    return Program(p.funs + lib.funs.filter { it.name !in taken }, p.classes + lib.classes.filter { it.name !in taken }.map { if (it.name == "Result") resultFor(p, it) else it },
         p.ifaces + lib.ifaces.filter { i -> p.ifaces.none { it.name == i.name } }, p.globals + lib.globals.filter { g -> p.globals.none { it.name == g.name } }, p.companions + lib.companions)
+}
+
+/**
+ * The library's [result] class for the program [p]. The functions of `Result` are extensions in Kotlin, so the program's
+ * own extension of the same name for `Result` or for any type (`fun <T, R> T.map(...)`) is called instead of them.
+ */
+private fun resultFor(p: Program, result: ClassD): ClassD {
+    val own = p.funs.filter { f -> f.name.startsWith("ext$") && f.params[0].type.name.let { it == "Result" || it in f.typeParams } }.map { it.name.substringAfterLast('$') }.toSet()
+    if (result.methods.none { it.name in own }) return result
+    return ClassD(result.name, result.fields, result.supers, result.methods.filter { it.name !in own }, result.line, result.ctorParams, result.inits,
+        result.superArgs, result.typeParams, result.enumEntries, result.isValue, result.superTypeArgs)
 }
 
 /** Primitive types that are boxed (into `AnyBox<T>` classes) when used as `Any`. */
