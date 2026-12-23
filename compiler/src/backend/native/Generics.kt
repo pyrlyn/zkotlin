@@ -366,4 +366,4 @@ class Subst(val env: Map<String, TypeRef>, val rw: ((E) -> E?)? = null, val srw:
 }
 
 /** Type names whose nullable form is boxed (a cast to them stays non-null in generic instances). */
-private val VALUE_TYPE_NAMES = setOf("Int", "Long", "Short", "Byte", "Double", "Float", "Boolean", "Char", "String", "UInt", "ULong", "UShort", "UByte", "Unit", "Any", "Nothing")
+private val VALUE_TYPE_NAMES = setOf("Int", "Long", "Short", "Byte", "Double", "Float", "Boolean", "Char", "UInt", "ULong", "UShort", "UByte", "Unit", "Any", "Nothing")

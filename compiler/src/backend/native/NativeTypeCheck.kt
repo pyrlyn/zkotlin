@@ -104,6 +104,8 @@ internal fun NativeBackend.genAs(e0: AsE): Val {
     (e0.e as? AsE)?.let { inner ->
         if (e0.type.args.any { it.name == "*" } && inner.type.name == "Any" && !inner.type.nullable && !inner.safe) return genAs(AsE(inner.e, e0.type, e0.safe, line = e0.line))
     }
+    // `x as T` in an instance with `T = Int?`: a cast to a nullable type.
+    (tenv[e0.type.name] as? Ty.NBox)?.let { return genAs(AsE(e0.e, tyRef(it), e0.safe, line = e0.line)) }
     // `x as T` with an unbounded type parameter (implicit bound `Any?`) is unchecked: a null passes through.
     val e = if (instLine >= 0 && e0.type.name in tenv && !e0.type.nullable && !e0.safe && "$instLine:${e0.type.name}" in TypeParamBounds.unbounded)
         AsE(e0.e, TypeRef(e0.type.name, e0.type.args, true), false, line = e0.line) else e0
@@ -147,6 +149,8 @@ internal fun NativeBackend.genAs(e0: AsE): Val {
     // when it runs.
     if (v.t is Ty.ListTy && target is Ty.ListTy && isAny(target.elem) && !statically(v.t, target))
         fail("unchecked cast from ${v.t} to $target is not supported")
+    // `x as Int?` with `x: Int?`: the value itself, also when it is null.
+    if (v.t is Ty.NBox && v.t.inner == target && e.type.nullable) return v
     // `null as Int` (also `null as T` in an instance with T = Int): always a NullPointerException, as in Kotlin.
     if (v.v == "null" && target.llvm != "ptr") {
         if (excMode) throwNew("NullPointerException", Val("null", Ty.Str))
