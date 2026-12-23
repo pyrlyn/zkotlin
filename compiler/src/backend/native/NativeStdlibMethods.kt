@@ -197,7 +197,17 @@ internal fun NativeBackend.dataMethod(r: Val, n: String, e: CallE): Val? {
                 }
             }
             "equals" -> return compare(BinOp.EQ, r, genExpr(e.args.single()))
-            "hashCode" -> { val v = Val(emitT("trunc i64 ${emitT("ptrtoint ptr ${r.v} to i64")} to i32"), Ty.I32); releaseIfOwned(r); return v }
+            "hashCode" -> {
+                // A value class hashes like its property, any other class by identity.
+                val only = classDecls[t.name]?.takeIf { it.isValue }?.fields?.singleOrNull()
+                if (only != null) return withTemps(listOf(r)) { (x) ->
+                    val p = genExpr(MemberE(x, only.name, false, line = line))
+                    val h = hashOrZero(Val(p.v, p.t, false), e)
+                    releaseIfOwned(p)
+                    Val(h, Ty.I32)
+                }
+                val v = Val(emitT("trunc i64 ${emitT("ptrtoint ptr ${r.v} to i64")} to i32"), Ty.I32); releaseIfOwned(r); return v
+            }
             "toString" -> return sbMsg(r)
         }
     }

@@ -1229,7 +1229,7 @@ fun withAny(src: String, p: Program): Program {
     sb.append("    return false\n}\n")
     sb.append("fun anyHashCode__(x: Any?): Int {\n    if (x == null) return 0\n")
     for (b in ANY_BOXED) if (b != "UInt" && b != "ULong" && b != "Byte") sb.append("    if (x is AnyBox$b) return x.v.hashCode()\n")
-    for (c in concrete) if (has(c, "hashCode") || c.methods.any { it.name == "\$equals" }) sb.append("    if (x is `${c.name}`) return x.hashCode()\n")
+    for (c in concrete) if (has(c, "hashCode") || c.isValue || c.methods.any { it.name == "\$equals" }) sb.append("    if (x is `${c.name}`) return x.hashCode()\n")
     for (b in listOf("") + ANY_BOXED) sb.append("    if (x is AnyBoxList$b) return x.v.hashCode()\n")
     sb.append("    return 0\n}\n")
     // `Number` is `Any`; its conversions dispatch over the boxed numeric types.

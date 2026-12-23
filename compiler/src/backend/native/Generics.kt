@@ -228,7 +228,7 @@ private fun withAnyDispatch(funs: List<FunD>, instances: Collection<ClassD>): Li
     return funs.map { f ->
         val extra = when (f.name) {
             "anyToString__" -> cases { c -> if (c.has("toString") || c.data()) "if (x is `${c.name}`) return x.toString()" else null }
-            "anyHashCode__" -> cases { c -> if (c.has("hashCode") || c.data()) "if (x is `${c.name}`) return x.hashCode()" else null }
+            "anyHashCode__" -> cases { c -> if (c.has("hashCode") || c.isValue || c.data()) "if (x is `${c.name}`) return x.hashCode()" else null }
             "anyEquals__" -> cases { c ->
                 if (c.has("equals")) "if (a is `${c.name}`) return a.equals(b)"
                 else if (c.data() || c.methods.any { it.name == "equals" }) "if (a is `${c.name}`) return b is `${c.name}` && a == b" else null }
