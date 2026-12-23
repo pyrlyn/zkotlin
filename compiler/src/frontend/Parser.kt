@@ -2570,6 +2570,9 @@ class Parser(toks: List<Tok>) {
     private fun collectAliases() {
         // CharSequence: only String implements it here (StringBuilder is not a CharSequence value), so it is String.
         aliases["CharSequence"] = TypeRef("String", emptyList(), false)
+        // The entry of a map used as a value (see mapLoop).
+        for (n in listOf("Map.Entry", "MutableMap.MutableEntry"))
+            genericAliases[n] = listOf("K", "V") to TypeRef("MapEntry__", listOf("K", "V").map { TypeRef(it, emptyList(), false) }, false)
         val save = p
         var depth = 0
         while (peek().k != K.EOF) {
@@ -3029,7 +3032,10 @@ class Parser(toks: List<Tok>) {
                 "(" -> {
                     val a = args()
                     val lam = trailingLambda()
-                    foldStr(e, a, lam) ?: inSourceOrder(e, a, lam)
+                    // `xs.forEach({ ... })` and `xs.forEach(::println)` are `xs.forEach { ... }`.
+                    val only = if (lam == null && e is MemberE && e.n in LAMBDA_METHODS) a.singleOrNull() as? LambdaE else null
+                    if (only != null) CallE(e, emptyList(), emptyList(), only.body)
+                    else foldStr(e, a, lam) ?: inSourceOrder(e, a, lam)
                 }
                 "[" -> { p++
                     val ix = nested(1) { val l = arrayListOf(expr()); while (isOp(",")) { next(); skipNL0(); l.add(expr()) }; l }
@@ -3066,7 +3072,10 @@ class Parser(toks: List<Tok>) {
             // `::name`: a reference without receiver (NullL stands for "none").
             val l = next().line
             if (isId("class")) fail("class literals are not supported")
-            return UnE(UnOp.REF, NullL(), ident(), line = l)
+            val n = ident()
+            // `println` and `print` are built in and take any value: the lambda `{ println(it) }`, typed by its use.
+            if (n == "println" || n == "print") return LambdaE(Block(listOf(ExprS(CallE(NameE(n, line = l), emptyList(), listOf(NameE("it", line = l)), null, line = l), line = l))), line = l)
+            return UnE(UnOp.REF, NullL(), n, line = l)
         }
         val tk = next()
         val e: E = when (tk.k) {

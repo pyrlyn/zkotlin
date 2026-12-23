@@ -758,7 +758,6 @@ fun String.takeWhile(predicate: (Char) -> Boolean): String { var i = 0; while (i
 fun String.dropWhile(predicate: (Char) -> Boolean): String { var i = 0; while (i < length && predicate(this[i])) i++; return substring(i, length) }
 fun String.reversed(): String { val sb = StringBuilder(); var i = length - 1; while (i >= 0) { sb.append(this[i]); i-- }; return sb.toString() }
 fun String.chunked(size: Int): ArrayList<String> { if (size <= 0) throw IllegalArgumentException("size " + size + " must be greater than zero."); val r = ArrayList<String>(); var i = 0; while (i < length) { r.add(substring(i, if (i + size < length) i + size else length)); i += size }; return r }
-fun <K, V> HashMap<K, V>.toList(): ArrayList<Pair<K, V>> { val r = ArrayList<Pair<K, V>>(); for ((k, v) in this) r.add(Pair(k, v)); return r }
 fun <K, V> HashMap<K, V>.filter(predicate: (MapEntry__<K, V>) -> Boolean): HashMap<K, V> { val m = HashMap<K, V>(); for ((k, v) in this) if (predicate(MapEntry__(k, v))) m.put(k, v); return m }
 fun <K, V> HashMap<K, V>.filterNot(predicate: (MapEntry__<K, V>) -> Boolean): HashMap<K, V> { val m = HashMap<K, V>(); for ((k, v) in this) if (!predicate(MapEntry__(k, v))) m.put(k, v); return m }
 fun <K, V> HashMap<K, V>.filterKeys(predicate: (K) -> Boolean): HashMap<K, V> { val m = HashMap<K, V>(); for ((k, v) in this) if (predicate(k)) m.put(k, v); return m }
@@ -986,6 +985,7 @@ class HashMap__<K, V>() {
 /** Further functions of maps. */
 const val MAP_FUNS = """
 data class MapEntry__<K, V>(val key: K, val value: V) { override fun toString(): String = "" + key + "=" + value }
+fun <K, V> HashMap<K, V>.toList(): ArrayList<Pair<K, V>> { val r = ArrayList<Pair<K, V>>(); for ((k, v) in this) r.add(Pair(k, v)); return r }
 fun <K, V> HashMap<K, V>.kxEntries(): ArrayList<MapEntry__<K, V>> { val r = ArrayList<MapEntry__<K, V>>(); for ((k, v) in this) r.add(MapEntry__(k, v)); return r }
 fun <K, V> emptyMap(): HashMap<K, V> = HashMap<K, V>()
 fun <K, V> HashMap<K, V>.contains(key: K): Boolean = containsKey(key)
@@ -1001,7 +1001,7 @@ fun <K, V> HashMap<K, V>.minusAssign(key: K) { remove(key) }
 fun <K, V> HashMap<K, V>.toMap(): HashMap<K, V> { val m = HashMap<K, V>(); m.putAll(this); return m }
 fun <K, V> HashMap<K, V>.toMutableMap(): HashMap<K, V> { val m = HashMap<K, V>(); m.putAll(this); return m }
 """
-private val MAP_FUNS_USE = Regex("""\bmapOf\b|\bbuildMap\b|\bemptyMap\b|\b\w+[mM]apOf\b|\b(Hash|LinkedHash|Mutable)?Map\s*[<(]|\.(groupBy|associate\w*|to(Mutable)?Map|mapValues|mapKeys)\s*[({]""")
+private val MAP_FUNS_USE = Regex("""\bmapOf\b|\bbuildMap\b|\bemptyMap\b|\b\w+[mM]apOf\b|\b(Hash|LinkedHash|Mutable)?Map\s*[<(]|\bMap\.Entry\b|\bMutableEntry\b|\.(groupBy|associate\w*|to(Mutable)?Map|mapValues|mapKeys)\s*[({]""")
 
 /** What a delegate sees of its property (only the name), the delegate interfaces and `Delegates`. */
 const val PROPERTIES = """

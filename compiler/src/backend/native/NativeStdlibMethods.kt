@@ -5,24 +5,41 @@ package zkotlin
 
 private val CHAR_AS_STRING = setOf("indexOf", "lastIndexOf", "contains", "startsWith", "endsWith", "replace", "split", "substringBefore", "substringAfter", "substringBeforeLast", "substringAfterLast")
 
+/** A loop over a map: [body] reads the entry's [key] and [value] variables; [entryUsed]: it also needs the entry itself. */
+internal class MapLoop(val key: String, val value: String, val body: Block, val entryUsed: Boolean)
+
+/** Replaces the entry variable of [s] by a key and a value variable. */
+internal fun NativeBackend.mapLoop(s: ForS): MapLoop {
+    val n = compilationContext.mapLoops.size
+    val key = "\$mk$n"; val value = "\$mv$n"
+    var used = false
+    fun isEntry(x: E) = x is NameE && x.n == s.name
+    // A lambda or a declaration inside the loop with the same name (often `it`) hides the entry.
+    fun hides(b: Block?) = b != null && (s.name in b.params || s.name == "it" && b.params.isEmpty())
+    val body = Subst(emptyMap(), rw = { x ->
+        val c = (x as? CallE)?.takeIf { it.args.isEmpty() && it.lambda == null }?.callee as? MemberE
+        when {
+            x is CallE && hides(x.lambda) || x is LambdaE && hides(x.body) -> { used = true; null }
+            c != null && isEntry(c.recv) && c.n == "component1" -> NameE(key, line = x.line)
+            c != null && isEntry(c.recv) && c.n == "component2" -> NameE(value, line = x.line)
+            x is MemberE && isEntry(x.recv) && x.n == "key" -> NameE(key, line = x.line)
+            x is MemberE && isEntry(x.recv) && x.n == "value" -> NameE(value, line = x.line)
+            isEntry(x) -> { used = true; null }
+            else -> null
+        }
+    }, srw = { x -> if (x is VarS && x.name == s.name || x is ForS && x.name == s.name) used = true; null }).block(s.body)
+    return MapLoop(key, value, body, used)
+}
+
 /**
  * `for ((k, v) in m)` / `for (e in m)` (`e.key`, `e.value`) over a map, in insertion order: the destructured
  * components and the entry's key/value read the entry at the current position (borrowed from the map).
  */
 internal fun NativeBackend.mapFor(coll: Val, t: Ty.MapTy, s: ForS, lc: String, lb: String, ls: String, le: String) {
     if (coll.owned) declare("\$coll${tmpN++}", coll.t, false, true).let { emit("store ptr ${coll.v}, ptr ${it.slot}") }
-    val kn = "\$mk${tmpN++}"; val vn = "\$mv${tmpN++}"
-    fun isEntry(x: E) = x is NameE && x.n == s.name
-    val body = Subst(emptyMap(), rw = { x ->
-        when {
-            x is CallE && x.args.isEmpty() && x.lambda == null && x.callee is MemberE && isEntry(x.callee.recv) && x.callee.n == "component1" -> NameE(kn, line = x.line)
-            x is CallE && x.args.isEmpty() && x.lambda == null && x.callee is MemberE && isEntry(x.callee.recv) && x.callee.n == "component2" -> NameE(vn, line = x.line)
-            x is MemberE && isEntry(x.recv) && x.n == "key" -> NameE(kn, line = x.line)
-            x is MemberE && isEntry(x.recv) && x.n == "value" -> NameE(vn, line = x.line)
-            x is NameE && isEntry(x) -> fail("a map entry is only supported through key/value or destructuring")
-            else -> null
-        }
-    }).block(s.body)
+    val loop = compilationContext.mapLoops.getOrPut(s.body) { mapLoop(s) }
+    if (loop.entryUsed) fail("a map entry is only supported through key/value or destructuring")
+    val kn = loop.key; val vn = loop.value; val body = loop.body
     val idx = "%l.idx.${tmpN++}"
     allocas.append("  $idx = alloca i64\n")
     emit("store i64 0, ptr $idx")
@@ -519,7 +536,10 @@ internal fun NativeBackend.method(r: Val, n: String, e0: CallE): Val {
         }
     }
     dataMethod(r, n, e0)?.let { return it }
-    if (t is Ty.ListTy && n in setOf("map", "filter", "forEach", "sumOf", "count") && e0.lambda == null && e0.args.size == 1 && e0.args[0] !is NamedE) {
+    // `forEach` of a map, a string or a range whose receiver is already evaluated (see scopeFn).
+    if (n == "forEach" && eachLoop(t) && e0.lambda != null && e0.args.isEmpty() && e0.lambda.params.size <= 1)
+        return withTemps(listOf(r)) { (x) -> genStmt(ForS(e0.lambda.params.firstOrNull() ?: "it", x, e0.lambda, line)); Val("", Ty.Unit) }
+    if ((t is Ty.ListTy && n in setOf("map", "filter", "forEach", "sumOf", "count") || n == "forEach" && eachLoop(t)) && e0.lambda == null && e0.args.size == 1 && e0.args[0] !is NamedE) {
         // A function value or callable reference argument becomes an inline lambda `{ f(it) }`.
         val a = e0.args[0]
         val it0 = NameE("it", line = line)

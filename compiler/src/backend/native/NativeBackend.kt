@@ -1724,6 +1724,8 @@ class NativeBackend(internal val prog: Program, internal val genericClasses: Map
         // `for (x in c)` over a class or interface with `operator fun iterator()` (hasNext/next): a while loop over the iterator.
         if (!(it is BinE && it.op in setOf(BinOp.RANGE, BinOp.UNTIL, BinOp.DOWN_TO, BinOp.STEP))) {
             val pt = probeType(it)
+            if (pt is Ty.MapTy && "kxEntries" in extFuns && compilationContext.mapLoops.getOrPut(s.body) { mapLoop(s) }.entryUsed)
+                return genFor(ForS(s.name, CallE(MemberE(it, "kxEntries", false, line = s.line), emptyList(), emptyList(), null, line = s.line), s.body, s.line).also { f -> f.label = s.label })
             val methods = when (pt) { is Ty.Cls -> classes[pt.name]?.methods; is Ty.Iface -> ifaces[pt.name]?.methods; else -> null }
             if (methods?.containsKey("iterator") == true) {
                 val l = s.line
@@ -2700,12 +2702,15 @@ class NativeBackend(internal val prog: Program, internal val genericClasses: Map
             }
             return null
         }
-        if (c !is MemberE || c.n !in setOf("let", "also", "takeIf", "takeUnless") || e.args.isNotEmpty() || e.typeArgs.isNotEmpty() ||
+        // `forEach` of a map, a string or a range is a `for` loop over its entries, chars or numbers.
+        val each = c is MemberE && c.n == "forEach" && probeType(c.recv).let { t -> (if (t is Ty.NBox) t.inner else t).let { it != null && eachLoop(it) } }
+        if (c !is MemberE || !each && c.n !in setOf("let", "also", "takeIf", "takeUnless") || e.args.isNotEmpty() || e.typeArgs.isNotEmpty() ||
             extFuns[c.n].orEmpty().any { it.name !in compilationContext.libFuns }) return null
         if (body.params.size > 1) return null
         val p = body.params.firstOrNull() ?: "it"
         val pt = body.paramTypes.firstOrNull()
         fun inner(recv: E): Block {
+            if (each) return Block(listOf(ForS(p, recv, body).l()))
             if (c.n.startsWith("take")) {
                 val n = "\$sf${scopeN++}"
                 val test = CallE(NameE("run").l(), emptyList(), emptyList(), Block(listOf(VarS(p, false, pt, NameE(n).l()).l()) + body.stmts), line = e.line)
@@ -2723,6 +2728,8 @@ class NativeBackend(internal val prog: Program, internal val genericClasses: Map
             ExprS(IfE(BinE(BinOp.NE, NameE(tn).l(), NullL().l()).l(), inner(NameE(tn).l()), if (stmt) null else Block(listOf(ExprS(NullL().l()).l()))).l()).l()))
     }
     internal var scopeN = 0
+    /** Types whose `forEach` is a plain `for` loop (lists have their own code, see listLambda). */
+    internal fun eachLoop(t: Ty): Boolean = t is Ty.MapTy || t == Ty.Str || progKind(t) != null
 
     /** Superclass of the class being compiled (for `super.f()`), or a compile error. */
     internal fun superOf(): ClassInfo {

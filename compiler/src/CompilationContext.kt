@@ -46,6 +46,8 @@ class CompilationContext {
     val nonLocalReturns = HashSet<Pair<Int, Int>>()
     /** Calls rewritten for such a return, by lambda and return type: later passes must meet the same lambda blocks. */
     val nonLocalCalls = HashMap<Pair<Block, Ty>, E>()
+    /** Bodies of `for` loops over maps with the entry replaced by a key and a value variable (see mapFor). */
+    internal val mapLoops = HashMap<Block, MapLoop>()
     /** Basename used in `!DIFile` (and therefore zpit's `loc = "line L"` mapping). */
     var sourceFile: String = DEBUG_DEFAULT_FILE
     /** Directory component of `!DIFile`. */
