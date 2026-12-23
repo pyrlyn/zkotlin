@@ -2498,6 +2498,7 @@ class NativeBackend(internal val prog: Program, internal val genericClasses: Map
             is Ty.MapTy -> when (n) {
                 "size" -> Val(emitT("trunc i64 ${emitT("call i64 @rt_map_size(ptr ${r.v})")} to i32"), Ty.I32)
                 "keys", "values" -> return mapToList(r, r.t, n == "keys")
+                "entries" -> return method(r, "kxEntries", CallE(MemberE(NullL(), "kxEntries", false), emptyList(), emptyList(), null))
                 else -> fail("unknown property $n")
             }
             Ty.SB -> if (n == "length") Val(emitT("trunc i64 ${emitT("call i64 @rt_sb_len(ptr ${r.v})")} to i32"), Ty.I32) else fail("unknown property $n")

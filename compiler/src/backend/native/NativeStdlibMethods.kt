@@ -356,6 +356,12 @@ internal fun NativeBackend.method(r: Val, n: String, e0: CallE): Val {
     if (!hasMember(t, n)) extFuns[n]?.firstOrNull { extMatches(t, it.params[0].type, it.typeParams) && !(nn && it.params[0].type.nullable && t.llvm != "ptr") }?.let { f ->
         return withTemps(listOf(r)) { (x) -> genNamedCall(f.name, CallE(NameE(f.name), e0.typeArgs, listOf(x) + e0.args, e0.lambda, line = line)) }
     }
+    // The list functions of sets, ranges, primitive arrays, strings and maps work on a copy of the elements.
+    if (n in COLLECTION_FUN_NAMES && "kxEntries" in extFuns && !hasMember(t, n) && !(n == "forEach" && t is Ty.MapTy)) {
+        val copy = if (t is Ty.MapTy) "kxEntries" else "toList"
+        if (t is Ty.MapTy || t is Ty.Arr || t == Ty.Str || n != "reversed" && t is Ty.Cls && t.name in compilationContext.libClasses && hasMember(t, copy) || t is Ty.Cls && instOrigin[t.name]?.first == "HashSet" && "HashSet" in compilationContext.libClasses)
+            return method(method(r, copy, CallE(MemberE((e0.callee as? MemberE)?.recv ?: e0.callee, copy, false, line = line), emptyList(), emptyList(), null, line = line)), n, e0)
+    }
     // `x.p(args)` for a property `p` of function type with a getter (a class getter or an extension property): invoke its value.
     if ((t is Ty.Cls && classes.getValue(t.name).methods.let { "\$prop\$$n" in it && n !in it }) ||
         (!hasMember(t, n) && extFuns["\$prop\$$n"]?.any { it.params.size == 1 && extMatches(t, it.params[0].type, it.typeParams) } == true)) {

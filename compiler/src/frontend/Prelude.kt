@@ -487,7 +487,7 @@ const val UNSIGNED_RANGE_LIST_EXT = """
 fun UIntProgression.withIndex(): ArrayList<IndexedValue<UInt>> { val r = ArrayList<IndexedValue<UInt>>(); var i = 0; for (x in this) { r.add(IndexedValue(i, x)); i++ }; return r }
 fun ULongProgression.withIndex(): ArrayList<IndexedValue<ULong>> { val r = ArrayList<IndexedValue<ULong>>(); var i = 0; for (x in this) { r.add(IndexedValue(i, x)); i++ }; return r }
 """
-private val LIST_USE = Regex("""\.(indexOf|lastIndexOf|contains|remove|isEmpty|isNotEmpty|clear|first|last|firstOrNull|lastOrNull|withIndex|asSequence|forEachIndexed|indexOfFirst|indexOfLast|addAll|sort|sortDescending|sortBy|sortByDescending|sorted|sortedDescending|sortedBy|sortedByDescending)\(|-=|\bin\b""")
+private val LIST_USE = Regex("""\.(indexOf|lastIndexOf|contains|remove|isEmpty|isNotEmpty|clear|first|last|firstOrNull|lastOrNull|withIndex|asSequence|forEachIndexed|indexOfFirst|indexOfLast|addAll|sort|sortDescending|sortBy|sortByDescending|sorted|sortedDescending|sortedBy|sortedByDescending)\s*[({]|-=|\bin\b""")
 
 /**
  * Further list operations. `kxp_name` is the overload of `name` that takes a predicate or a transform; the backend picks
@@ -582,9 +582,33 @@ fun <T, K> ArrayList<T>.minByOrNull(selector: (T) -> K): T? = if (size == 0) nul
 fun <T, K> ArrayList<T>.maxOf(selector: (T) -> K): K { if (size == 0) throw NoSuchElementException(); var m = selector(get(0)); var i = 1; while (i < size) { val k = selector(get(i)); if (k > m) m = k; i++ }; return m }
 fun <T, K> ArrayList<T>.minOf(selector: (T) -> K): K { if (size == 0) throw NoSuchElementException(); var m = selector(get(0)); var i = 1; while (i < size) { val k = selector(get(i)); if (k < m) m = k; i++ }; return m }
 fun <T> ArrayList<T>.average(): Double { if (size == 0) return 0.0 / 0.0; var s = 0.0; for (x in this) s += x.toDouble(); return s / size }
+fun <T, R> ArrayList<T>.mapNotNull(transform: (T) -> R?): ArrayList<R> { val r = ArrayList<R>(); for (x in this) { val y = transform(x); if (y != null) r.add(y) }; return r }
+fun String.toList(): ArrayList<Char> { val r = ArrayList<Char>(); for (c in this) r.add(c); return r }
+fun String.filter(predicate: (Char) -> Boolean): String { val sb = StringBuilder(); for (c in this) if (predicate(c)) sb.append(c); return sb.toString() }
+fun String.filterNot(predicate: (Char) -> Boolean): String { val sb = StringBuilder(); for (c in this) if (!predicate(c)) sb.append(c); return sb.toString() }
+fun String.kxCount(n: Int): Int { if (n < 0) throw IllegalArgumentException("Requested character count " + n + " is less than zero."); return if (n < length) n else length }
+fun String.take(n: Int): String = substring(0, kxCount(n))
+fun String.drop(n: Int): String = substring(kxCount(n), length)
+fun String.takeLast(n: Int): String = substring(length - kxCount(n), length)
+fun String.dropLast(n: Int): String = substring(0, length - kxCount(n))
+fun String.takeWhile(predicate: (Char) -> Boolean): String { var i = 0; while (i < length && predicate(this[i])) i++; return substring(0, i) }
+fun String.dropWhile(predicate: (Char) -> Boolean): String { var i = 0; while (i < length && predicate(this[i])) i++; return substring(i, length) }
+fun String.reversed(): String { val sb = StringBuilder(); var i = length - 1; while (i >= 0) { sb.append(this[i]); i-- }; return sb.toString() }
+fun String.chunked(size: Int): ArrayList<String> { if (size <= 0) throw IllegalArgumentException("size " + size + " must be greater than zero."); val r = ArrayList<String>(); var i = 0; while (i < length) { r.add(substring(i, if (i + size < length) i + size else length)); i += size }; return r }
+data class MapEntry__<K, V>(val key: K, val value: V) { override fun toString(): String = "" + key + "=" + value }
+fun <K, V> HashMap<K, V>.kxEntries(): ArrayList<MapEntry__<K, V>> { val r = ArrayList<MapEntry__<K, V>>(); for ((k, v) in this) r.add(MapEntry__(k, v)); return r }
+fun <K, V> HashMap<K, V>.toList(): ArrayList<Pair<K, V>> { val r = ArrayList<Pair<K, V>>(); for ((k, v) in this) r.add(Pair(k, v)); return r }
+fun <K, V> HashMap<K, V>.filter(predicate: (MapEntry__<K, V>) -> Boolean): HashMap<K, V> { val m = HashMap<K, V>(); for ((k, v) in this) if (predicate(MapEntry__(k, v))) m.put(k, v); return m }
+fun <K, V> HashMap<K, V>.filterNot(predicate: (MapEntry__<K, V>) -> Boolean): HashMap<K, V> { val m = HashMap<K, V>(); for ((k, v) in this) if (!predicate(MapEntry__(k, v))) m.put(k, v); return m }
+fun <K, V> HashMap<K, V>.filterKeys(predicate: (K) -> Boolean): HashMap<K, V> { val m = HashMap<K, V>(); for ((k, v) in this) if (predicate(k)) m.put(k, v); return m }
+fun <K, V> HashMap<K, V>.filterValues(predicate: (V) -> Boolean): HashMap<K, V> { val m = HashMap<K, V>(); for ((k, v) in this) if (predicate(v)) m.put(k, v); return m }
+fun <K, V, R> HashMap<K, V>.mapValues(transform: (MapEntry__<K, V>) -> R): HashMap<K, R> { val m = HashMap<K, R>(); for ((k, v) in this) m.put(k, transform(MapEntry__(k, v))); return m }
+fun <K, V, R> HashMap<K, V>.mapKeys(transform: (MapEntry__<K, V>) -> R): HashMap<R, V> { val m = HashMap<R, V>(); for ((k, v) in this) m.put(transform(MapEntry__(k, v)), v); return m }
 """
-val COLLECTION_FUN_NAMES: Set<String> = Regex("""fun <[^>]*> ArrayList<.*?>\.(?:kxp_)?(\w+)\(""").findAll(COLLECTION_FUNS).map { it.groupValues[1] }.toSet()
-private val COLLECTION_FUNS_USE = Regex("""\.(${COLLECTION_FUN_NAMES.joinToString("|")})\s*[({]""")
+/** Functions of lists that the backend implements itself or that are in [LIST_EXT]: also reached through `toList()`. */
+private val LIST_MEMBER_NAMES = setOf("map", "filter", "forEach", "forEachIndexed", "count", "sumOf", "sum", "indexOfFirst", "indexOfLast", "first", "last", "firstOrNull", "lastOrNull", "sorted", "sortedDescending", "sortedBy", "sortedByDescending", "reversed")
+val COLLECTION_FUN_NAMES: Set<String> = LIST_MEMBER_NAMES + Regex("""fun <[^>]*> ArrayList<.*?>\.(?:kxp_)?(\w+)\(""").findAll(COLLECTION_FUNS).map { it.groupValues[1] }.toSet()
+private val COLLECTION_FUNS_USE = Regex("""\.(${(COLLECTION_FUN_NAMES - "forEach" + listOf("filterKeys", "filterValues", "mapValues", "mapKeys")).joinToString("|")})\s*[({]|\.entries\b""")
 
 /** `indices` / `lastIndex` of lists, arrays and strings as extension properties. */
 const val INDICES = """
