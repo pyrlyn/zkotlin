@@ -1,0 +1,18 @@
+# gc-before working tree 2026-10-29 20:15 EET load: { 44.65 43.01 40.65 }
+sum 3.713
+alloc 75.828
+bigheap 117.145
+closures 84.587
+cycles 44.365
+dispatch 94.136
+file 51.238
+free 50.488
+hashmap 72.917
+lru 94.399
+matmul 9.981
+nbody 71.878
+recursion 6.084
+refpass 134.761
+sort 61.912
+strings 32.005
+trees 122.142
