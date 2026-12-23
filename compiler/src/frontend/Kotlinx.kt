@@ -217,6 +217,7 @@ fun kxArr(e: JsonElement?, what: String): JsonArray {
 """
 
 val COROUTINES_USE = Regex("""\brunBlocking\b|\bcoroutineScope\b|\bChannel<|\bflow(Of)?\s*[<{(]|\bsuspend\b|\bkotlin\.coroutines\b|\bContinuation\b|\bsupervisorScope\b|\bCoroutineExceptionHandler\b""")
+val CLOSEABLE_USE = Regex("""\bAutoCloseable\b""")
 val SERIALIZATION_USE = Regex("""@Serializable|\bJson\.|\bKSerializer\b|\bJson(Element|Object|Array|Primitive|Null)\b""")
 /** A declaration with annotations: the annotations, the modifiers, the keyword and the name. */
 private val ANNOTATED_DECL = Regex("""((?:@\w+(?:\s*\([^()]*\))?\s+)+)((?:(?:public|internal|private|data|sealed|open|abstract|final|value|enum)\s+)*)(class|interface|object)\s+(\w+)""")
@@ -1446,5 +1447,21 @@ fun <R, T> (suspend R.() -> T).createCoroutine(receiver: R, completion: Continua
     val f = this
     val g: suspend () -> T = { f(receiver) }
     return g.createCoroutine(completion)
+}
+"""
+
+/** `AutoCloseable` and `use`. */
+val CLOSEABLE = """
+interface AutoCloseable { fun close() }
+class KxCloseable(val action: () -> Unit) : AutoCloseable { override fun close() { action() } }
+fun AutoCloseable(closeAction: () -> Unit): AutoCloseable = KxCloseable(closeAction)
+fun <T : AutoCloseable?, R> T.use(block: (T) -> R): R {
+    var failure: Throwable? = null
+    try { return block(this) } catch (e: Throwable) { failure = e; throw e } finally {
+        val f = failure
+        if (this != null) {
+            if (f == null) close() else try { close() } catch (e: Throwable) { f.addSuppressed(e) }
+        }
+    }
 }
 """

@@ -1,0 +1,29 @@
+close a
+data of a
+close n
+9
+close loop
+2
+close loop
+-1
+in
+close b
+caught body
+in
+close c
+caught close failed
+close d
+caught body 1
+close maybe
+data of maybe
+null
+outerinner
+close inner
+close outer
+using
+lambda closed
+close x
+close y
+closed at 2
+3
+[first, second]
