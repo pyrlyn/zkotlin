@@ -100,7 +100,7 @@ Rule for every step: one change -> `compiler/test.sh` green, upstream 3093/3093,
 18. Run upstream coroutines tests like upref.
 
 ### P3 - serialization
-19-21. Done: data classes, nested classes, lists (also nested), nullable, defaults, `@SerialName`, enums, reified decode/encode; golden `kotlinx_serialization(_more)`. Left: polymorphism, maps, custom serializers.
+19-21. Done: data classes, nested classes, lists (also nested), maps with Int/Long/String keys, nullable, defaults, `@SerialName`, enums, reified decode/encode; golden `kotlinx_serialization(_more, _maps)`. Left: polymorphism, custom serializers.
 
 ### P4 - language and stdlib
 22. Real type inference instead of local builder-inference heuristics (accumulated debt).

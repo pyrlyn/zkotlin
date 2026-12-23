@@ -14,7 +14,7 @@ package zkotlin
  * - kotlinx.serialization subset: `@Serializable` classes get a generated `KSerializer` (`X.serializer()`), `Json`
  *   with `encodeToString`/`decodeFromString(serializer, ...)`, `parseToJsonElement`, and the `JsonElement` tree
  *   (`JsonObject`, `JsonArray`, `JsonPrimitive`, `JsonNull`). Supported property types: Int, Long, Double, Boolean,
- *   String, other @Serializable classes, List<T> of those, and nullable variants.
+ *   String, other @Serializable classes, List<T> and Map<K, V> of those (keys: Int, Long, String), and nullable variants.
  */
 
 
@@ -245,6 +245,13 @@ fun withSerializable(src: String, toks: List<Tok>): Pair<List<Tok>, String>? {
     var n = 0
     fun ty(t: TypeRef): String = t.name + (if (t.args.isEmpty()) "" else t.args.joinToString(", ", "<", ">") { ty(it) }) + (if (t.nullable) "?" else "")
     fun nonNull(t: TypeRef) = TypeRef(t.name, t.args, false)
+    // JSON object keys are strings, so other key types are written as their text.
+    fun encKey(t: TypeRef): String = when {
+        t.nullable -> throw CompileError("@Serializable: unsupported map key type ${ty(t)}")
+        t.name == "String" -> "k"
+        t.name == "Int" || t.name == "Long" -> "\"\" + k"
+        else -> throw CompileError("@Serializable: unsupported map key type ${ty(t)}")
+    }
     fun enc(t: TypeRef, v: String): String {
         if (t.nullable) {
             val f = "kxEnc_${n++}"
@@ -254,9 +261,14 @@ fun withSerializable(src: String, toks: List<Tok>): Pair<List<Tok>, String>? {
         return when (t.name) {
             "Int", "Long", "Double", "Boolean" -> "JsonPrimitive(\"\" + $v, false)"
             "String" -> "JsonPrimitive($v, true)"
-            "List" -> {
+            "List", "MutableList", "ArrayList" -> {
                 val f = "kxEnc_${n++}"
                 gen.append("fun $f(v: ${ty(t)}): JsonElement { val r = ArrayList<JsonElement>(); for (x in v) r.add(${enc(t.args.single(), "x")}); return JsonArray(r) }\n")
+                "$f($v)"
+            }
+            "Map", "MutableMap", "HashMap", "LinkedHashMap" -> {
+                val f = "kxEnc_${n++}"
+                gen.append("fun $f(v: ${ty(t)}): JsonElement { val b = JsonObjectBuilder(); for ((k, x) in v) b.put(${encKey(t.args[0])}, ${enc(t.args[1], "x")}); return b.build() }\n")
                 "$f($v)"
             }
             in names -> "${t.name}_kxSerializer.serialize($v)"
@@ -276,11 +288,18 @@ fun withSerializable(src: String, toks: List<Tok>): Pair<List<Tok>, String>? {
             "Double" -> "kxPrim($e, \"$what\").double"
             "Boolean" -> "kxPrim($e, \"$what\").boolean"
             "String" -> "kxPrim($e, \"$what\").content"
-            "List" -> {
+            "List", "MutableList", "ArrayList" -> {
                 val f = "kxDec_${n++}"
                 val el = t.args.single()
                 gen.append("fun $f(a: JsonArray): ArrayList<${ty(el)}> { val r = ArrayList<${ty(el)}>(); for (i in 0 until a.size) r.add(${dec(el, "a.get(i)", what)}); return r }\n")
                 "$f(kxArr($e, \"$what\"))"
+            }
+            "Map", "MutableMap", "HashMap", "LinkedHashMap" -> {
+                val f = "kxDec_${n++}"
+                val key = dec(t.args[0], "JsonPrimitive(o.keys[i], true)", what)
+                val made = "LinkedHashMap<${ty(t.args[0])}, ${ty(t.args[1])}>"
+                gen.append("fun $f(o: JsonObject): $made { val r = $made(); for (i in 0 until o.size) r[$key] = ${dec(t.args[1], "o.values[i]", what)}; return r }\n")
+                "$f(kxObj(kxReq($e, \"$what\"), \"$what\"))"
             }
             in names -> {
                 val f = "kxDec_${n++}"
