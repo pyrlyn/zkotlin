@@ -1696,6 +1696,7 @@ private val EXTRA_PARTS = listOf(
     Regex("""\.runCatching\b""") to RUN_CATCHING_EXT,
     Regex("""\b(m|M|hashM|linkedM|mutableM)apOf\(\s*(\*|\w+\s*[,)]|Pair\()""") to MAP_OF_PAIRS,
     Regex("""\bkotlin\.math\b""") to MATH,
+    SYNC_USE to KOTLINX_SYNC,
     CLOSEABLE_USE to CLOSEABLE,
     Regex("""\.(mod|floorDiv|count(One|LeadingZero|TrailingZero)Bits|take(Highest|Lowest)OneBit|rotate(Left|Right))\(""") to NUMBER_FUNS,
 )

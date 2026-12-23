@@ -3211,6 +3211,9 @@ class NativeBackend(internal val prog: Program, internal val genericClasses: Map
             COLL_LIT -> fail("collection literals need an explicitly typed target (val x: List<Int> = [...])")
             // Coroutine primitives used by the kotlinx.coroutines library (Kotlinx.kt).
             "kxCoSuspend" -> { coSuspend(); return Val("", Ty.Unit) }
+            // `a === b` of two `Any`s, which programs cannot write (see [identity]): the library handles boxed values itself.
+            "kxSame" -> { val a = genExpr(e.args[0]); val b = genExpr(e.args[1])
+                val same = emitT("icmp eq ptr ${a.v}, ${b.v}"); releaseIfOwned(a); releaseIfOwned(b); return Val(same, Ty.I1) }
             // UTF-8 byte length / byte i of a string (String.encodeToByteArray in the prelude).
             "kxStrBytes" -> { val v = genExpr(e.args[0]); val n = emitT("trunc i64 ${libcCall("strlen", listOf(v.v))} to i32"); releaseIfOwned(v); return Val(n, Ty.I32) }
             "kxStrByte" -> { val v = genExpr(e.args[0]); val i = coerce(genExpr(e.args[1]), Ty.I64)

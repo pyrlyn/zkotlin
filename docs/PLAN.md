@@ -67,6 +67,7 @@ Polar Quest / GC status refreshed 2026-12-04 against main `b7013f8` and zgc main
 - `x as T` with a nullable type argument (`T = Int?`, `String?`): null passes through (golden `nullable_type_arguments`).
 - `getOrElse`, `getOrDefault`, `recover` and `recoverCatching` of `Result` with a value of another type: `getOrElse { null }` of a `Result<Int>` is an `Int?`, two subclasses give their common superclass (golden `result_recovery`).
 - `AutoCloseable`, its `use`, `addSuppressed` and `suppressedExceptions` (golden `closeable_use`).
+- `kotlinx.coroutines.sync`: `Mutex` with owners, `Semaphore`, `withLock` and `withPermit`; first come, first served, and a cancelled waiter leaves the queue (golden `mutex_semaphore`).
 - Coroutines: Flow `take`/`drop`/`onEach`/`transform`/`fold`/`count`/`first`, `Channel.receiveAsFlow`, `withTimeout`/`withTimeoutOrNull` (virtual time), `withContext`, `Dispatchers.Default/IO/Main/Unconfined` (single-threaded), `List<Job>.joinAll()`, `List<Deferred>.awaitAll()`.
 - Serialization: `@Serializable` enums (by name), `@SerialName`, default values for missing keys, nested lists, `Json.decodeFromString<T>(s)` / `encodeToString<T>(v)`.
 - FFI demos: HTTP/1.0 server on sockets (`ffi/ffi_http`) and SQLite DAO (`ffi/ffi_sqlite`, `-lsqlite3` via `<test>.link`), both under --leak-check. Analysis: `docs/KTOR_ROOM.md`.

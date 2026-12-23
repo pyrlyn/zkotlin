@@ -216,7 +216,8 @@ fun kxArr(e: JsonElement?, what: String): JsonArray {
 }
 """
 
-val COROUTINES_USE = Regex("""\brunBlocking\b|\bcoroutineScope\b|\bChannel<|\bflow(Of)?\s*[<{(]|\bsuspend\b|\bkotlin\.coroutines\b|\bContinuation\b|\bsupervisorScope\b|\bCoroutineExceptionHandler\b""")
+val COROUTINES_USE = Regex("""\brunBlocking\b|\bcoroutineScope\b|\bChannel<|\bflow(Of)?\s*[<{(]|\bsuspend\b|\bkotlin\.coroutines\b|\bContinuation\b|\bsupervisorScope\b|\bCoroutineExceptionHandler\b|\bkotlinx\.coroutines\.sync\b""")
+val SYNC_USE = Regex("""\bkotlinx\.coroutines\.sync\b""")
 val CLOSEABLE_USE = Regex("""\bAutoCloseable\b""")
 val SERIALIZATION_USE = Regex("""@Serializable|\bJson\.|\bKSerializer\b|\bJson(Element|Object|Array|Primitive|Null)\b""")
 /** A declaration with annotations: the annotations, the modifiers, the keyword and the name. */
@@ -1447,6 +1448,104 @@ fun <R, T> (suspend R.() -> T).createCoroutine(receiver: R, completion: Continua
     val f = this
     val g: suspend () -> T = { f(receiver) }
     return g.createCoroutine(completion)
+}
+"""
+
+/** `kotlinx.coroutines.sync`, on the scheduler of [KOTLINX_COROUTINES]. */
+val KOTLINX_SYNC = """
+class KxPermitWaiter(val job: Job) { var granted = false }
+interface Semaphore {
+    val availablePermits: Int
+    suspend fun acquire()
+    fun tryAcquire(): Boolean
+    fun release()
+}
+class KxSemaphore(val permits: Int, acquired: Int) : Semaphore {
+    var free = permits - acquired
+    val waiters = ArrayList<KxPermitWaiter>()
+    override val availablePermits: Int get() = free
+    override fun tryAcquire(): Boolean {
+        if (free == 0) return false
+        free--
+        return true
+    }
+    override suspend fun acquire() {
+        if (tryAcquire()) return
+        val w = KxPermitWaiter(KxSched.me())
+        waiters.add(w)
+        try {
+            // Something else may resume the job first (a timer left by an earlier wait that was given up).
+            while (!w.granted) kxSuspend()
+        } catch (e: Throwable) {
+            // Cancelled after the permit was handed over: it goes to the next waiter.
+            if (w.granted) release() else waiters.remove(w)
+            throw e
+        }
+    }
+    // A permit goes straight to the first waiter, so that nobody can take it before that waiter runs.
+    override fun release() {
+        if (waiters.size > 0) {
+            val w = waiters.removeAt(0)
+            w.granted = true
+            KxSched.wake(w.job)
+            return
+        }
+        if (free == permits) throw IllegalStateException("The number of released permits cannot be greater than " + permits)
+        free++
+    }
+}
+fun Semaphore(permits: Int, acquiredPermits: Int = 0): Semaphore {
+    if (permits <= 0) throw IllegalArgumentException("Semaphore should have at least 1 permit, but had " + permits)
+    if (acquiredPermits < 0 || acquiredPermits > permits) throw IllegalArgumentException("The number of acquired permits should be in 0.." + permits)
+    return KxSemaphore(permits, acquiredPermits)
+}
+suspend fun <T> Semaphore.withPermit(action: suspend () -> T): T {
+    acquire()
+    try { return action() } finally { release() }
+}
+interface Mutex {
+    val isLocked: Boolean
+    suspend fun lock(owner: Any? = null)
+    fun tryLock(owner: Any? = null): Boolean
+    fun holdsLock(owner: Any): Boolean
+    fun unlock(owner: Any? = null)
+}
+class KxMutex(locked: Boolean) : Mutex {
+    val permit = KxSemaphore(1, if (locked) 1 else 0)
+    var holder: Any? = null
+    override val isLocked: Boolean get() = permit.free == 0
+    // Owners are compared by identity. Strings and numbers have none here: two boxes of one value are the same owner.
+    private fun isHolder(owner: Any): Boolean {
+        val h = holder
+        if (h == null) return false
+        return kxSame(h, owner) || ((owner is String || owner is Int || owner is Long || owner is Char) && h == owner)
+    }
+    private fun checkOwner(owner: Any?) {
+        if (owner != null && isLocked && isHolder(owner)) throw IllegalStateException("This mutex is already locked by the specified owner: " + owner)
+    }
+    override suspend fun lock(owner: Any?) {
+        checkOwner(owner)
+        permit.acquire()
+        holder = owner
+    }
+    override fun tryLock(owner: Any?): Boolean {
+        checkOwner(owner)
+        if (!permit.tryAcquire()) return false
+        holder = owner
+        return true
+    }
+    override fun holdsLock(owner: Any): Boolean = isLocked && isHolder(owner)
+    override fun unlock(owner: Any?) {
+        if (!isLocked) throw IllegalStateException("This mutex is not locked")
+        if (owner != null && !isHolder(owner)) throw IllegalStateException("This mutex is locked by " + holder + ", but " + owner + " is expected")
+        holder = null
+        permit.release()
+    }
+}
+fun Mutex(locked: Boolean = false): Mutex = KxMutex(locked)
+suspend fun <T> Mutex.withLock(owner: Any? = null, action: suspend () -> T): T {
+    lock(owner)
+    try { return action() } finally { unlock(owner) }
 }
 """
 
