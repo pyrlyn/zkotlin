@@ -1,0 +1,218 @@
+007
+ab..|
+  ab|
+b.c
+a
+c
+a.b
+none
+x
+x
+x
+4.25
+null
+2.5
+ff
+-101
+z
+255
+null
+3
+4
+9
+1.0
+3
+3
+A
+b
+7
+true
+true
+true
+true
+true
+-1
+kv
+[a, b, c]
+[a, b c]
+[l1, l2]
+a
+c
+2
+4
+a+b
+true
+2
+[a, b, c]
+3
+<n1|n2|n3>
+1, 2, ...
+-1
+true
+3
+1.5
+b
+Hello World
+Hello
+1 a 1.50
+abcabc
+x|
+x|
+[3, 2, 1]
+[1, 2, 3]
+[2, 1, 3]
+[2, 3]
+[1=2, 3=1]
+[0, 1, 3, 6]
+[(1, 2), (2, 3)]
+1, 2
+[1, 2, 3]
+[0, 1, 4]
+[0, 1]
+0
+1
+5
+kotlin.Unit
+bad
+true
+Infinity
+-Infinity
+0.0
+-0.0
+-0.0
+0.5
+5.0
+7.0
+1.5
+1.5
+2.0
+NaN
+-Infinity
+12.5
+1.2345678901234568E29
+1.2345E-29
+null
+null
+null
+null
+null
+null
+null
+null
+null
+null
+null
+null
+null
+2.5
+For input string: "abc"
+empty String
+-1000000000000000000000000000000000000000000000000000000000000000
+-8000000000000000
+-zik0zk
+0
+-2147483648
+null
+-9223372036854775808
+9223372036854775807
+null
+255
+null
+null
+1295
+[a, b, c]
+[a, b, c,d]
+[, a, ]
+[abc]
+[a, b, c]
+true
+true
+true
+true
+-1
+abc
+xxx
+[[x]]
+a-bX
+
+Desired length -1 is less than zero.
+a b |
+  a b|
+false
+true
+true
+true
+false
+true
+true
+true
+QwE
+15
+null
+7
+9
+Char x is not a decimal digit
+7
+f
+3
+1.5
+b
+Cannot coerce value to an empty range: maximum 1 is less than minimum 3.
+Cannot coerce value to an empty range: 3..1.
+true
+false
+true
+false
+true
+3
+1
+c
+1
+2.5
+true
+[2, 1, 3]
+true
+[2, 3]
+false
+[3, 2]
+[d, c, b, a]
+[d, c, a]
+[]
+[, 1, 12, 123]
+[0, 1, 3, 6]
+321
+5
+[2, 3]
+[(a, b), (b, c)]
+[]
+255
+13
+x1
+null
+true
+true
+|
+e
+b
+null
+true
+true
+|
+e
+b
+a
+1
+false
+[]
+true
+[1]
+[5]
+false
+[A, B]
+k
+abc
+3
+    3|a    |
+8
+t4
+ab

@@ -583,6 +583,26 @@ fun <T, K> ArrayList<T>.maxByOrNull(selector: (T) -> K): T? = if (size == 0) nul
 fun <T, K> ArrayList<T>.minByOrNull(selector: (T) -> K): T? = if (size == 0) null else minBy(selector)
 fun <T, K> ArrayList<T>.maxOf(selector: (T) -> K): K { if (size == 0) throw NoSuchElementException(); var m = selector(get(0)); var i = 1; while (i < size) { val k = selector(get(i)); if (k > m) m = k; i++ }; return m }
 fun <T, K> ArrayList<T>.minOf(selector: (T) -> K): K { if (size == 0) throw NoSuchElementException(); var m = selector(get(0)); var i = 1; while (i < size) { val k = selector(get(i)); if (k < m) m = k; i++ }; return m }
+fun <T> ArrayList<T>.removeAll(predicate: (T) -> Boolean): Boolean {
+    var w = 0; var i = 0
+    while (i < size) { val x = get(i); if (!predicate(x)) { this[w] = x; w++ }; i++ }
+    val changed = w < size
+    while (size > w) removeAt(size - 1)
+    return changed
+}
+fun <T> ArrayList<T>.retainAll(predicate: (T) -> Boolean): Boolean = removeAll { !predicate(it) }
+fun <T> ArrayList<T>?.isNullOrEmpty(): Boolean = this == null || this.size == 0
+fun <T> ArrayList<T>?.orEmpty(): ArrayList<T> = if (this == null) ArrayList<T>() else this
+fun <T> ArrayList<T>.ifEmpty(defaultValue: () -> ArrayList<T>): ArrayList<T> = if (size == 0) defaultValue() else this
+fun <T> ArrayList<T>.reverse() { var i = 0; var j = size - 1; while (i < j) { val x = get(i); this[i] = get(j); this[j] = x; i++; j-- } }
+fun <T, R> ArrayList<T>.runningFold(initial: R, operation: (R, T) -> R): ArrayList<R> { val r = ArrayList<R>(); var acc = initial; r.add(acc); for (x in this) { acc = operation(acc, x); r.add(acc) }; return r }
+fun <T, R> ArrayList<T>.scan(initial: R, operation: (R, T) -> R): ArrayList<R> = runningFold(initial, operation)
+fun <T, R> ArrayList<T>.foldRight(initial: R, operation: (T, R) -> R): R { var acc = initial; var i = size - 1; while (i >= 0) { acc = operation(get(i), acc); i-- }; return acc }
+fun <T, R> ArrayList<T>.foldIndexed(initial: R, operation: (Int, R, T) -> R): R { var acc = initial; var i = 0; for (x in this) { acc = operation(i, acc, x); i++ }; return acc }
+fun <T> ArrayList<T>.zipWithNext(): ArrayList<Pair<T, T>> { val r = ArrayList<Pair<T, T>>(); var i = 1; while (i < size) { r.add(Pair(get(i - 1), get(i))); i++ }; return r }
+fun <T, R> ArrayList<T>.kxp_zipWithNext(transform: (T, T) -> R): ArrayList<R> { val r = ArrayList<R>(); var i = 1; while (i < size) { r.add(transform(get(i - 1), get(i))); i++ }; return r }
+fun <T> ArrayList<T>.takeLastWhile(predicate: (T) -> Boolean): ArrayList<T> { var i = size; while (i > 0 && predicate(get(i - 1))) i--; return drop(i) }
+fun <T> ArrayList<T>.dropLastWhile(predicate: (T) -> Boolean): ArrayList<T> { var i = size; while (i > 0 && predicate(get(i - 1))) i--; return take(i) }
 fun <T> ArrayList<T>.average(): Double { if (size == 0) return 0.0 / 0.0; var s = 0.0; for (x in this) s += x.toDouble(); return s / size }
 fun <T, R> ArrayList<T>.mapNotNull(transform: (T) -> R?): ArrayList<R> { val r = ArrayList<R>(); for (x in this) { val y = transform(x); if (y != null) r.add(y) }; return r }
 fun <T> ArrayList<T?>.filterNotNull(): ArrayList<T> { val r = ArrayList<T>(); for (x in this) if (x != null) r.add(x); return r }
@@ -608,7 +628,7 @@ fun <K, V, R> HashMap<K, V>.mapKeys(transform: (MapEntry__<K, V>) -> R): HashMap
 """
 /** Functions of lists that the backend implements itself or that are in [LIST_EXT]: also reached through `toList()`. */
 private val LIST_MEMBER_NAMES = setOf("map", "filter", "forEach", "forEachIndexed", "count", "sumOf", "sum", "indexOfFirst", "indexOfLast", "first", "last", "firstOrNull", "lastOrNull", "sorted", "sortedDescending", "sortedBy", "sortedByDescending", "reversed")
-val COLLECTION_FUN_NAMES: Set<String> = LIST_MEMBER_NAMES + Regex("""fun <[^>]*> ArrayList<.*?>\.(?:kxp_)?(\w+)\(""").findAll(COLLECTION_FUNS).map { it.groupValues[1] }.toSet()
+val COLLECTION_FUN_NAMES: Set<String> = LIST_MEMBER_NAMES + Regex("""fun <[^>]*> ArrayList<.*?>\??\.(?:kxp_)?(\w+)\(""").findAll(COLLECTION_FUNS).map { it.groupValues[1] }.toSet()
 private val COLLECTION_FUNS_USE = Regex("""\.(${(COLLECTION_FUN_NAMES - "forEach" + listOf("filterKeys", "filterValues", "mapValues", "mapKeys")).joinToString("|")})\s*[({]|\.entries\b""")
 
 /** `indices` / `lastIndex` of lists, arrays and strings as extension properties. */
@@ -958,6 +978,226 @@ fun String.lines(): List<String> = replace("\r\n", "\n").split("\n")
 private val STRING_MORE_USE = Regex("""\.(isEmpty|isNotEmpty|indexOf|lastIndexOf|contains|startsWith|endsWith|trim|isBlank|lowercase|uppercase|replace|split|repeat|lines)\(""")
 
 /**
+ * Text functions beyond [STRING_MORE], number parsing and `coerceIn` (case mapping and character classes are ASCII only).
+ * `kxaN_name` is the overload of `name` that takes N arguments; the backend picks it by their count.
+ */
+const val TEXT_FUNS = """
+fun String.padStart(length: Int, padChar: Char = ' '): String {
+    if (length < 0) throw IllegalArgumentException("Desired length " + length + " is less than zero.")
+    val sb = StringBuilder(); var i = this.length
+    while (i < length) { sb.append(padChar); i++ }
+    sb.append(this); return sb.toString()
+}
+fun String.padEnd(length: Int, padChar: Char = ' '): String {
+    if (length < 0) throw IllegalArgumentException("Desired length " + length + " is less than zero.")
+    val sb = StringBuilder(); sb.append(this); var i = this.length
+    while (i < length) { sb.append(padChar); i++ }
+    return sb.toString()
+}
+fun String.substringBefore(delimiter: String, missingDelimiterValue: String = this): String { val i = indexOf(delimiter); return if (i < 0) missingDelimiterValue else substring(0, i) }
+fun String.substringAfter(delimiter: String, missingDelimiterValue: String = this): String { val i = indexOf(delimiter); return if (i < 0) missingDelimiterValue else substring(i + delimiter.length) }
+fun String.substringBeforeLast(delimiter: String, missingDelimiterValue: String = this): String { val i = lastIndexOf(delimiter); return if (i < 0) missingDelimiterValue else substring(0, i) }
+fun String.substringAfterLast(delimiter: String, missingDelimiterValue: String = this): String { val i = lastIndexOf(delimiter); return if (i < 0) missingDelimiterValue else substring(i + delimiter.length) }
+fun String.removePrefix(prefix: String): String = if (startsWith(prefix)) substring(prefix.length) else this
+fun String.removeSuffix(suffix: String): String = if (endsWith(suffix)) substring(0, length - suffix.length) else this
+fun String.kxa1_removeSurrounding(delimiter: String): String = kxa2_removeSurrounding(delimiter, delimiter)
+fun String.kxa2_removeSurrounding(prefix: String, suffix: String): String =
+    if (length >= prefix.length + suffix.length && startsWith(prefix) && endsWith(suffix)) substring(prefix.length, length - suffix.length) else this
+fun String.replaceFirst(oldValue: String, newValue: String): String { val i = indexOf(oldValue); return if (i < 0) this else substring(0, i) + newValue + substring(i + oldValue.length) }
+fun <R> String.replaceFirstChar(transform: (Char) -> R): String = if (length == 0) this else "" + transform(this[0]) + substring(1)
+fun String.trimStart(): String { var i = 0; while (i < length && kxIsWs(this[i])) i++; return substring(i) }
+fun String.trimEnd(): String { var i = length; while (i > 0 && kxIsWs(this[i - 1])) i--; return substring(0, i) }
+fun String.isNotBlank(): Boolean = !isBlank()
+fun String?.isNullOrEmpty(): Boolean = this == null || this.length == 0
+fun String?.isNullOrBlank(): Boolean = this == null || this.isBlank()
+fun String?.orEmpty(): String = if (this == null) "" else this
+fun String.ifEmpty(defaultValue: () -> String): String = if (length == 0) defaultValue() else this
+fun String.ifBlank(defaultValue: () -> String): String = if (isBlank()) defaultValue() else this
+fun String.kxa2_equals(other: String, ignoreCase: Boolean): Boolean = if (ignoreCase) lowercase() == other.lowercase() else this == other
+fun String.kxa2_compareTo(other: String, ignoreCase: Boolean): Int = if (ignoreCase) lowercase().compareTo(other.lowercase()) else compareTo(other)
+fun String.kxa2_contains(other: String, ignoreCase: Boolean): Boolean = if (ignoreCase) lowercase().contains(other.lowercase()) else contains(other)
+fun String.kxa2_startsWith(prefix: String, ignoreCase: Boolean): Boolean = if (ignoreCase) lowercase().startsWith(prefix.lowercase()) else startsWith(prefix)
+fun String.kxa2_endsWith(suffix: String, ignoreCase: Boolean): Boolean = if (ignoreCase) lowercase().endsWith(suffix.lowercase()) else endsWith(suffix)
+fun String.kxSplit(delims: ArrayList<String>, limit: Int): List<String> {
+    if (limit < 0) throw IllegalArgumentException("Limit must be non-negative, but was " + limit)
+    val r = ArrayList<String>(); var from = 0; var i = 0
+    while (i < length && (limit == 0 || r.size < limit - 1)) {
+        var n = 0
+        for (d in delims) if (n == 0 && d.length > 0 && kxMatchAt(d, i)) n = d.length
+        if (n > 0) { r.add(substring(from, i)); i += n; from = i } else i++
+    }
+    r.add(substring(from)); return r
+}
+fun Char.isDigit(): Boolean = this >= '0' && this <= '9'
+fun Char.isUpperCase(): Boolean = this >= 'A' && this <= 'Z'
+fun Char.isLowerCase(): Boolean = this >= 'a' && this <= 'z'
+fun Char.isLetter(): Boolean = isUpperCase() || isLowerCase()
+fun Char.isLetterOrDigit(): Boolean = isLetter() || isDigit()
+fun Char.isWhitespace(): Boolean = this == ' ' || (this >= '\t' && this <= '\r') || (this.code >= 28 && this.code <= 31)
+fun Char.uppercaseChar(): Char = if (isLowerCase()) this - 32 else this
+fun Char.lowercaseChar(): Char = if (isUpperCase()) this + 32 else this
+fun Char.titlecaseChar(): Char = uppercaseChar()
+fun Char.uppercase(): String = "" + uppercaseChar()
+fun Char.lowercase(): String = "" + lowercaseChar()
+fun Char.titlecase(): String = "" + uppercaseChar()
+fun Char.digitToInt(): Int { val d = kxDigit(this, 10); if (d < 0) throw IllegalArgumentException("Char " + this + " is not a decimal digit"); return d }
+fun Char.kxa1_digitToInt(radix: Int): Int { val d = kxDigit(this, kxRadix(radix)); if (d < 0) throw IllegalArgumentException("Char " + this + " is not a digit in the given radix=" + radix); return d }
+fun Int.digitToChar(): Char { if (this < 0 || this > 9) throw IllegalArgumentException("Int " + this + " is not a decimal digit"); return '0' + this }
+fun kxDigit(c: Char, radix: Int): Int {
+    val d = if (c >= '0' && c <= '9') c - '0' else if (c >= 'a' && c <= 'z') c - 'a' + 10 else if (c >= 'A' && c <= 'Z') c - 'A' + 10 else -1
+    return if (d < radix) d else -1
+}
+fun kxRadix(radix: Int): Int { if (radix < 2 || radix > 36) throw IllegalArgumentException("radix " + radix + " was not in valid range 2..36"); return radix }
+fun Long.kxa1_toString(radix: Int): String {
+    val b = kxRadix(radix).toLong(); if (this == 0L) return "0"
+    val sb = StringBuilder(); var v = this
+    // The digits of the negative value: it holds the smallest Long too.
+    if (v > 0L) v = -v
+    while (v != 0L) { val d = -(v % b).toInt(); sb.append(if (d < 10) '0' + d else 'a' + (d - 10)); v = v / b }
+    if (this < 0L) sb.append('-')
+    val r = sb.toString(); val o = StringBuilder(); var i = r.length - 1
+    while (i >= 0) { o.append(r[i]); i-- }
+    return o.toString()
+}
+fun Int.kxa1_toString(radix: Int): String = toLong().kxa1_toString(radix)
+var kxParseOk = false
+fun kxParseRadix(s: String, radix: Int, min: Long, max: Long): Long {
+    val b = kxRadix(radix).toLong(); kxParseOk = false
+    val neg = s.length > 0 && s[0] == '-'; var i = if (neg || (s.length > 0 && s[0] == '+')) 1 else 0
+    if (i == s.length) return 0L
+    // Accumulates the negative value: it holds the smallest Long too.
+    val limit = if (neg) min else -max; var v = 0L
+    while (i < s.length) {
+        val d = kxDigit(s[i], radix)
+        if (d < 0 || v < (limit + d.toLong()) / b) return 0L
+        v = v * b - d.toLong(); i++
+    }
+    kxParseOk = true; return if (neg) v else -v
+}
+fun kxNoNumber(s: String, radix: Int): NumberFormatException = NumberFormatException("Invalid number format: '" + s + "'" + (if (radix == 10) "" else " (radix " + radix + ")"))
+fun String.kxa1_toInt(radix: Int): Int { val v = kxParseRadix(this, radix, -2147483648L, 2147483647L); if (!kxParseOk) throw kxNoNumber(this, radix); return v.toInt() }
+fun String.kxa1_toLong(radix: Int): Long { val v = kxParseRadix(this, radix, -9223372036854775807L - 1L, 9223372036854775807L); if (!kxParseOk) throw kxNoNumber(this, radix); return v }
+fun <T> T.coerceAtLeast(minimumValue: T): T = if (this < minimumValue) minimumValue else this
+fun <T> T.coerceAtMost(maximumValue: T): T = if (this > maximumValue) maximumValue else this
+fun <T> T.coerceIn(minimumValue: T, maximumValue: T): T {
+    if (minimumValue > maximumValue) throw IllegalArgumentException("Cannot coerce value to an empty range: maximum " + maximumValue + " is less than minimum " + minimumValue + ".")
+    return if (this < minimumValue) minimumValue else if (this > maximumValue) maximumValue else this
+}
+/* Correctly rounded decimal to binary: the exact decimal value, up to 800 digits, is shifted into [2^(bits-1), 2^bits) and
+   rounded once. Values of at most 15 digits with a small power of ten need one exact multiplication or division. */
+class KxDec(val d: IntArray, var n: Int, var dp: Int) {
+    var sticky = false
+    fun trim() { while (n > 0 && d[n - 1] == 0) n--; if (n == 0) dp = 0 }
+    fun shr(k: Int) {
+        var acc = 0L; var r = 0; var w = 0; val mask = (1L shl k) - 1L
+        while (acc shr k == 0L) { if (r < n) { acc = acc * 10L + d[r].toLong() } else { if (acc == 0L) { n = 0; return }; acc = acc * 10L }; r++ }
+        dp -= r - 1
+        while (true) {
+            val q = (acc shr k).toInt(); acc = acc and mask
+            if (w < d.size) { d[w] = q; w++ } else if (q > 0) sticky = true
+            if (r < n) { acc = acc * 10L + d[r].toLong(); r++ } else { if (acc == 0L) break; acc = acc * 10L }
+        }
+        n = w; trim()
+    }
+    fun shl1(k: Int) {
+        // The product has at most `extra` more digits: 2^k < 10^extra.
+        val extra = k * 3 / 10 + 1; val o = IntArray(n + extra); var c = 0L; var i = n - 1
+        while (i >= 0) { c += d[i].toLong() shl k; o[i + extra] = (c % 10L).toInt(); c = c / 10L; i-- }
+        i = extra - 1
+        while (i >= 0) { o[i] = (c % 10L).toInt(); c = c / 10L; i-- }
+        var z = 0; while (z < o.size && o[z] == 0) z++
+        dp += extra - z; n = 0; i = z
+        while (i < o.size) { if (n < d.size) { d[n] = o[i]; n++ } else if (o[i] > 0) sticky = true; i++ }
+        trim()
+    }
+    fun rounded(): Long {
+        var v = 0L; var i = 0
+        while (i < dp) { v = v * 10L + (if (i < n) d[i] else 0).toLong(); i++ }
+        if (dp < 0 || dp >= n) return v
+        val half = d[dp] == 5 && dp + 1 == n && !sticky
+        return if (half) v + (v and 1L) else if (d[dp] >= 5) v + 1L else v
+    }
+}
+fun kxParseFp(s: String, bits: Int, minExp: Int, maxExp: Int): Double {
+    kxParseOk = false
+    var i = 0; var end = s.length
+    while (i < end && s[i] <= ' ') i++
+    while (end > i && s[end - 1] <= ' ') end--
+    val neg = i < end && s[i] == '-'; if (i < end && (s[i] == '-' || s[i] == '+')) i++
+    val word = s.substring(i, end)
+    if (word == "NaN") { kxParseOk = true; return 0.0 / 0.0 }
+    if (word == "Infinity") { kxParseOk = true; return if (neg) -1.0 / 0.0 else 1.0 / 0.0 }
+    val d = IntArray(800); var n = 0; var dp = 0; var seen = false; var dot = false; var sticky = false; var mant = 0L
+    while (i < end) {
+        val c = s[i]
+        if (c == '.') { if (dot) return 0.0; dot = true } else {
+            if (c < '0' || c > '9') break
+            seen = true
+            if (n > 0 || c != '0') {
+                if (n < 800) { d[n] = c - '0'; n++; if (n <= 15) mant = mant * 10L + (c - '0').toLong() } else if (c != '0') sticky = true
+                if (!dot) dp++
+            } else if (dot) dp--
+        }
+        i++
+    }
+    if (!seen) return 0.0
+    if (i < end && (s[i] == 'e' || s[i] == 'E')) {
+        i++; val en = i < end && s[i] == '-'; if (i < end && (s[i] == '-' || s[i] == '+')) i++
+        if (i == end || s[i] < '0' || s[i] > '9') return 0.0
+        var e = 0
+        while (i < end && s[i] >= '0' && s[i] <= '9') { if (e < 100000) e = e * 10 + (s[i] - '0'); i++ }
+        dp += if (en) -e else e
+    }
+    if (i < end && (s[i] == 'f' || s[i] == 'F' || s[i] == 'd' || s[i] == 'D')) i++
+    if (i != end) return 0.0
+    kxParseOk = true
+    val zero = if (neg) -0.0 else 0.0
+    if (n == 0 || dp < -330) return zero
+    if (dp > 310) return if (neg) -1.0 / 0.0 else 1.0 / 0.0
+    val p10 = dp - n
+    if (bits == 53 && n <= 15 && p10 >= -22 && p10 <= 22) {
+        var p = 1.0; var k = if (p10 < 0) -p10 else p10
+        while (k > 0) { p = p * 10.0; k-- }
+        val v = if (p10 < 0) mant.toDouble() / p else mant.toDouble() * p
+        return if (neg) -v else v
+    }
+    val x = KxDec(d, n, dp); x.sticky = sticky; x.trim()
+    var exp = 0
+    while (x.dp > 0) { val k = if (x.dp >= 9) 27 else x.dp * 3 + 1; x.shr(k); exp += k }
+    while (x.dp < 0 || x.d[0] < 5) { val k = if (x.dp <= -9) 27 else if (x.dp < 0) -x.dp * 3 else 1; x.shl1(k); exp -= k }
+    exp--
+    if (exp < minExp) { var k = minExp - exp; exp = minExp; while (k > 27) { x.shr(27); k -= 27 }; x.shr(k) }
+    if (exp > maxExp) return if (neg) -1.0 / 0.0 else 1.0 / 0.0
+    var left = bits; while (left > 0) { val k = if (left > 27) 27 else left; if (x.n > 0) x.shl1(k); left -= k }
+    var v = x.rounded().toDouble(); var e = exp - bits + 1
+    while (e > 0) { v = v * 2.0; e-- }
+    while (e < 0) { v = v / 2.0; e++ }
+    if (bits == 24 && v > 3.4028234663852886E38) v = 1.0 / 0.0
+    return if (neg) -v else v
+}
+fun String.toDouble(): Double { val v = kxParseFp(this, 53, -1022, 1023); if (!kxParseOk) throw NumberFormatException(if (isBlank()) "empty String" else "For input string: \"" + this + "\""); return v }
+fun String.toFloat(): Float { val v = kxParseFp(this, 24, -126, 127); if (!kxParseOk) throw NumberFormatException(if (isBlank()) "empty String" else "For input string: \"" + this + "\""); return v.toFloat() }
+"""
+/** The overloads of [TEXT_FUNS] whose result is a nullable number (needs `Any`). */
+const val TEXT_FUNS_NULLABLE = """
+fun Char.digitToIntOrNull(): Int? { val d = kxDigit(this, 10); return if (d < 0) null else d }
+fun String.toDoubleOrNull(): Double? { val v = kxParseFp(this, 53, -1022, 1023); if (!kxParseOk) return null; return v }
+fun String.toFloatOrNull(): Float? { val v = kxParseFp(this, 24, -126, 127); if (!kxParseOk) return null; return v.toFloat() }
+fun String.kxa1_toIntOrNull(radix: Int): Int? { val v = kxParseRadix(this, radix, -2147483648L, 2147483647L); if (!kxParseOk) return null; return v.toInt() }
+fun String.kxa1_toLongOrNull(radix: Int): Long? { val v = kxParseRadix(this, radix, -9223372036854775807L - 1L, 9223372036854775807L); if (!kxParseOk) return null; return v }
+"""
+/** `coerceIn(range)`: with the ranges. */
+const val COERCE_RANGE = """
+fun Int.kxa1_coerceIn(range: IntRange): Int { if (range.isEmpty()) throw IllegalArgumentException("Cannot coerce value to an empty range: " + range + "."); return if (this < range.first) range.first else if (this > range.last) range.last else this }
+fun Long.kxa1_coerceIn(range: LongRange): Long { if (range.isEmpty()) throw IllegalArgumentException("Cannot coerce value to an empty range: " + range + "."); return if (this < range.first) range.first else if (this > range.last) range.last else this }
+"""
+/** Names whose use alone does not need [TEXT_FUNS]: their one-argument forms are elsewhere. */
+private val TEXT_BASE = setOf("equals", "compareTo", "contains", "startsWith", "endsWith", "split", "toInt", "toLong", "toIntOrNull", "toLongOrNull", "toString", "shr", "shl1", "trim", "rounded")
+private val TEXT_NULLABLE_USE = Regex("""\.(to(Int|Long|Double|Float)|digitToInt)OrNull\(""")
+private val TEXT_FUNS_USE = Regex("""\.(${Regex("""fun (?:<\w+> )?\w+\??\.(?:kxa\d_)?(\w+)\(""").findAll(TEXT_FUNS + TEXT_FUNS_NULLABLE).map { it.groupValues[1] }.toSet().filter { it !in TEXT_BASE }.joinToString("|")})\s*[({]|\.(toInt|toLong|toIntOrNull|toLongOrNull|toString|digitToInt)\(\s*[^)\s]|\bignoreCase\b|\.split\([^)\n]*,""")
+
+
+/**
  * `String.format`: the conversions `d x X o f e E s S b c n %` with flags, width, precision and `%n$` positions, as in
  * `java.util.Formatter` with the root locale. Doubles are rounded half up from their shortest decimal form.
  */
@@ -1150,13 +1390,13 @@ fun <T : Any> CPointer.asStableRef(): StableRef<T> = StableRef<T>(this)
 private val ARC_REFS_USE = Regex("""\bWeakReference\b|\bStableRef\b|\bstableRefOf\b|\basStableRef\b""")
 
 fun withPrelude(src: String, p: Program): Program {
-    val idx = INDICES_USE.containsMatchIn(src); val ranges = idx || RANGE_USE.containsMatchIn(src); val result = RESULT_USE.containsMatchIn(src) || COROUTINES_USE.containsMatchIn(src); val strx = STRING_EXT_USE.containsMatchIn(src) || COLLECTION_FUNS_USE.containsMatchIn(src) || STRING_FORMAT_USE.containsMatchIn(src); val exc = result || MAP_FUNS_USE.containsMatchIn(src) || SETS_USE.containsMatchIn(src) || STRING_FORMAT_USE.containsMatchIn(src) || MAP_GET_VALUE_USE.containsMatchIn(src) || PROPERTIES_USE.containsMatchIn(src) || COLLECTION_FUNS_USE.containsMatchIn(src) || COROUTINES_USE.containsMatchIn(src) || SERIALIZATION_USE.containsMatchIn(src) || EXC_USE.containsMatchIn(src); val zip = ZIP_USE.containsMatchIn(src); val sets = SETS_USE.containsMatchIn(src); val maps = sets || COLLECTION_FUNS_USE.containsMatchIn(src) || MAP_FUNS_USE.containsMatchIn(src); val pairs = zip || maps || COLLECTION_FUNS_USE.containsMatchIn(src) || PAIR_USE.containsMatchIn(src)
+    val idx = INDICES_USE.containsMatchIn(src); val ranges = idx || RANGE_USE.containsMatchIn(src); val result = RESULT_USE.containsMatchIn(src) || COROUTINES_USE.containsMatchIn(src); val strx = STRING_EXT_USE.containsMatchIn(src) || COLLECTION_FUNS_USE.containsMatchIn(src) || STRING_FORMAT_USE.containsMatchIn(src); val text = TEXT_FUNS_USE.containsMatchIn(src); val exc = result || text || MAP_FUNS_USE.containsMatchIn(src) || SETS_USE.containsMatchIn(src) || STRING_FORMAT_USE.containsMatchIn(src) || MAP_GET_VALUE_USE.containsMatchIn(src) || PROPERTIES_USE.containsMatchIn(src) || COLLECTION_FUNS_USE.containsMatchIn(src) || COROUTINES_USE.containsMatchIn(src) || SERIALIZATION_USE.containsMatchIn(src) || EXC_USE.containsMatchIn(src); val zip = ZIP_USE.containsMatchIn(src); val sets = SETS_USE.containsMatchIn(src); val maps = sets || COLLECTION_FUNS_USE.containsMatchIn(src) || MAP_FUNS_USE.containsMatchIn(src); val pairs = zip || maps || COLLECTION_FUNS_USE.containsMatchIn(src) || PAIR_USE.containsMatchIn(src)
     val cmp = COMPARABLE_USE.containsMatchIn(src); val arrx = sets || COLLECTION_FUNS_USE.containsMatchIn(src) || ARRAY_EXT_USE.containsMatchIn(src); val lists = arrx || LIST_USE.containsMatchIn(src); val linit = LIST_INIT_USE.containsMatchIn(src); val scope = COROUTINES_USE.containsMatchIn(src) || SCOPE_USE.containsMatchIn(src); val aon = ARRAY_OF_NULLS_USE.containsMatchIn(src); val amore = ARRAY_MORE_USE.containsMatchIn(src); val lz = LAZY_USE.containsMatchIn(src); val anyObj = ANY_OBJ_USE.containsMatchIn(src); val mm = MIN_MAX_USE.containsMatchIn(src); val el = EMPTY_LIST_USE.containsMatchIn(src); val mmod = MEMORY_MODEL_USE.containsMatchIn(src); val kcls = KCLASS_USE.containsMatchIn(src)
     val coro = COROUTINES_USE.containsMatchIn(src); val ser = SERIALIZATION_USE.containsMatchIn(src); val bytes = BYTES_USE.containsMatchIn(src); val strm = STRING_MORE_USE.containsMatchIn(src); val fmt = STRING_FORMAT_USE.containsMatchIn(src); val colls = COLLECTION_FUNS_USE.containsMatchIn(src); val mgv = MAP_GET_VALUE_USE.containsMatchIn(src); val props = PROPERTIES_USE.containsMatchIn(src)
     val arcRefs = ARC_REFS_USE.containsMatchIn(src)
-    if (!arcRefs && !colls && !mgv && !maps && !props && !fmt && !strm && !bytes && !strx && !coro && !ser && !sets && !arrx && !kcls && !ranges && !exc && !pairs && !cmp && !lists && !linit && !scope && !aon && !amore && !lz && !anyObj && !mm && !el && !mmod) return p
-    val text = (if (ranges) INT_PROGRESSION + LONG_PROGRESSION + CHAR_PROGRESSION + (if (UNSIGNED_USE.containsMatchIn(src)) UNSIGNED_PROGRESSION else "") else "") + (if (exc) EXCEPTION_CLASSES else "") + (if (result) RESULT else "") + (if (pairs) PAIRS else "") + (if (zip) ZIP_EXT else "") + (if (sets) SETS else "") + (if (cmp) COMPARABLE else "") + (if (lists) LIST_EXT else "") + (if (arrx) ARRAY_EXT else "") + (if (lists && ranges) RANGE_LIST_EXT + (if (UNSIGNED_USE.containsMatchIn(src)) UNSIGNED_RANGE_LIST_EXT else "") else "") + (if (idx) INDICES else "") + (if (linit) LIST_INIT else "") + (if (scope) SCOPE_FUNS else "") + (if (aon) ARRAY_OF_NULLS else "") + (if (amore) ARRAY_MORE else "") + (if (lz) LAZY else "") + (if (anyObj) ANY_OBJ else "") + (if (mm) MIN_MAX else "") + (if (el) EMPTY_LIST else "") + (if (mmod) MEMORY_MODEL else "") + (if (kcls) KCLASS else "") + (if (strx || strm) STRING_EXT else "") + (if (strm) STRING_MORE else "") + (if (fmt) STRING_FORMAT else "") + (if (mgv) MAP_GET_VALUE else "") + (if (maps) OBJECT_MAP + MAP_FUNS else "") + (if (colls) COLLECTION_FUNS else "") + (if (props) PROPERTIES else "") + (if (strx && STRING_NULLABLE_USE.containsMatchIn(src)) STRING_NULLABLE else "") + (if (coro) KOTLINX_COROUTINES else "") + (if (ser) KOTLINX_SERIALIZATION else "") + (if (bytes) BYTES else "") + (if (arcRefs) ARC_REFS else "")
-    val lib = Parser(Lexer(text).lex()).program()
+    if (!text && !arcRefs && !colls && !mgv && !maps && !props && !fmt && !strm && !bytes && !strx && !coro && !ser && !sets && !arrx && !kcls && !ranges && !exc && !pairs && !cmp && !lists && !linit && !scope && !aon && !amore && !lz && !anyObj && !mm && !el && !mmod) return p
+    val source = (if (ranges) INT_PROGRESSION + LONG_PROGRESSION + CHAR_PROGRESSION + (if (UNSIGNED_USE.containsMatchIn(src)) UNSIGNED_PROGRESSION else "") else "") + (if (exc) EXCEPTION_CLASSES else "") + (if (result) RESULT else "") + (if (pairs) PAIRS else "") + (if (zip) ZIP_EXT else "") + (if (sets) SETS else "") + (if (cmp) COMPARABLE else "") + (if (lists) LIST_EXT else "") + (if (arrx) ARRAY_EXT else "") + (if (lists && ranges) RANGE_LIST_EXT + (if (UNSIGNED_USE.containsMatchIn(src)) UNSIGNED_RANGE_LIST_EXT else "") else "") + (if (idx) INDICES else "") + (if (linit) LIST_INIT else "") + (if (scope) SCOPE_FUNS else "") + (if (aon) ARRAY_OF_NULLS else "") + (if (amore) ARRAY_MORE else "") + (if (lz) LAZY else "") + (if (anyObj) ANY_OBJ else "") + (if (mm) MIN_MAX else "") + (if (el) EMPTY_LIST else "") + (if (mmod) MEMORY_MODEL else "") + (if (kcls) KCLASS else "") + (if (strx || strm || text) STRING_EXT else "") + (if (strm || text) STRING_MORE else "") + (if (text) TEXT_FUNS else "") + (if (text && TEXT_NULLABLE_USE.containsMatchIn(src)) TEXT_FUNS_NULLABLE else "") + (if (text && ranges) COERCE_RANGE else "") + (if (fmt) STRING_FORMAT else "") + (if (mgv) MAP_GET_VALUE else "") + (if (maps) OBJECT_MAP + MAP_FUNS else "") + (if (colls) COLLECTION_FUNS else "") + (if (props) PROPERTIES else "") + (if (strx && STRING_NULLABLE_USE.containsMatchIn(src)) STRING_NULLABLE else "") + (if (coro) KOTLINX_COROUTINES else "") + (if (ser) KOTLINX_SERIALIZATION else "") + (if (bytes) BYTES else "") + (if (arcRefs) ARC_REFS else "")
+    val lib = Parser(Lexer(source).lex()).program()
     compilationContext.libClasses.addAll(lib.classes.map { it.name })
     compilationContext.libFuns.addAll(lib.funs.map { it.name })
     val taken = p.funs.map { it.name }.toSet() + p.classes.map { it.name }
@@ -1179,7 +1419,7 @@ val ANY_BOXED_ARRAYS = listOf("IntArray", "LongArray", "DoubleArray", "FloatArra
 // Nullable primitives (`Int?`) and safe calls (`a?.x` may yield one) are boxed like `Any`.
 // A nullable type parameter (`T?`, short names) may be instantiated with a primitive, which is boxed too.
 // Channels and the flows built on them need it for `ChannelResult<T>.getOrNull()`.
-private val ANY_USE = Regex("""\bAny\b|\b(Int|Long|Double|Float|Boolean|Char|UInt|ULong|Byte|Short|UByte|UShort)\?|\?\.|\b[A-Z]\?|\bResult\b|\brunCatching\b|\bNumber\b|\.to(Int|Long)OrNull\(|\bkotlin\.coroutines\b|\bContinuation\b|\bkotlinx\.coroutines\.(channels|flow)\b|\bChannel<|\bflow(Of)?\s*[<{(]|\.format\(|OrNull\b|\.find(Last)?\b|\bK(Mutable)?Property|\bRead(Only|Write)Property\b|\bDelegates\b""")
+private val ANY_USE = Regex("""\bAny\b|\b(Int|Long|Double|Float|Boolean|Char|UInt|ULong|Byte|Short|UByte|UShort)\?|\?\.|\b[A-Z]\?|\bResult\b|\brunCatching\b|\bNumber\b|\.to(Int|Long|Double|Float)OrNull\(|\.digitToIntOrNull\(|\bkotlin\.coroutines\b|\bContinuation\b|\bkotlinx\.coroutines\.(channels|flow)\b|\bChannel<|\bflow(Of)?\s*[<{(]|\.format\(|OrNull\b|\.find(Last)?\b|\bK(Mutable)?Property|\bRead(Only|Write)Property\b|\bDelegates\b""")
 
 // Data classes behind an interface or a superclass: `==`, `hashCode` and `toString` dispatch on the dynamic type.
 private val DATA_DECL = Regex("""\bdata\s+(class|object)\b""")
@@ -1199,7 +1439,7 @@ fun withAny(src: String, p: Program): Program {
     val all = p.classes + lib0.classes
     val byName = all.associateBy { it.name }
     fun depth(c: ClassD): Int = c.superClass?.let { s -> byName[s]?.let { 1 + depth(it) } } ?: 0
-    fun has(c: ClassD, m: String): Boolean = c.methods.any { it.name == m && it.params.size <= 1 } || (c.superClass?.let { byName[it] }?.let { has(it, m) } ?: false)
+    fun has(c: ClassD, m: String): Boolean = c.methods.any { it.name == m && it.params.size == (if (m == "equals") 1 else 0) } || (c.superClass?.let { byName[it] }?.let { has(it, m) } ?: false)
     for (c in p.classes) if (c.methods.any { it.name == "\$equals" }) {
         val sup = c.superClass?.let { byName[it] }
         if (sup != null && listOf("toString", "equals", "hashCode").any { has(sup, it) })

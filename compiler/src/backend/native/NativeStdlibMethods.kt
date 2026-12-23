@@ -3,7 +3,7 @@ package zkotlin
 // Built-in members of standard types (strings, collections, data classes, ranges, chars) and their lowering.
 // Members of [NativeBackend], split out by concern (extension functions on the backend instance).
 
-private val CHAR_AS_STRING = setOf("indexOf", "lastIndexOf", "contains", "startsWith", "endsWith", "replace", "split")
+private val CHAR_AS_STRING = setOf("indexOf", "lastIndexOf", "contains", "startsWith", "endsWith", "replace", "split", "substringBefore", "substringAfter", "substringBeforeLast", "substringAfterLast")
 
 /**
  * `for ((k, v) in m)` / `for (e in m)` (`e.key`, `e.value`) over a map, in insertion order: the destructured
@@ -391,8 +391,12 @@ internal fun NativeBackend.method(r: Val, n: String, e0: CallE): Val {
     }
     // Operators of numbers and strings called as methods: `1.plus(2)`, `"a".plus("b")`, `1.rangeTo(3)`, `x.equals(y)`.
     val opOf = mapOf("plus" to BinOp.PLUS, "minus" to BinOp.MINUS, "times" to BinOp.TIMES, "div" to BinOp.DIV, "rem" to BinOp.REM, "rangeTo" to BinOp.RANGE, "equals" to BinOp.EQ)
-    // `equals` is boxed equality: false for another type; Double.equals compares bits (0.0 != -0.0), not supported.
-    if (n == "equals" && t.isFp && e0.args.size == 1) fail("$t.equals() is not supported")
+    // `equals` is boxed equality: false for another type; Double.equals compares canonical bits (0.0 != -0.0, NaN == NaN).
+    if (n == "equals" && t.isFp && e0.args.size == 1) {
+        val a = genExpr(e0.args[0])
+        if (a.t != t) { releaseIfOwned(a); return if (isAny(a.t) || a.t is Ty.NBox) fail("$t.equals() of a value of type ${a.t} is not supported") else Val("false", Ty.I1) }
+        return withTemps(listOf(r, a)) { (x, y) -> genExpr(BinE(BinOp.EQ, CallE(MemberE(x, "\$bits", false, line = line), emptyList(), emptyList(), null, line = line), CallE(MemberE(y, "\$bits", false, line = line), emptyList(), emptyList(), null, line = line), line = line)) }
+    }
     if (n == "equals" && (t == Ty.I32 || t == Ty.I64 || t == Ty.U32 || t == Ty.U64 || t == Ty.Char || t == Ty.Str) && e0.args.size == 1 && e0.args[0] !is NamedE &&
         extFuns[n]?.none { extMatches(t, it.params[0].type, it.typeParams) } != false) {
         val a = genExpr(e0.args[0])
@@ -414,6 +418,17 @@ internal fun NativeBackend.method(r: Val, n: String, e0: CallE): Val {
             return withTemps(listOf(r)) { (x) -> genExpr(BinE(BinOp.of(n), x, e0.args[0], line = line)) }
         if (n == "inv" && e0.args.isEmpty())
             return withTemps(listOf(r)) { (x) -> genExpr(BinE(BinOp.XOR, x, UnE(UnOp.NEG, IntL(1, t == Ty.I64 || t == Ty.U64), line = line), line = line)) }
+    }
+    // `split(",", ";", limit = 2)`: several delimiters or a limit.
+    if (t == Ty.Str && n == "split" && "kxSplit" in extFuns && e0.args.size > 1 && e0.args.all { it !is NamedE || it.name == "limit" }) {
+        val delims = e0.args.filter { it !is NamedE }.map { if (probeType(it) == Ty.Char) strL(it) else it }
+        val limit = e0.args.firstOrNull { it is NamedE }?.let { (it as NamedE).e } ?: IntL(0, false, line = line)
+        return method(r, "kxSplit", CallE(e0.callee, emptyList(), listOf(CallE(NameE("arrayListOf", line = line), emptyList(), delims, null, line = line), limit), null, line = line))
+    }
+    // `toString(16)`, `equals("a", ignoreCase = true)`: the library's overload with this number of arguments (Prelude.TEXT_FUNS).
+    extFuns["kxa${e0.args.size}_$n"]?.firstOrNull { f -> extMatches(t, f.params[0].type, f.typeParams) && f.name in compilationContext.libFuns &&
+        e0.args.all { a -> a !is NamedE || f.params.any { it.name == a.name } } }?.let {
+        return method(r, "kxa${e0.args.size}_$n", e0)
     }
     // `first { }`, `any { }`, `joinToString { }`: the library's overload with a predicate or transform (Prelude.COLLECTION_FUNS).
     if (t is Ty.ListTy && "kxp_$n" in extFuns && !hasMember(t, n) && (e0.lambda != null || e0.args.lastOrNull()?.let { a -> (if (a is NamedE) a.e else a).let { it is LambdaE || it is UnE && it.op == UnOp.REF || probeType(it)?.let { x -> fnSig(x) } != null } } == true) &&
