@@ -4622,11 +4622,12 @@ class NativeBackend(internal val prog: Program, internal val genericClasses: Map
         val e0 = withCtx(ps, e00) ?: e00
         if (ps != null && (e0.args.any { it is NamedE } || allArgs(e0).size < ps.size || ps.any { it.vararg })) {
             if (r.v == "%this") return callMethod0(r, ci, n, normalize(ps, e0, NameE("this", line = line), ci))
-            // The receiver is visible to default arguments as `$recv` (a fixed name keeps [normalize]'s memo valid).
+            // The receiver is visible to default arguments as `$callee` (a fixed name keeps [normalize]'s memo valid; not `$recv`,
+            // which a lambda argument captures as the receiver of the lambda around the call).
             scopes.add(Scope())
-            val l = declare("\$recv", r.t, false, false)
+            val l = declare("\$callee", r.t, false, false)
             emit("store ptr ${r.v}, ptr ${l.slot}")
-            try { return callMethod0(r, ci, n, normalize(ps, e0, NameE("\$recv", line = line), ci)) } finally { scopes.removeAt(scopes.size - 1) }
+            try { return callMethod0(r, ci, n, normalize(ps, e0, NameE("\$callee", line = line), ci)) } finally { scopes.removeAt(scopes.size - 1) }
         }
         return callMethod0(r, ci, n, e0)
     }
