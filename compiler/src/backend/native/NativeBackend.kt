@@ -2900,8 +2900,10 @@ class NativeBackend(internal val prog: Program, internal val genericClasses: Map
      */
     internal val normalized = HashMap<CallE, CallE>()
 
+    private fun mentionsTypeParam(t: TypeRef, tps: List<String>): Boolean = t.name in tps || t.args.any { mentionsTypeParam(it, tps) }
+
     /** Packs the positional arguments of a `vararg` parameter into a list (`*xs` passes a list through). */
-    internal fun packVararg(params: List<Param>, e: CallE): CallE {
+    internal fun packVararg(params: List<Param>, e: CallE, typeParams: List<String> = emptyList()): CallE {
         val vi = params.indexOfFirst { it.vararg }
         if (vi < 0) return e
         val elemT = params[vi].type.args.single()
@@ -2914,13 +2916,14 @@ class NativeBackend(internal val prog: Program, internal val genericClasses: Map
                 return if (probeType(x) is Ty.Arr) CallE(MemberE(x, "toList", false, line = line), emptyList(), emptyList(), null, line = line) else x
             }
             // A generic element type (`vararg xs: T`) is inferred from the items.
-            val known = try { resolve(elemT); true } catch (x: CompileError) { false }
+            // The callee's `T` is not the caller's `T` and not a class of the program with that name.
+            val open = (items.isNotEmpty() || e.typeArgs.isNotEmpty()) && mentionsTypeParam(elemT, typeParams)
+            val known = !open && try { resolve(elemT); true } catch (x: CompileError) { false }
             if (items.any(::isSpread)) return spreadBlock(items, if (known) listOf(elemT) else emptyList(), line) { NameE(it, line = line) }
             // `f<String>()` with `vararg xs: T`: the element type is the explicit type argument.
             if (!known && items.isEmpty()) {
-                val tps = (e.callee as? NameE)?.let { funDecls[it.n] }?.typeParams.orEmpty()
-                val ti = tps.indexOf(elemT.name)
-                if (elemT.args.isEmpty() && ti >= 0 && e.typeArgs.size == tps.size)
+                val ti = typeParams.indexOf(elemT.name)
+                if (elemT.args.isEmpty() && ti >= 0 && e.typeArgs.size == typeParams.size)
                     return CallE(NameE("arrayListOf", line = line), listOf(e.typeArgs[ti]), emptyList(), null, line = line)
                 fail("empty generic vararg is not supported")
             }
@@ -2935,11 +2938,11 @@ class NativeBackend(internal val prog: Program, internal val genericClasses: Map
         val newNamed = named.map { if (it === nv) NamedE(it.name, pack(listOf(it.e)), line = it.line) else it }
         return CallE(e.callee, e.typeArgs, newPos + newNamed, e.lambda, line = e.line)
     }
-    internal fun normalize(params: List<Param>, e: CallE, recv: E? = null, cls: ClassInfo? = null): CallE =
-        normalized[e] ?: normalize0(params, e, recv, cls).also { normalized[e] = it }
+    internal fun normalize(params: List<Param>, e: CallE, recv: E? = null, cls: ClassInfo? = null, typeParams: List<String> = emptyList()): CallE =
+        normalized[e] ?: normalize0(params, e, recv, cls, typeParams).also { normalized[e] = it }
 
-    internal fun normalize0(params: List<Param>, e0: CallE, recv: E? = null, cls: ClassInfo? = null): CallE {
-        val e = packVararg(params, e0)
+    internal fun normalize0(params: List<Param>, e0: CallE, recv: E? = null, cls: ClassInfo? = null, typeParams: List<String> = emptyList()): CallE {
+        val e = packVararg(params, e0, typeParams)
         val named = e.args.filterIsInstance<NamedE>()
         if (named.isEmpty() && allArgs(e).size >= params.size) return e
         if (e !== e0 && named.isEmpty() && allArgs(e).size >= params.size) return e
@@ -3128,7 +3131,7 @@ class NativeBackend(internal val prog: Program, internal val genericClasses: Map
         // `maxOf(a, b, c)`: the library has the form with two arguments.
         if ((n == "maxOf" || n == "minOf") && e0.args.size > 2 && e0.args.none { it is NamedE } && funDecls[n]?.let { it.name in compilationContext.libFuns && it.params.size == 2 } == true)
             return genNamedCall(n, CallE(e0.callee, e0.typeArgs, listOf(CallE(e0.callee, e0.typeArgs, e0.args.dropLast(1), null, line = line), e0.args.last()), null, line = line))
-        val e = (funDecls[n]?.params ?: classDecls[n]?.ctorParams)?.let { normalize(it, e0) } ?: e0
+        val e = (funDecls[n]?.params ?: classDecls[n]?.ctorParams)?.let { normalize(it, e0, typeParams = funDecls[n]?.typeParams ?: classDecls[n]?.typeParams.orEmpty()) } ?: e0
         // User-declared functions and classes shadow the built-in ones (e.g. a user `fun check`).
         if (n !in sigs && n !in classes) when (n) {
             in ARC_BUILTINS -> return genArcBuiltin(n, e)
@@ -4887,7 +4890,7 @@ class NativeBackend(internal val prog: Program, internal val genericClasses: Map
         val sig = ii.methods[n] ?: fail("unknown method ${ii.name}.$n()")
         val idecl = ifaceDecls[ii.name]?.methods?.firstOrNull { it.name == n }
         val e1 = withCtx(idecl?.params, e0) ?: e0
-        val e = idecl?.let { normalize(it.params, e1) } ?: e1
+        val e = idecl?.let { normalize(it.params, e1, typeParams = it.typeParams) } ?: e1
         val args = methodArgs(sig, e, r)
         if (compilationContext.clrObjects) {
             val targets = classes.values.mapNotNull { c ->
