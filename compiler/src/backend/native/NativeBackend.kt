@@ -4685,6 +4685,7 @@ class NativeBackend(internal val prog: Program, internal val genericClasses: Map
             val l = scopes.reversed().firstNotNullOfOrNull { it.vars[n] }
             if (l != null) {
                 if (l.t == Ty.Args || l.t == Ty.Pinned) fail("cannot capture '$n' in a lambda")
+                if (l.isVar && n in compilationContext.unboxedVars) compilationContext.missingBoxes.add(n)
                 caps.add(n to l.t); continue
             }
             if (ownRc?.has(n) == true) continue

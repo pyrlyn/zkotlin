@@ -38,6 +38,12 @@ class CompilationContext {
     val libFuns = HashSet<String>()
     /** The program needs `Any` though its text does not show it ([NeedAny]). */
     var forceAny = false
+    /** Variables used by a closure of a call named like an inlined one (`forEach`, `map`), found by earlier tries ([NeedBoxes]). */
+    val closureVars = HashSet<String>()
+    /** Variables left unboxed only because the lambda using them is expected to be inlined (boxCapturedVars). */
+    val unboxedVars = HashSet<String>()
+    /** The [unboxedVars] that a closure captured by value. */
+    val missingBoxes = HashSet<String>()
     /** Last [RetS.id] given out. */
     var nextReturn = 0
     /** A `return` leaves a lambda compiled to a class, so the program needs [KX_NON_LOCAL] ([NeedNonLocal]). */

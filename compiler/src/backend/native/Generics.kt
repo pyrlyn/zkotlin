@@ -127,7 +127,7 @@ private val INLINE_LAMBDAS = setOf("map", "filter", "forEach", "sumOf", "count",
 private fun boxCapturedVars(p: Program): Program {
     var used = false
     /** Lambda nesting depth of each `var` declaration (min) and of assignments to each name (max). */
-    fun names(b: Block, out: MutableMap<String, Int>, decl: MutableMap<String, Int>, reads: MutableMap<String, Int>) {
+    fun names(b: Block, out: MutableMap<String, Int>, decl: MutableMap<String, Int>, reads: MutableMap<String, Int>, inline: Boolean = true) {
         val w = object {
             /** Names shadowed inside the current lambda (its parameters and local declarations). */
             val shadow = ArrayList<String>()
@@ -141,7 +141,7 @@ private fun boxCapturedVars(p: Program): Program {
                     is NameE -> if (x.n !in shadow) reads[x.n] = maxOf(reads[x.n] ?: -1, d)
                     is PostIncE -> { asg(x.target, d); e(x.target, d) }
                     is StrL -> x.parts.forEach { if (it is E) e(it, d) }
-                    is CallE -> { e(x.callee, d); x.args.forEach { e(it, d) }; x.lambda?.let { lam(it, if (x.callee is MemberE && x.callee.n in INLINE_LAMBDAS) d else d + 1) } }
+                    is CallE -> { e(x.callee, d); x.args.forEach { e(it, d) }; x.lambda?.let { lam(it, if (inline && x.callee is MemberE && x.callee.n in INLINE_LAMBDAS) d else d + 1) } }
                     is MemberE -> e(x.recv, d)
                     is IndexE -> { e(x.recv, d); e(x.idx, d) }
                     is BinE -> { e(x.l, d); e(x.r, d) }
@@ -175,10 +175,17 @@ private fun boxCapturedVars(p: Program): Program {
         w.blk(b, 0)
     }
     fun box(body: Block): Block {
-        val assigned = HashMap<String, Int>(); val decl = HashMap<String, Int>(); val reads = HashMap<String, Int>()
-        names(body, assigned, decl, reads)
         // Box a var assigned inside a closure, or read by a closure and reassigned anywhere (the closure must see it).
-        val boxed = decl.filter { (n, d) -> (assigned[n] ?: -1) > d || (reads[n] ?: -1) > d && n in assigned }.keys
+        fun captured(inline: Boolean): Set<String> {
+            val assigned = HashMap<String, Int>(); val decl = HashMap<String, Int>(); val reads = HashMap<String, Int>()
+            names(body, assigned, decl, reads, inline)
+            return decl.filter { (n, d) -> (assigned[n] ?: -1) > d || (reads[n] ?: -1) > d && n in assigned }.keys
+        }
+        // Whether `x.forEach { }` is inlined depends on the type of `x`, not known yet: genLambda reports the variables of
+        // the ones that are not.
+        val certain = captured(true); val possible = captured(false)
+        val boxed = certain + possible.filter { it in compilationContext.closureVars }
+        compilationContext.unboxedVars.addAll(possible - boxed)
         if (boxed.isEmpty()) return body
         used = true
         lateinit var sub: Subst
