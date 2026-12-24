@@ -39,6 +39,10 @@ internal fun linkDotnet(ir: String, output: String, runtime: String, exports: Se
     val usesMemory = protocol.lineSequence().any { it == "memory" }
     val assemble = clrMark()
     val dotnet = onPath("dotnet") ?: throw CompileError(".NET SDK 10 is required on PATH")
+    // The first use of an SDK otherwise installs an HTTPS development certificate for the user. An explicit choice wins.
+    for (name in listOf("DOTNET_NOLOGO", "DOTNET_CLI_TELEMETRY_OPTOUT")) setenv(name, "1", 0)
+    setenv("DOTNET_GENERATE_ASPNET_CERTIFICATE", "false", 0)
+    val sdk = dotnetSdk(dotnet)
     val rt = runtime.substringBeforeLast('/', ".") + "/dotnet"
     for (n in listOf("Program.cs", "CilAssembler.csproj", "NuGet.Config"))
         if (access("$rt/$n", F_OK) != 0) throw CompileError("dotnet assembler source missing: $rt/$n")
@@ -52,19 +56,21 @@ internal fun linkDotnet(ir: String, output: String, runtime: String, exports: Se
         writeFile("$tmp/program.cil", protocol)
         execChecked(listOf(dotnet, "build", "$tmp/CilAssembler.csproj", "--configuration", "Release",
             "--disable-build-servers", "--nologo", "-o", "$tmp/tool"))
-        // A memory program additionally needs the small package-free managed
-        // runtime assembly. Its name follows the exclusive private build token,
-        // so independent outputs in one directory never overwrite a shared DLL.
+        // A memory program additionally needs the small package-free managed runtime assembly.
+        // Its name is a hash of its sources and the SDK that compiles them, so equal programs publish
+        // equal bytes and programs in one directory share the file.
         var memoryAssembly: String? = null
         if (usesMemory) {
-            val token = tmp.substringAfterLast('.')
-            if (!token.matches(Regex("[A-Za-z0-9]+"))) throw CompileError("invalid private dotnet runtime name")
-            val name = "ZKotlin.Runtime.$token"
+            val sources = listOf("LogicalMemory.cs", "LogicalStrings.cs", "LogicalFormatting.cs", "LogicalLists.cs", "LogicalMaps.cs", "LogicalExceptions.cs", "MemoryRuntime.csproj")
+            val identity = StringBuilder("sdk $sdk\n")
             mkdirs("$tmp/memory")
-            for (n in listOf("LogicalMemory.cs", "LogicalStrings.cs", "LogicalFormatting.cs", "LogicalLists.cs", "LogicalMaps.cs", "LogicalExceptions.cs", "MemoryRuntime.csproj")) {
+            for (n in sources) {
                 if (access("$rt/memory/$n", F_OK) != 0) throw CompileError("dotnet memory runtime source missing: $n")
-                writeFileBytes("$tmp/memory/$n", readBytes("$rt/memory/$n"))
+                val content = readBytes("$rt/memory/$n")
+                writeFileBytes("$tmp/memory/$n", content)
+                identity.append(n).append(' ').append(sha256Hex(content)).append('\n')
             }
+            val name = "ZKotlin.Runtime." + sha256Hex(identity.toString().encodeToByteArray()).take(16)
             writeFileBytes("$tmp/memory/NuGet.Config", readBytes("$rt/NuGet.Config"))
             execChecked(listOf(dotnet, "build", "$tmp/memory/MemoryRuntime.csproj", "--configuration", "Release",
                 "--disable-build-servers", "--nologo", "-p:AssemblyName=$name", "-o", "$tmp/memory-out"))
@@ -87,8 +93,14 @@ internal fun linkDotnet(ir: String, output: String, runtime: String, exports: Se
         // names the framework target and, for a memory program, the private runtime.
         if (memoryAssembly != null) {
             val memoryFile = "$memoryAssembly.dll"
-            if (link("$tmp/memory-out/$memoryFile", "$parent/$memoryFile") != 0)
-                throw CompileError("cannot publish private dotnet runtime $parent/$memoryFile")
+            val fresh = "$tmp/memory-out/$memoryFile"
+            val shared = "$parent/$memoryFile"
+            // An earlier program may have published this runtime. Reuse only the same bytes and never replace the file.
+            if (link(fresh, shared) != 0) {
+                if (errno != EEXIST) throw CompileError("cannot publish private dotnet runtime $shared")
+                if (!readBytes(shared).contentEquals(readBytes(fresh)))
+                    throw CompileError("private dotnet runtime $shared exists with other contents; use another output directory")
+            }
         }
         if (link("$tmp/deps.json", manifest) != 0) throw CompileError("cannot publish $manifest")
         if (link("$tmp/runtimeconfig.json", config) != 0) throw CompileError("cannot publish $config")
@@ -100,6 +112,15 @@ internal fun linkDotnet(ir: String, output: String, runtime: String, exports: Se
     } finally {
         removeTree(tmp)
     }
+}
+
+/** Version of the SDK [dotnet] selects here; [CompileError] when there is none or it cannot target net10.0. */
+private fun dotnetSdk(dotnet: String): String {
+    val version = execLine(listOf(dotnet, "--version"))
+        ?: throw CompileError(".NET SDK 10 is required: `$dotnet --version` found no SDK (a runtime alone is not enough, and a global.json can select a missing one)")
+    if ((version.substringBefore('.').toIntOrNull() ?: 0) < 10)
+        throw CompileError(".NET SDK 10 is required, but `$dotnet --version` is $version")
+    return version
 }
 
 /** Framework-dependent manifest. No NuGet packages; the private runtime is a file next to the DLL. */

@@ -92,13 +92,14 @@ host ABI. Keep the existing native/JVM/JS/Wasm lanes unchanged.
 ## Heap prototype deployment
 
 The first runnable heap subset uses a BCL-only managed runtime sidecar, not a native
-library. The generated DLL references an assembly named `ZKotlin.Runtime.<token>`
-from its private compilation directory. The runtime DLL with exactly that name
-is published exclusively alongside the program and runtimeconfig; no global
-runtime installation, P/Invoke, deps file, custom loader or overwrite of an
-existing helper is required. Scalar-only programs still have exactly two files.
+library. The generated DLL references an assembly named `ZKotlin.Runtime.<hash>`,
+where the hash covers the runtime's sources and the SDK version. The runtime DLL
+with exactly that name is published alongside the program and runtimeconfig; no
+global runtime installation, P/Invoke, deps file, custom loader or overwrite of
+an existing helper is required. Scalar-only programs still have exactly two files.
 Copy the program DLL, matching runtimeconfig and its runtime sidecar together.
-The private name is collision-checked by exclusive publication; a failed later
+Programs in one directory share the file. An existing file of that name must have
+the same bytes, or the compiler stops without replacing it. A failed later
 publication may retain an already-created sidecar, never remove a pathname that
 could have been replaced by another process.
 

@@ -37,6 +37,7 @@ other with relative Markdown links, so they work the same in Obsidian and on Git
   field skips retain and release.
 - [Constraint solver plan](../compiler/docs/constraint-solver-plan.md): type-constraint solving for
   generic calls and builder inference.
+- [.NET support policy](../compiler/docs/dotnet-support.md): supported subset, versions, files to ship, licenses, limits and rollback.
 - [CLR managed memory ABI](../compiler/docs/dotnet-memory.md): the runtime boundary of the .NET target.
 - [Native GC integration](../native/gc/README.md) and its [provenance](../native/gc/PROVENANCE.md):
   the pinned pyrlyn/zgc package.
