@@ -1932,6 +1932,8 @@ class NativeBackend(internal val prog: Program, internal val genericClasses: Map
                     // The `Unit` object as a value (`return Unit`, `else -> Unit`).
                     e.n == "Unit" && "Unit" !in classes -> Val("", Ty.Unit)
                     "\$get\$${e.n}" in sigs -> genNamedCall("\$get\$${e.n}", CallE(NameE("\$get\$${e.n}"), emptyList(), emptyList(), null, line = e.line))
+                    // A class name as a value is its companion object (`val r: Random = Random`).
+                    prog.companions[e.n] != null -> genExpr(NameE(prog.companions.getValue(e.n).first, line = e.line))
                     // Implicit receiver of a top-level extension function.
                     lookup("this") != null -> property(genExpr(NameE("this", line = e.line)), e.n)
                     else -> fail("unknown name '${e.n}'")
@@ -2793,6 +2795,10 @@ class NativeBackend(internal val prog: Program, internal val genericClasses: Map
         // `String.format(f, args)` is `f.format(args)`.
         if (qn == "String.format" && e.args.isNotEmpty())
             return genCall(CallE(MemberE(e.args[0], "format", false, line = callee.line), emptyList(), e.args.drop(1), null, line = e.line))
+        if ((qn == "Double.fromBits" || qn == "Float.fromBits") && e.args.size == 1) {
+            val t = if (qn == "Double.fromBits") Ty.F64 else Ty.F32; val i = if (t == Ty.F64) Ty.I64 else Ty.I32
+            return Val(emitT("bitcast ${i.llvm} ${coerce(genExpr(e.args[0]), i).v} to ${t.llvm}"), t)
+        }
         if (qn != null && qn in NANOS) return Val(emitT("call i64 @rt_nanos()"), Ty.I64)
         if (callee is NameE && callee.n == "staticCFunction" && lookup(callee.n) == null && callee.n !in funDecls) return genStaticCFunction(e)
         if (qn != null && (qn == "kotlin.math.sqrt" || qn == "kotlin.math.abs")) return genNamedCall(qn, e)
@@ -2842,7 +2848,9 @@ class NativeBackend(internal val prog: Program, internal val genericClasses: Map
             fun call(recv: E) = invokeFn(genExpr(NameE(callee.n, line = line)), CallE(NameE(callee.n), e.typeArgs, listOf(recv) + e.args, e.lambda, line = e.line))
             return if (!callee.safe) call(callee.recv) else safe(callee.recv) { r -> withTemps(listOf(r)) { (x) -> call(x) } }
         }
-        if (callee is NameE && (funShadows || lookup(callee.n) == null || (callee.n in classes && scopes.none { callee.n in it.vars }))) return genNamedCall(callee.n, e)
+        // A local variable that cannot be called does not hide a function (`fun f(random: Random) = random(random)`).
+        fun callable(t: Ty) = fnSig(t) != null || hasMemberNamed(t, "invoke")
+        if (callee is NameE && (funShadows || lookup(callee.n)?.let { callable(it.t) } != true || (callee.n in classes && scopes.none { callee.n in it.vars }))) return genNamedCall(callee.n, e)
         if (callee is MemberE) {
             if (callee.safe) return safe(callee.recv) { r -> method(r, callee.n, e) }
             // `x!!.f()`: a member of the non-null type wins over an extension on the nullable type (`fun Long?.inv()`).

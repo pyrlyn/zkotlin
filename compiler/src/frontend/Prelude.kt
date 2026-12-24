@@ -820,7 +820,7 @@ fun <K, V, R> HashMap<K, V>.mapKeys(transform: (MapEntry__<K, V>) -> R): HashMap
 /** Functions of lists that the backend implements itself or that are in [LIST_EXT]: also reached through `toList()`. */
 private val LIST_MEMBER_NAMES = setOf("map", "filter", "forEach", "forEachIndexed", "count", "sumOf", "sum", "indexOfFirst", "indexOfLast", "first", "last", "firstOrNull", "lastOrNull", "sorted", "sortedDescending", "sortedBy", "sortedByDescending", "reversed")
 val COLLECTION_FUN_NAMES: Set<String> = LIST_MEMBER_NAMES + Regex("""fun <[^>]*> ArrayList<.*?>\??\.(?:kxp_)?(\w+)\(""").findAll(COLLECTION_FUNS).map { it.groupValues[1] }.toSet() +
-    setOf("slice", "groupingBy", "union", "intersect", "subtract", "zip")
+    setOf("slice", "groupingBy", "union", "intersect", "subtract", "zip", "random", "randomOrNull", "shuffled")
 private val COLLECTION_FUNS_USE = Regex("""\.(${(COLLECTION_FUN_NAMES - "forEach" + listOf("filterIsInstance", "filterKeys", "filterValues", "mapValues", "mapKeys")).joinToString("|")})\s*[({<]|\.entries\b""")
 
 /** `Comparator`, `compareBy` and the list functions that take a comparator. `Comparator { a, b -> }` is a function here. */
@@ -1678,6 +1678,127 @@ fun $t.rotateRight(bitCount: Int): $t = (this ushr bitCount) or (this shl (0 - b
 fun Double.mod(other: Double): Double { val r = this % other; return if (r != 0.0 && (r < 0.0) != (other < 0.0)) r + other else r }
 """
 
+/** `kotlin.random`: the same algorithms as Kotlin's, so a seed gives the same numbers. The default generator starts from the clock. */
+private const val RANDOM = """
+abstract class Random {
+    abstract fun nextBits(bitCount: Int): Int
+    open fun nextInt(): Int = nextBits(32)
+    open fun nextInt(until: Int): Int = nextInt(0, until)
+    open fun nextInt(from: Int, until: Int): Int {
+        if (until <= from) throw kxNoRandom("" + from, "" + until)
+        val n = until - from
+        if (n > 0 || n == Int.MIN_VALUE) {
+            if ((n and -n) == n) return from + nextBits(kxLog2(n))
+            while (true) { val bits = nextInt() ushr 1; val v = bits % n; if (bits - v + (n - 1) >= 0) return from + v }
+        }
+        while (true) { val r = nextInt(); if (r >= from && r < until) return r }
+    }
+    open fun nextLong(): Long = (nextInt().toLong() shl 32) + nextInt()
+    open fun nextLong(until: Long): Long = nextLong(0L, until)
+    open fun nextLong(from: Long, until: Long): Long {
+        if (until <= from) throw kxNoRandom("" + from, "" + until)
+        val n = until - from
+        if (n > 0L) {
+            if ((n and -n) == n) {
+                val low = n.toInt(); val high = (n ushr 32).toInt()
+                if (low != 0) return from + (nextBits(kxLog2(low)).toLong() and 0xFFFFFFFFL)
+                if (high == 1) return from + (nextInt().toLong() and 0xFFFFFFFFL)
+                val top = nextBits(kxLog2(high)).toLong() shl 32
+                return from + top + (nextInt().toLong() and 0xFFFFFFFFL)
+            }
+            while (true) { val bits = nextLong() ushr 1; val v = bits % n; if (bits - v + (n - 1L) >= 0L) return from + v }
+        }
+        while (true) { val r = nextLong(); if (r >= from && r < until) return r }
+    }
+    open fun nextBoolean(): Boolean = nextBits(1) != 0
+    open fun nextDouble(): Double { val high = nextBits(26).toLong() shl 27; return (high + nextBits(27)).toDouble() / (1L shl 53).toDouble() }
+    open fun nextDouble(until: Double): Double = nextDouble(0.0, until)
+    open fun nextDouble(from: Double, until: Double): Double {
+        if (!(until > from)) throw kxNoRandom("" + from, "" + until)
+        val size = until - from
+        var r = 0.0
+        if (size.isInfinite() && from.isFinite() && until.isFinite()) { val half = nextDouble() * (until / 2 - from / 2); r = from + half + half }
+        else r = from + nextDouble() * size
+        return if (r >= until) Double.fromBits(until.toRawBits() + (if (until > 0.0) -1L else 1L)) else r
+    }
+    open fun nextFloat(): Float = nextBits(24).toFloat() / (1 shl 24).toFloat()
+    open fun nextBytes(size: Int): ByteArray = nextBytes(ByteArray(size))
+    open fun nextBytes(array: ByteArray): ByteArray = nextBytes(array, 0, array.size)
+    open fun nextBytes(array: ByteArray, fromIndex: Int = 0, toIndex: Int = array.size): ByteArray {
+        if (fromIndex < 0 || toIndex < 0 || fromIndex > array.size || toIndex > array.size) throw IllegalArgumentException("fromIndex (" + fromIndex + ") or toIndex (" + toIndex + ") are out of range: 0.." + array.size + ".")
+        if (fromIndex > toIndex) throw IllegalArgumentException("fromIndex (" + fromIndex + ") must be not greater than toIndex (" + toIndex + ").")
+        var i = fromIndex
+        while (i + 4 <= toIndex) { val v = nextInt(); var k = 0; while (k < 4) { array[i + k] = (v ushr (8 * k)).toByte(); k++ }; i += 4 }
+        val rest = nextBits((toIndex - i) * 8); val start = i
+        while (i < toIndex) { array[i] = (rest ushr (8 * (i - start))).toByte(); i++ }
+        return array
+    }
+    companion object Default : Random() {
+        private val state = KxXorWow(System.nanoTime().toInt(), (System.nanoTime() ushr 32).toInt())
+        override fun nextBits(bitCount: Int): Int = state.nextBits(bitCount)
+        override fun nextInt(): Int = state.nextInt()
+    }
+}
+class KxXorWow(seed1: Int, seed2: Int) : Random() {
+    private var x = seed1; private var y = seed2; private var z = 0; private var w = 0; private var v = seed1.inv()
+    private var addend = (seed1 shl 10) xor (seed2 ushr 4)
+    init { var i = 0; while (i < 64) { nextInt(); i++ } }
+    override fun nextInt(): Int {
+        var t = x; t = t xor (t ushr 2); x = y; y = z; z = w
+        val last = v; w = last
+        t = (t xor (t shl 1)) xor last xor (last shl 4); v = t
+        addend += 362437
+        return t + addend
+    }
+    override fun nextBits(bitCount: Int): Int = (nextInt() ushr (32 - bitCount)) and (-bitCount shr 31)
+}
+fun kxLog2(x: Int): Int { var n = 31; while (((x ushr n) and 1) == 0) n--; return n }
+fun kxNoRandom(from: String, until: String): IllegalArgumentException = IllegalArgumentException("Random range is empty: [" + from + ", " + until + ").")
+fun Random(seed: Int): Random = KxXorWow(seed, seed shr 31)
+fun Random(seed: Long): Random = KxXorWow(seed.toInt(), (seed shr 32).toInt())
+fun <T> ArrayList<T>.random(): T = kxa1_random(Random)
+fun <T> ArrayList<T>.kxa1_random(random: Random): T { if (size == 0) throw NoSuchElementException("Collection is empty."); return get(random.nextInt(size)) }
+fun <T> ArrayList<T>.randomOrNull(): T? = if (size == 0) null else kxa1_random(Random)
+fun <T> ArrayList<T>.kxa1_randomOrNull(random: Random): T? = if (size == 0) null else kxa1_random(random)
+fun Random.nextUInt(): UInt = nextInt().toUInt()
+fun Random.nextULong(): ULong = nextLong().toULong()
+fun <T> ArrayList<T>.shuffle() { kxa1_shuffle(Random) }
+fun <T> ArrayList<T>.kxa1_shuffle(random: Random) { var i = size - 1; while (i > 0) { val j = random.nextInt(i + 1); val t = get(i); this[i] = get(j); this[j] = t; i-- } }
+fun <T> ArrayList<T>.shuffled(): ArrayList<T> = kxa1_shuffled(Random)
+fun <T> ArrayList<T>.kxa1_shuffled(random: Random): ArrayList<T> { val r = ArrayList<T>(); for (x in this) r.add(x); r.kxa1_shuffle(random); return r }
+"""
+/** Of the ranges: only with the range classes. */
+private const val RANDOM_RANGES = """
+fun Random.nextInt(range: IntRange): Int {
+    if (range.isEmpty()) throw IllegalArgumentException("Cannot get random in empty range: " + range)
+    if (range.last < Int.MAX_VALUE) return nextInt(range.first, range.last + 1)
+    return if (range.first > Int.MIN_VALUE) nextInt(range.first - 1, range.last) + 1 else nextInt()
+}
+fun Random.nextLong(range: LongRange): Long {
+    if (range.isEmpty()) throw IllegalArgumentException("Cannot get random in empty range: " + range)
+    if (range.last < Long.MAX_VALUE) return nextLong(range.first, range.last + 1L)
+    return if (range.first > Long.MIN_VALUE) nextLong(range.first - 1L, range.last) + 1L else nextLong()
+}
+fun IntRange.random(random: Random): Int { if (isEmpty()) throw NoSuchElementException("Cannot get random in empty range: " + this); return random.nextInt(this) }
+fun IntRange.random(): Int = random(Random)
+fun IntRange.randomOrNull(): Int? = if (isEmpty()) null else random(Random)
+fun IntRange.randomOrNull(random: Random): Int? = if (isEmpty()) null else random(random)
+fun LongRange.random(random: Random): Long { if (isEmpty()) throw NoSuchElementException("Cannot get random in empty range: " + this); return random.nextLong(this) }
+fun LongRange.random(): Long = random(Random)
+fun LongRange.randomOrNull(): Long? = if (isEmpty()) null else random(Random)
+fun LongRange.randomOrNull(random: Random): Long? = if (isEmpty()) null else random(random)
+fun CharRange.random(random: Random): Char { if (isEmpty()) throw NoSuchElementException("Cannot get random in empty range: " + this); return (random.nextInt(first.code, last.code + 1)).toChar() }
+fun CharRange.random(): Char = random(Random)
+fun CharRange.randomOrNull(): Char? = if (isEmpty()) null else random(Random)
+fun CharRange.randomOrNull(random: Random): Char? = if (isEmpty()) null else random(random)
+"""
+private val RANDOM_ARRAYS = listOf("IntArray", "LongArray", "DoubleArray", "FloatArray", "ByteArray", "CharArray", "BooleanArray").joinToString("") {
+    "fun $it.shuffle() { kxa1_shuffle(Random) }\n" +
+        "fun $it.kxa1_shuffle(random: Random) { var i = size - 1; while (i > 0) { val j = random.nextInt(i + 1); val t = this[i]; this[i] = this[j]; this[j] = t; i-- } }\n"
+}
+private val RANDOM_USE = Regex("""\bkotlin\.random\b|\.(random|randomOrNull|shuffled?)\(""")
+private val OWN_RANDOM = Regex("""\b(class|object|interface)\s+Random\b""")
+
 /** Library parts that need no other part, by the text that uses them. */
 /** The functions of `StringBuilder` that change its text; the read-only ones are those of `String`. */
 private const val STRING_BUILDER_FUNS = """
@@ -1733,16 +1854,17 @@ private val EXTRA_PARTS = listOf(
 fun withPrelude(src: String, p: Program): Program {
     val seq = SEQUENCES_USE.containsMatchIn(src)
     val arrayParts = ARRAY_PARTS_USE.containsMatchIn(src) && ARRAY_PARTS_NAMES.containsMatchIn(src)
+    val random = RANDOM_USE.containsMatchIn(src) && !OWN_RANDOM.containsMatchIn(src)
     val extra = EXTRA_PARTS.filter { it.first.containsMatchIn(src) }.joinToString("") { it.second } +
         (if (seq && COMPARATORS_USE.containsMatchIn(src)) SEQUENCE_SORTED_WITH else "") +
         (if (arrayParts) ARRAY_PARTS else "") + (if (".sliceArray(" in src) ARRAY_SLICES else "")
     val builders = BUILDERS.filter { Regex("\\b${it.first}\\b").containsMatchIn(src) }
-    val idx = INDICES_USE.containsMatchIn(src); val ranges = seq || idx || ".sliceArray(" in src || RANGE_USE.containsMatchIn(src); val result = RESULT_USE.containsMatchIn(src) || COROUTINES_USE.containsMatchIn(src); val strx = seq || STRING_EXT_USE.containsMatchIn(src) || COLLECTION_FUNS_USE.containsMatchIn(src) || STRING_FORMAT_USE.containsMatchIn(src); val text = TEXT_FUNS_USE.containsMatchIn(src); val comps = COMPARATORS_USE.containsMatchIn(src); val nonLocal = compilationContext.forceNonLocal; val exc = seq || arrayParts || nonLocal || result || SUPPRESSED_USE.containsMatchIn(src) || text || comps || MAP_FUNS_USE.containsMatchIn(src) || SETS_USE.containsMatchIn(src) || STRING_FORMAT_USE.containsMatchIn(src) || MAP_GET_VALUE_USE.containsMatchIn(src) || PROPERTIES_USE.containsMatchIn(src) || COLLECTION_FUNS_USE.containsMatchIn(src) || COROUTINES_USE.containsMatchIn(src) || SERIALIZATION_USE.containsMatchIn(src) || EXC_USE.containsMatchIn(src); val zip = ZIP_USE.containsMatchIn(src); val sets = seq || SETS_USE.containsMatchIn(src); val maps = sets || COLLECTION_FUNS_USE.containsMatchIn(src) || MAP_FUNS_USE.containsMatchIn(src); val pairs = seq || zip || maps || COLLECTION_FUNS_USE.containsMatchIn(src) || PAIR_USE.containsMatchIn(src)
+    val idx = INDICES_USE.containsMatchIn(src); val ranges = seq || idx || ".sliceArray(" in src || RANGE_USE.containsMatchIn(src); val result = RESULT_USE.containsMatchIn(src) || COROUTINES_USE.containsMatchIn(src); val strx = seq || STRING_EXT_USE.containsMatchIn(src) || COLLECTION_FUNS_USE.containsMatchIn(src) || STRING_FORMAT_USE.containsMatchIn(src); val text = TEXT_FUNS_USE.containsMatchIn(src); val comps = COMPARATORS_USE.containsMatchIn(src); val nonLocal = compilationContext.forceNonLocal; val exc = seq || arrayParts || random || nonLocal || result || SUPPRESSED_USE.containsMatchIn(src) || text || comps || MAP_FUNS_USE.containsMatchIn(src) || SETS_USE.containsMatchIn(src) || STRING_FORMAT_USE.containsMatchIn(src) || MAP_GET_VALUE_USE.containsMatchIn(src) || PROPERTIES_USE.containsMatchIn(src) || COLLECTION_FUNS_USE.containsMatchIn(src) || COROUTINES_USE.containsMatchIn(src) || SERIALIZATION_USE.containsMatchIn(src) || EXC_USE.containsMatchIn(src); val zip = ZIP_USE.containsMatchIn(src); val sets = seq || SETS_USE.containsMatchIn(src); val maps = sets || COLLECTION_FUNS_USE.containsMatchIn(src) || MAP_FUNS_USE.containsMatchIn(src); val pairs = seq || zip || maps || COLLECTION_FUNS_USE.containsMatchIn(src) || PAIR_USE.containsMatchIn(src)
     val cmp = COMPARABLE_USE.containsMatchIn(src); val arrx = sets || DEQUE_USE.containsMatchIn(src) || COLLECTION_FUNS_USE.containsMatchIn(src) || ARRAY_EXT_USE.containsMatchIn(src); val lists = builders.isNotEmpty() || arrx || LIST_USE.containsMatchIn(src); val linit = LIST_INIT_USE.containsMatchIn(src); val scope = COROUTINES_USE.containsMatchIn(src) || SCOPE_USE.containsMatchIn(src); val aon = ARRAY_OF_NULLS_USE.containsMatchIn(src); val amore = ARRAY_MORE_USE.containsMatchIn(src); val lz = LAZY_USE.containsMatchIn(src); val anyObj = ANY_OBJ_USE.containsMatchIn(src); val mm = MIN_MAX_USE.containsMatchIn(src); val el = EMPTY_LIST_USE.containsMatchIn(src); val mmod = MEMORY_MODEL_USE.containsMatchIn(src); val kcls = KCLASS_USE.containsMatchIn(src)
     val coro = COROUTINES_USE.containsMatchIn(src); val ser = SERIALIZATION_USE.containsMatchIn(src); val bytes = BYTES_USE.containsMatchIn(src); val strm = seq || STRING_MORE_USE.containsMatchIn(src); val fmt = STRING_FORMAT_USE.containsMatchIn(src); val colls = seq || COLLECTION_FUNS_USE.containsMatchIn(src); val mgv = MAP_GET_VALUE_USE.containsMatchIn(src); val props = PROPERTIES_USE.containsMatchIn(src)
     val arcRefs = ARC_REFS_USE.containsMatchIn(src)
     if (extra.isEmpty() && !text && !comps && builders.isEmpty() && !arcRefs && !colls && !mgv && !maps && !props && !fmt && !strm && !bytes && !strx && !coro && !ser && !sets && !arrx && !kcls && !ranges && !exc && !pairs && !cmp && !lists && !linit && !scope && !aon && !amore && !lz && !anyObj && !mm && !el && !mmod) return p
-    val source = (if (ranges) INT_PROGRESSION + LONG_PROGRESSION + CHAR_PROGRESSION + (if (UNSIGNED_USE.containsMatchIn(src)) UNSIGNED_PROGRESSION else "") else "") + (if (exc) exceptionClasses(src) else "") + (if (nonLocal) KX_NON_LOCAL else "") + (if (result) RESULT else "") + (if (pairs) PAIRS else "") + (if (zip) ZIP_EXT else "") + (if (sets) SETS else "") + (if (cmp) COMPARABLE else "") + (if (lists) LIST_EXT else "") + (if (arrx) ARRAY_EXT else "") + (if (lists && ranges) RANGE_LIST_EXT + (if (UNSIGNED_USE.containsMatchIn(src)) UNSIGNED_RANGE_LIST_EXT else "") else "") + (if (idx) INDICES else "") + (if (linit) LIST_INIT else "") + (if (comps) COMPARATORS else "") + (if (comps && "WithOrNull" in src) COMPARATORS_NULLABLE else "") + builders.joinToString("") { it.second } + (if (scope) SCOPE_FUNS else "") + (if (aon) ARRAY_OF_NULLS else "") + (if (amore) ARRAY_MORE else "") + (if (lz) LAZY else "") + (if (anyObj) ANY_OBJ else "") + (if (mm) MIN_MAX else "") + (if (el) EMPTY_LIST else "") + (if (mmod) MEMORY_MODEL else "") + (if (kcls) KCLASS else "") + (if (strx || strm || text) STRING_EXT else "") + (if (strm || text) STRING_MORE else "") + (if (text) TEXT_FUNS else "") + (if (text && TEXT_NULLABLE_USE.containsMatchIn(src)) TEXT_FUNS_NULLABLE else "") + (if (text && ranges) COERCE_RANGE else "") + (if (fmt) STRING_FORMAT else "") + (if (mgv) MAP_GET_VALUE else "") + (if (maps) OBJECT_MAP + MAP_FUNS else "") + (if (colls) COLLECTION_FUNS else "") + (if (props) PROPERTIES else "") + (if (strx && STRING_NULLABLE_USE.containsMatchIn(src)) STRING_NULLABLE else "") + (if (coro) KOTLINX_COROUTINES else "") + (if (ser) KOTLINX_SERIALIZATION else "") + (if (bytes) BYTES else "") + (if (arcRefs) ARC_REFS else "") + extra
+    val source = (if (random) RANDOM + (if (ranges) RANDOM_RANGES else "") + (if (".shuffle(" in src) RANDOM_ARRAYS else "") else "") + (if (ranges) INT_PROGRESSION + LONG_PROGRESSION + CHAR_PROGRESSION + (if (UNSIGNED_USE.containsMatchIn(src)) UNSIGNED_PROGRESSION else "") else "") + (if (exc) exceptionClasses(src) else "") + (if (nonLocal) KX_NON_LOCAL else "") + (if (result) RESULT else "") + (if (pairs) PAIRS else "") + (if (zip) ZIP_EXT else "") + (if (sets) SETS else "") + (if (cmp) COMPARABLE else "") + (if (lists) LIST_EXT else "") + (if (arrx) ARRAY_EXT else "") + (if (lists && ranges) RANGE_LIST_EXT + (if (UNSIGNED_USE.containsMatchIn(src)) UNSIGNED_RANGE_LIST_EXT else "") else "") + (if (idx) INDICES else "") + (if (linit) LIST_INIT else "") + (if (comps) COMPARATORS else "") + (if (comps && "WithOrNull" in src) COMPARATORS_NULLABLE else "") + builders.joinToString("") { it.second } + (if (scope) SCOPE_FUNS else "") + (if (aon) ARRAY_OF_NULLS else "") + (if (amore) ARRAY_MORE else "") + (if (lz) LAZY else "") + (if (anyObj) ANY_OBJ else "") + (if (mm) MIN_MAX else "") + (if (el) EMPTY_LIST else "") + (if (mmod) MEMORY_MODEL else "") + (if (kcls) KCLASS else "") + (if (strx || strm || text) STRING_EXT else "") + (if (strm || text) STRING_MORE else "") + (if (text) TEXT_FUNS else "") + (if (text && TEXT_NULLABLE_USE.containsMatchIn(src)) TEXT_FUNS_NULLABLE else "") + (if (text && ranges) COERCE_RANGE else "") + (if (fmt) STRING_FORMAT else "") + (if (mgv) MAP_GET_VALUE else "") + (if (maps) OBJECT_MAP + MAP_FUNS else "") + (if (colls) COLLECTION_FUNS else "") + (if (props) PROPERTIES else "") + (if (strx && STRING_NULLABLE_USE.containsMatchIn(src)) STRING_NULLABLE else "") + (if (coro) KOTLINX_COROUTINES else "") + (if (ser) KOTLINX_SERIALIZATION else "") + (if (bytes) BYTES else "") + (if (arcRefs) ARC_REFS else "") + extra
     val lib = Parser(Lexer(if (seq) withIterators(source) else source).lex()).program(library = true)
     compilationContext.libClasses.addAll(lib.classes.map { it.name })
     compilationContext.libFuns.addAll(lib.funs.map { it.name })

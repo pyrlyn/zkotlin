@@ -443,6 +443,16 @@ internal fun NativeBackend.method(r: Val, n0: String, e0: CallE): Val {
         val nan = emitT("fcmp uno double ${r.v}, ${r.v}")
         return Val(emitT("select i1 $nan, i64 9221120237041090560, i64 $b"), Ty.I64)
     }
+    if (t.isFp && e0.args.isEmpty() && n in setOf("toBits", "toRawBits", "isNaN", "isInfinite", "isFinite") && n !in extFuns) {
+        val f32 = t == Ty.F32; val i = if (f32) Ty.I32 else Ty.I64
+        if (n == "isNaN") return Val(emitT("fcmp uno ${t.llvm} ${r.v}, ${r.v}"), Ty.I1)
+        val b = emitT("bitcast ${t.llvm} ${r.v} to ${i.llvm}")
+        if (n == "toRawBits") return Val(b, i)
+        if (n == "toBits") return Val(emitT("select i1 ${emitT("fcmp uno ${t.llvm} ${r.v}, ${r.v}")}, ${i.llvm} ${if (f32) "2143289344" else "9221120237041090560"}, ${i.llvm} $b"), i)
+        // Without the sign, the bits of infinity are above those of every finite number and below those of NaN.
+        val magnitude = emitT("and ${i.llvm} $b, ${if (f32) "2147483647" else "9223372036854775807"}")
+        return Val(emitT("icmp ${if (n == "isFinite") "ult" else "eq"} ${i.llvm} $magnitude, ${if (f32) "2139095040" else "9218868437227405312"}"), Ty.I1)
+    }
     // Operators of numbers and strings called as methods: `1.plus(2)`, `"a".plus("b")`, `1.rangeTo(3)`, `x.equals(y)`.
     val opOf = mapOf("plus" to BinOp.PLUS, "minus" to BinOp.MINUS, "times" to BinOp.TIMES, "div" to BinOp.DIV, "rem" to BinOp.REM, "rangeTo" to BinOp.RANGE, "equals" to BinOp.EQ)
     // `equals` is boxed equality: false for another type; Double.equals compares canonical bits (0.0 != -0.0, NaN == NaN).
