@@ -1,0 +1,18 @@
+# x-tbaaap working tree 2026-10-29 19:15 EET load: { 32.04 40.49 37.89 }
+sum 3.718
+alloc 77.105
+bigheap 120.065
+closures 86.867
+cycles 44.747
+dispatch 94.989
+file 51.702
+free 51.018
+hashmap 71.562
+lru 94.482
+matmul 10.17
+nbody 72.231
+recursion 6.069
+refpass 131.668
+sort 61.676
+strings 31.402
+trees 121.194
