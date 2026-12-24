@@ -216,7 +216,7 @@ fun kxArr(e: JsonElement?, what: String): JsonArray {
 }
 """
 
-val COROUTINES_USE = Regex("""\brunBlocking\b|\bcoroutineScope\b|\bChannel<|\bflow(Of)?\s*[<{(]|\bsuspend\b|\bkotlin\.coroutines\b|\bContinuation\b|\bsupervisorScope\b|\bCoroutineExceptionHandler\b|\bkotlinx\.coroutines\.sync\b""")
+val COROUTINES_USE = Regex("""\brunBlocking\b|\bcoroutineScope\b|\bChannel<|\bflow(Of)?\s*[<{(]|\bsuspend\b|\bkotlin\.coroutines\b|\bContinuation\b|\bsupervisorScope\b|\bCoroutineExceptionHandler\b|\bkotlinx\.coroutines\b""")
 val SYNC_USE = Regex("""\bkotlinx\.coroutines\.sync\b""")
 val CLOSEABLE_USE = Regex("""\bAutoCloseable\b""")
 val SERIALIZATION_USE = Regex("""@Serializable|\bJson\.|\bKSerializer\b|\bJson(Element|Object|Array|Primitive|Null)\b""")

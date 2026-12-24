@@ -1971,7 +1971,7 @@ class NativeBackend(internal val prog: Program, internal val genericClasses: Map
                 }
             }
             is MemberE -> genMember(e)
-            is LambdaE -> genLambda(e, null, null)
+            is LambdaE -> expectedLambdas.lastOrNull { it.first === e }?.let { argFor(e, it.second) } ?: genLambda(e, null, null)
             is NamedE -> fail("named arguments are not supported")
             is IsE -> { val v = genExpr(e.e); val r = isCheck(v, e.type); releaseIfOwned(v); Val(if (e.neg) emitT("xor i1 $r, true") else r, Ty.I1) }
             is AsE -> genAs(e)
@@ -4435,12 +4435,15 @@ class NativeBackend(internal val prog: Program, internal val genericClasses: Map
 
     /** Expected types of generic calls in result position, used to infer a type parameter that only appears in the return type. */
     internal val expected = ArrayList<Pair<CallE, Ty>>()
+    /** The same for lambdas in result position (`{ a -> { b -> a - b } }`): they take their parameter types from it. */
+    internal val expectedLambdas = ArrayList<Pair<LambdaE, Ty>>()
 
     internal fun <R> withExpected(a: E, t: Ty, f: () -> R): R {
-        val tails = ArrayList<CallE>()
+        val tails = ArrayList<CallE>(); val lambdas = expectedLambdas.size
         fun collect(x: E?) {
             when (x) {
                 is CallE -> tails.add(x)
+                is LambdaE -> expectedLambdas.add(x to t)
                 is IfE -> { collect((x.th.stmts.lastOrNull() as? ExprS)?.e); collect((x.el?.stmts?.lastOrNull() as? ExprS)?.e) }
                 is WhenE -> x.branches.forEach { collect((it.body.stmts.lastOrNull() as? ExprS)?.e) }
                 else -> {}
@@ -4449,7 +4452,10 @@ class NativeBackend(internal val prog: Program, internal val genericClasses: Map
         if (t != Ty.Unit && t != Ty.Nothing) collect(a)
         val n = expected.size
         for (c in tails) expected.add(c to t)
-        try { return f() } finally { while (expected.size > n) expected.removeAt(expected.size - 1) }
+        try { return f() } finally {
+            while (expected.size > n) expected.removeAt(expected.size - 1)
+            while (expectedLambdas.size > lambdas) expectedLambdas.removeAt(expectedLambdas.size - 1)
+        }
     }
 
     /** The type of the enclosing class's field [n] (a closure's captured value inside its `invoke`), if any. */
