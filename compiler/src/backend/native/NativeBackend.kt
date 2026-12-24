@@ -3052,11 +3052,13 @@ class NativeBackend(internal val prog: Program, internal val genericClasses: Map
      */
     internal inner class Snapshot {
         private val sf = funcs.length; private val sb = body.length; private val sa = allocas.length
-        private val sc = cur; private val st = term
+        private val sc = cur; private val st = term; private val sn = scopes.size
         private val sm = HashSet(moveNodes); private val sr = HashSet(refVals)
         private val si = HashSet(instances.keys); private val sp = pending.size; private val sic = HashSet(instCls.keys)
         fun restore() {
             funcs.setLength(sf); body.setLength(sb); allocas.setLength(sa); cur = sc; term = st
+            // Scopes a compile error left open: their variables have no storage any more.
+            while (scopes.size > sn) scopes.removeAt(scopes.size - 1)
             moveNodes.clear(); moveNodes.addAll(sm); refVals.clear(); refVals.addAll(sr)
             instances.keys.retainAll(si); instCls.keys.retainAll(sic)
             if (pending.size > sp) pending.subList(sp, pending.size).removeAll { it !in si }
