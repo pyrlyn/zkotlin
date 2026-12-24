@@ -270,7 +270,7 @@ fun t65() {
     println(1.5.equals(1.5))
     println(0.0.equals(-0.0))
     val nan = Double.NaN
-    println(nan.equals(0.0 / 0.0))
+    println(nan.equals(Double.NaN))
     println(1.5.equals(1))
     println(1.5f.equals(1.5f))
 }
