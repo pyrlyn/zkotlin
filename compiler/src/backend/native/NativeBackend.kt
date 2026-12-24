@@ -558,10 +558,10 @@ class NativeBackend(internal val prog: Program, internal val genericClasses: Map
             val ci = classes.getValue(c.name)
             // A closure can capture `this` while the object is being constructed (a val property holding a lambda
             // that captures it), so closure captures count like var edges: such cycles can exist. Likewise an inner
-            // class instance made in its outer's constructor (`val x = Inner()`) points back at it through `outer$`, and a delegate (`by this`) through its `$dg$` field.
+            // class instance made in its outer's constructor (`val x = Inner()`) points back at it through `outer$` (a local class through its captured `this`), and a delegate (`by this`) through its `$dg$` field.
             val closure = c.name.startsWith("\$Lam")
             edges[c.name] = generateSequence(c) { x -> x.superClass?.let { classDecls[it] } }.toList()
-                .flatMap { x -> x.fields }.flatMap { f -> val ft = ci.fields[ci.index(f.name)].second; targets(ft).map { Triple(it, f.isVar || closure || f.name == "outer$" || f.name.startsWith("\$dg\$") || ft is Ty.ListTy || ft is Ty.MapTy, f.name) } }
+                .flatMap { x -> x.fields }.flatMap { f -> val ft = ci.fields[ci.index(f.name)].second; targets(ft).map { Triple(it, f.isVar || closure || f.name == "outer$" || f.name == "\$cap\$$OUTER_SELF" || f.name.startsWith("\$dg\$") || ft is Ty.ListTy || ft is Ty.MapTy, f.name) } }
         }
         fun reach(from: String): Set<String> {
             val seen = HashSet<String>(); val work = ArrayList<String>(); work.add(from)
