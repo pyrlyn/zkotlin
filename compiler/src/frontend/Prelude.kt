@@ -720,6 +720,7 @@ fun <T> ArrayList<T>.single(): T { if (size == 0) throw NoSuchElementException("
 fun <T> ArrayList<T>.singleOrNull(): T? = if (size == 1) get(0) else null
 fun <T> ArrayList<T>.getOrNull(index: Int): T? = if (index >= 0 && index < size) get(index) else null
 fun <T> ArrayList<T>.getOrElse(index: Int, defaultValue: (Int) -> T): T = if (index >= 0 && index < size) get(index) else defaultValue(index)
+fun <T> ArrayList<T>.elementAtOrElse(index: Int, defaultValue: (Int) -> T): T = getOrElse(index, defaultValue)
 fun <T, R> ArrayList<T>.fold(initial: R, operation: (R, T) -> R): R { var acc = initial; for (x in this) acc = operation(acc, x); return acc }
 fun <T> ArrayList<T>.reduce(operation: (T, T) -> T): T {
     if (size == 0) throw UnsupportedOperationException("Empty collection can't be reduced.")
@@ -769,6 +770,7 @@ fun <T, K> ArrayList<T>.groupBy(keySelector: (T) -> K): HashMap<K, ArrayList<T>>
 fun <T, K> ArrayList<T>.associateBy(keySelector: (T) -> K): HashMap<K, T> { val m = HashMap<K, T>(); for (x in this) m.put(keySelector(x), x); return m }
 fun <T, V> ArrayList<T>.associateWith(valueSelector: (T) -> V): HashMap<T, V> { val m = HashMap<T, V>(); for (x in this) m.put(x, valueSelector(x)); return m }
 fun <T, K, V> ArrayList<T>.associate(transform: (T) -> Pair<K, V>): HashMap<K, V> { val m = HashMap<K, V>(); for (x in this) { val p = transform(x); m.put(p.first, p.second) }; return m }
+fun <A, B> ArrayList<Pair<A, B>>.unzip(): Pair<ArrayList<A>, ArrayList<B>> { val a = ArrayList<A>(); val b = ArrayList<B>(); for (p in this) { a.add(p.first); b.add(p.second) }; return Pair(a, b) }
 fun <K, V> ArrayList<Pair<K, V>>.toMap(): HashMap<K, V> { val m = HashMap<K, V>(); for (p in this) m.put(p.first, p.second); return m }
 fun <T> ArrayList<T>.maxOrNull(): T? { if (size == 0) return null; var m = get(0); for (x in this) if (x > m) m = x; return m }
 fun <T> ArrayList<T>.minOrNull(): T? { if (size == 0) return null; var m = get(0); for (x in this) if (x < m) m = x; return m }
@@ -1282,6 +1284,15 @@ fun String.replaceFirst(oldValue: String, newValue: String): String { val i = in
 fun <R> String.replaceFirstChar(transform: (Char) -> R): String = if (length == 0) this else "" + transform(this[0]) + substring(1)
 fun String.trimStart(): String { var i = 0; while (i < length && kxIsWs(this[i])) i++; return substring(i) }
 fun String.trimEnd(): String { var i = length; while (i > 0 && kxIsWs(this[i - 1])) i--; return substring(0, i) }
+fun String.kxp_trimStart(predicate: (Char) -> Boolean): String { var i = 0; while (i < length && predicate(this[i])) i++; return substring(i) }
+fun String.kxp_trimEnd(predicate: (Char) -> Boolean): String { var i = length; while (i > 0 && predicate(this[i - 1])) i--; return substring(0, i) }
+fun String.kxp_trim(predicate: (Char) -> Boolean): String = kxp_trimStart(predicate).kxp_trimEnd(predicate)
+fun String.kxTrim(chars: String, start: Boolean, end: Boolean): String {
+    var a = 0; var b = length
+    if (start) while (a < b && chars.contains(this[a].toString())) a++
+    if (end) while (b > a && chars.contains(this[b - 1].toString())) b--
+    return substring(a, b)
+}
 fun String.isNotBlank(): Boolean = !isBlank()
 fun String?.isNullOrEmpty(): Boolean = this == null || this.length == 0
 fun String?.isNullOrBlank(): Boolean = this == null || this.isBlank()
@@ -1469,7 +1480,7 @@ fun Long.kxa1_coerceIn(range: LongRange): Long { if (range.isEmpty()) throw Ille
 /** Names whose use alone does not need [TEXT_FUNS]: their one-argument forms are elsewhere. */
 private val TEXT_BASE = setOf("equals", "compareTo", "contains", "startsWith", "endsWith", "split", "toInt", "toLong", "toIntOrNull", "toLongOrNull", "toString", "shr", "shl1", "trim", "rounded")
 private val TEXT_NULLABLE_USE = Regex("""\.(to(Int|Long|Double|Float)|digitToInt)OrNull\(""")
-private val TEXT_FUNS_USE = Regex("""\.(${Regex("""fun (?:<\w+> )?\w+\??\.(?:kxa\d_)?(\w+)\(""").findAll(TEXT_FUNS + TEXT_FUNS_NULLABLE).map { it.groupValues[1] }.toSet().filter { it !in TEXT_BASE }.joinToString("|")})\s*[({]|\.(toInt|toLong|toIntOrNull|toLongOrNull|toString|digitToInt)\(\s*[^)\s]|\bignoreCase\b|\.split\([^)\n]*,""")
+private val TEXT_FUNS_USE = Regex("""\.(${Regex("""fun (?:<\w+> )?\w+\??\.(?:kx(?:a\d|p)_)?(\w+)\(""").findAll(TEXT_FUNS + TEXT_FUNS_NULLABLE).map { it.groupValues[1] }.toSet().filter { it !in TEXT_BASE }.joinToString("|")})\s*[({]|\.(toInt|toLong|toIntOrNull|toLongOrNull|toString|digitToInt)\(\s*[^)\s]|\.trim\s*(\(\s*[^)\s]|\{)|\bignoreCase\b|\.split\([^)\n]*,""")
 
 
 /**
@@ -1678,6 +1689,60 @@ val Int.sign: Int get() = if (this > 0) 1 else if (this < 0) 0 - 1 else 0
 val Long.sign: Int get() = if (this > 0L) 1 else if (this < 0L) 0 - 1 else 0
 fun <T> sign(x: T): T = x.sign
 fun <T> log(x: T, base: T): T { val a = x.toDouble(); val b = base.toDouble(); return if (b <= 0.0 || b == 1.0) ln(x - x) / ln(x - x) else ln(x) / ln(base) }
+fun hypot(x: Double, y: Double): Double {
+    if (x.isInfinite() || y.isInfinite()) return Double.POSITIVE_INFINITY
+    val a = max(abs(x), abs(y))
+    // Scaled by a power of two (exact) where the squares would overflow or lose bits.
+    val s = if (a > 1.0e150) 3.273390607896142E150 else if (a < 1.0e-140 && a > 0.0) 3.054936363499605E-151 else 1.0
+    val u = x / s; val v = y / s
+    return sqrt(u * u + v * v) * s
+}
+fun hypot(x: Float, y: Float): Float = hypot(x.toDouble(), y.toDouble()).toFloat()
+// The algorithm of FreeBSD's `s_cbrt.c`: an estimate from the exponent, a polynomial, then one Newton step.
+fun cbrt(x: Double): Double {
+    if (x == 0.0 || x.isNaN() || x.isInfinite()) return x
+    val small = abs(x) < 2.2250738585072014E-308
+    val hx = ((if (small) x * 1.8014398509481984E16 else x).toRawBits() ushr 32).toInt() and 2147483647
+    var t = Double.fromBits((hx / 3 + (if (small) 696219795 else 715094163)).toLong() shl 32)
+    if (x < 0.0) t = -t
+    val r = (t * t) * (t / x)
+    t = t * ((1.87595182427177009643 + r * (-1.88497979543377169875 + r * 1.621429720105354466140)) + ((r * r) * r) * (-0.758397934778766047437 + r * 0.145996192886612446982))
+    t = Double.fromBits((t.toRawBits() + 2147483648L) and -1073741824L)
+    val q = x / (t * t)
+    return t + t * ((q - t) / (t + t + q))
+}
+fun cbrt(x: Float): Float = cbrt(x.toDouble()).toFloat()
+// Kahan's forms: the rounding error of `1 + x` cancels out.
+fun ln1p(x: Double): Double { val u = 1.0 + x; return if (u == 1.0 || u.isInfinite()) x else ln(u) * x / (u - 1.0) }
+fun ln1p(x: Float): Float = ln1p(x.toDouble()).toFloat()
+fun expm1(x: Double): Double {
+    val u = exp(x)
+    return if (u == 1.0) x else if (u - 1.0 == -1.0) -1.0 else if (u.isInfinite()) u else (u - 1.0) * x / ln(u)
+}
+fun expm1(x: Float): Float = expm1(x.toDouble()).toFloat()
+// As in Kotlin/JVM: Taylor series near zero, asymptotic forms for large values.
+const val kxTaylor2: Double = 1.4901161193847656E-8
+const val kxTaylorN: Double = 1.220703125E-4
+fun asinh(x: Double): Double =
+    if (x >= kxTaylorN) (if (x > 1.0 / kxTaylorN) (if (x > 1.0 / kxTaylor2) ln(x) + 0.6931471805599453 else ln(x * 2.0 + 1.0 / (x * 2.0))) else ln(x + sqrt(x * x + 1.0)))
+    else if (x <= -kxTaylorN) -asinh(-x)
+    else if (abs(x) >= kxTaylor2) x - x * x * x / 6.0 else x
+fun asinh(x: Float): Float = asinh(x.toDouble()).toFloat()
+fun acosh(x: Double): Double {
+    if (x < 1.0) return Double.NaN
+    if (x > 1.0 / kxTaylor2) return ln(x) + 0.6931471805599453
+    if (x - 1.0 >= kxTaylorN) return ln(x + sqrt(x * x - 1.0))
+    val y = sqrt(x - 1.0)
+    return sqrt(2.0) * (if (y >= kxTaylor2) y - y * y * y / 12.0 else y)
+}
+fun acosh(x: Float): Float = acosh(x.toDouble()).toFloat()
+fun atanh(x: Double): Double = if (abs(x) < kxTaylorN) (if (abs(x) > kxTaylor2) x + x * x * x / 3.0 else x) else ln((1.0 + x) / (1.0 - x)) / 2.0
+fun atanh(x: Float): Float = atanh(x.toDouble()).toFloat()
+fun Double.withSign(sign: Double): Double = Double.fromBits((toRawBits() and 9223372036854775807L) or (sign.toRawBits() and (-9223372036854775807L - 1L)))
+fun Double.withSign(sign: Int): Double = withSign(sign.toDouble())
+fun Double.nextUp(): Double = if (isNaN() || this == Double.POSITIVE_INFINITY) this else if (this == 0.0) Double.fromBits(1L) else Double.fromBits(toRawBits() + (if (this > 0.0) 1L else -1L))
+fun Double.nextDown(): Double = -((-this).nextUp())
+val Double.ulp: Double get() { val a = abs(this); return if (a.isNaN() || a.isInfinite()) a else if (a == 1.7976931348623157E308) a - a.nextDown() else a.nextUp() - a }
 fun Double.roundToInt(): Int = kxRound(this).toInt()
 fun Double.roundToLong(): Long = kxRound(this).toLong()
 fun Float.roundToInt(): Int = kxRound(toDouble()).toInt()
@@ -1885,7 +1950,15 @@ private val EXTRA_PARTS = listOf(
     Regex("""\.(mod|floorDiv|count(One|LeadingZero|TrailingZero)Bits|take(Highest|Lowest)OneBit|rotate(Left|Right))\(""") to NUMBER_FUNS,
 )
 
-fun withPrelude(src: String, p: Program): Program {
+private val IMPLICIT_RECEIVER = Regex("""\b(apply|run|with|build(String|List|Set|Map))\b|\bfun\s+(<[^>]*>\s*)?\w+(<[^>\n]*>)?\??\.\w+\(""")
+private val IMPLICIT_CALL = Regex("""[{;(=\n]\s*(\w+)\s*([({<])""")
+
+/** Calls that may have an implicit receiver (`xs.apply { removeAll { it > 1 } }`), written with a dot as the parts of the library are looked for. */
+private fun implicitCalls(text: String): String =
+    if (IMPLICIT_RECEIVER.containsMatchIn(text)) IMPLICIT_CALL.findAll(text).map { "\n." + it.groupValues[1] + it.groupValues[2] }.toSet().joinToString("") else ""
+
+fun withPrelude(text: String, p: Program): Program {
+    val src = text + implicitCalls(text)
     val seq = SEQUENCES_USE.containsMatchIn(src)
     val arrayParts = ARRAY_PARTS_USE.containsMatchIn(src) && ARRAY_PARTS_NAMES.containsMatchIn(src)
     val random = RANDOM_USE.containsMatchIn(src) && !OWN_RANDOM.containsMatchIn(src)

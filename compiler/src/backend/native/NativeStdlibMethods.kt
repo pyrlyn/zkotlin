@@ -455,7 +455,8 @@ internal fun NativeBackend.method(r: Val, n0: String, e0: CallE): Val {
         return Val(emitT("icmp ${if (n == "isFinite") "ult" else "eq"} ${i.llvm} $magnitude, ${if (f32) "2139095040" else "9218868437227405312"}"), Ty.I1)
     }
     // Operators of numbers and strings called as methods: `1.plus(2)`, `"a".plus("b")`, `1.rangeTo(3)`, `x.equals(y)`.
-    val opOf = mapOf("plus" to BinOp.PLUS, "minus" to BinOp.MINUS, "times" to BinOp.TIMES, "div" to BinOp.DIV, "rem" to BinOp.REM, "rangeTo" to BinOp.RANGE, "equals" to BinOp.EQ)
+    val opOf = mapOf("plus" to BinOp.PLUS, "minus" to BinOp.MINUS, "times" to BinOp.TIMES, "div" to BinOp.DIV, "rem" to BinOp.REM, "rangeTo" to BinOp.RANGE, "equals" to BinOp.EQ,
+        "until" to BinOp.UNTIL, "downTo" to BinOp.DOWN_TO)
     // `equals` is boxed equality: false for another type; Double.equals compares canonical bits (0.0 != -0.0, NaN == NaN).
     if (n == "equals" && t.isFp && e0.args.size == 1) {
         val a = genExpr(e0.args[0])
@@ -486,6 +487,9 @@ internal fun NativeBackend.method(r: Val, n0: String, e0: CallE): Val {
     }
     // `x.pow(y)` of kotlin.math: `y` may be an Int.
     if (n == "pow" && t.isFp && e0.args.size == 1 && n !in extFuns) return mathCall("pow", t, r, genExpr(e0.args[0]))
+    // `(1..9).step(2)`.
+    if (n == "step" && progKind(t) != null && e0.args.size == 1 && e0.args[0] !is NamedE)
+        return withTemps(listOf(r)) { (x) -> genExpr(BinE(BinOp.STEP, x, e0.args[0], line = line)) }
     // Enum entries compare by position.
     if (n == "compareTo" && isEnumTy(t) && !hasMember(t, n) && e0.args.size == 1) return withTemps(listOf(r)) { (x) ->
         genExpr(BinE(BinOp.MINUS, MemberE(x, "ordinal", false, line = line), MemberE(e0.args[0], "ordinal", false, line = line), line = line)) }
@@ -505,6 +509,11 @@ internal fun NativeBackend.method(r: Val, n0: String, e0: CallE): Val {
         val limit = e0.args.firstOrNull { it is NamedE }?.let { (it as NamedE).e } ?: IntL(0, false, line = line)
         return method(r, "kxSplit", CallE(e0.callee, emptyList(), listOf(CallE(NameE("arrayListOf", line = line), emptyList(), delims, null, line = line), limit), null, line = line))
     }
+    // `trim('x', 'y')`, `trimStart('0')`, `trimEnd(',')`.
+    if (t == Ty.Str && n in TRIMS && "kxTrim" in extFuns && e0.args.isNotEmpty() && e0.lambda == null && e0.args.all { it !is NamedE && probeType(it) == Ty.Char }) {
+        val chars = e0.args.map { strL(it) as E }.reduce { a, b -> BinE(BinOp.PLUS, a, b, line = line) }
+        return method(r, "kxTrim", CallE(e0.callee, emptyList(), listOf(chars, BoolL(n != "trimEnd", line = line), BoolL(n != "trimStart", line = line)), null, line = line))
+    }
     // `list + x`, `list.plus(x)`.
     if ((n == "plus" || n == "minus") && t is Ty.ListTy && e0.args.size == 1 && e0.args[0] !is NamedE && "kxListPlus" in extFuns &&
         extFuns[n]?.any { extMatches(t, it.params[0].type, it.typeParams) } != true) return listOperator(r, t, n, e0.args[0])
@@ -521,7 +530,7 @@ internal fun NativeBackend.method(r: Val, n0: String, e0: CallE): Val {
         return method(r, "kxa${argc}_$n", e0)
     }
     // `first { }`, `any { }`, `joinToString { }`: the library's overload with a predicate or transform (Prelude.COLLECTION_FUNS).
-    if ((t is Ty.ListTy || t is Ty.Cls) && extFuns["kxp_$n"]?.any { extMatches(t, it.params[0].type, it.typeParams) } == true && !hasMember(t, n) && (e0.lambda != null || e0.args.lastOrNull()?.let { a -> (if (a is NamedE) a.e else a).let { it is LambdaE || it is UnE && it.op == UnOp.REF || probeType(it)?.let { x -> fnSig(x) } != null } } == true) &&
+    if ((t is Ty.ListTy || t is Ty.Cls || t == Ty.Str && n in TRIMS) && extFuns["kxp_$n"]?.any { extMatches(t, it.params[0].type, it.typeParams) } == true && !hasMember(t, n) && (e0.lambda != null || e0.args.lastOrNull()?.let { a -> (if (a is NamedE) a.e else a).let { it is LambdaE || it is UnE && it.op == UnOp.REF || probeType(it)?.let { x -> fnSig(x) } != null } } == true) &&
         extFuns[n].orEmpty().all { it.name in compilationContext.libFuns })
         return method(r, "kxp_$n", CallE(e0.callee, e0.typeArgs, e0.args, e0.lambda, line = line))
     // The library's String functions take strings: a Char argument (`s.indexOf(',')`) is passed as a string.
@@ -800,6 +809,8 @@ internal fun NativeBackend.listLambda(r: Val, t: Ty.ListTy, n: String, lam: Bloc
         else -> Val("", Ty.Unit)
     }
 }
+
+private val TRIMS = setOf("trim", "trimStart", "trimEnd")
 
 /** Element kind (I, L, C) of a range built from [a] and [b]. */
 internal fun NativeBackend.rangeKind(a: Ty, b: Ty): String = when {

@@ -51,6 +51,7 @@ Polar Quest / GC status refreshed 2026-12-04 against main `b7013f8` and zgc main
 - Empty `listOf()` / `mutableMapOf()` typed by the expected type.
 - A lambda in result position (`{ a -> { b -> a - b } }`, also under `if`/`when`) typed by the expected function type (golden `nested_lambda_types`).
 - `enumValues<T>()`, `enumEntries<T>()`, `enumValueOf<T>(name)`, also with a reified `T` (golden `enum_functions`).
+- `kotlin.math`: `hypot`, `cbrt`, `expm1`, `ln1p`, `asinh`, `acosh`, `atanh`, `ulp`, `nextUp`, `nextDown`, `withSign`; `trim`/`trimStart`/`trimEnd` with characters or a predicate, `unzip`, `elementAtOrElse`, `step`/`until`/`downTo` called as methods, library functions on an implicit receiver (`xs.apply { removeAll { … } }`) (golden `stdlib_calls`).
 - `x::class` of a value typed by an interface or an open class gives its runtime class (golden `class_of_value`). Not done: such a value that can be of an anonymous class.
 - Sorting: `sorted`, `sortedDescending`, `sortedBy`, `sortedByDescending`, `sortBy`, `sortByDescending`.
 - `when` over a sealed class/interface without `else` (exhaustive `is` branches and object names, smart casts kept).
