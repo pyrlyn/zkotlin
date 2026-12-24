@@ -1094,16 +1094,17 @@ class NativeBackend(internal val prog: Program, internal val genericClasses: Map
                         ?: throw CompileError("line ${f.line}: property '${f.name}' needs an explicit type") }
                 } catch (e: CompileError) { lastErr = e; errs[f] = e; continue }
                 val savedFuncs = funcs.length; val savedLine = line
+                val suspends = f.isSuspend || (c != null && f.name == "invoke" && c.name.startsWith("\$LamS"))
                 val t = try {
-                    beginBody(ci, Ty.Unit); line = f.line
+                    beginBody(ci, Ty.Unit); line = f.line; inCoroutine = suspends
                     f.params.forEachIndexed { i, p -> val l = declare(p.name, params[i], false, false); if (p.ctx) scopes.last().vars["\$ctx\$p${tmpN++}"] = l }
                     genExpr(f.exprBody!!).t
-                } catch (e: CompileError) { lastErr = e; errs[f] = e; null } finally { funcs.setLength(savedFuncs); line = savedLine }
+                } catch (e: CompileError) { lastErr = e; errs[f] = e; null } finally { funcs.setLength(savedFuncs); line = savedLine; inCoroutine = false }
                 if (t == null) continue
                 if (t == Ty.Unit && fieldsPending.isNotEmpty() && !allowUnit) continue
                 line = f.line
                 if (t == Ty.RawPtr || t == Ty.Args) fail("expression-bodied function '${f.name}' needs an explicit return type")
-                val sig = FunSig(f.name, params, t, f.isSuspend || (c != null && f.name == "invoke" && c.name.startsWith("\$LamS")))
+                val sig = FunSig(f.name, params, t, suspends)
                 if (c == null) sigs[f.name] = sig
                 else {
                     c.superClass?.let { s -> methodSigs["$s.${f.name}"]?.let { if (!mayOverride(sig, it)) fail("override of '${f.name}' in ${c.name} changes its signature") } }
