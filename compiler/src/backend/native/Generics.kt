@@ -333,9 +333,15 @@ private fun rewriteStatics(p: Program): Program {
 }
 
 /** Rewrites expressions by [names], which is not asked about a name that a parameter or a local variable hides there. */
-private class ScopedNames(names: (E) -> E?) : Subst(emptyMap()) {
+internal class ScopedNames(names: (E) -> E?) : Subst(emptyMap()) {
     private var hidden: Set<String> = emptySet()
-    override val rw: (E) -> E? = { x -> if (x is NameE && x.n in hidden) null else names(x) }
+    /** Those of [hidden] that hold a value and not a function: `val size = 3; size()` calls the method. */
+    private var values: Set<String> = emptySet()
+    override val rw: (E) -> E? = { x ->
+        val f = (x as? CallE)?.callee
+        if (f is NameE && f.n in values) names(f)?.let { g -> e(CallE(g, x.typeArgs, x.args, x.lambda, line = x.line).also { it.infix = x.infix }) }
+        else if (x is NameE && x.n in hidden) null else names(x)
+    }
 
     override fun fn(f: FunD): FunD {
         val around = hidden
@@ -344,10 +350,18 @@ private class ScopedNames(names: (E) -> E?) : Subst(emptyMap()) {
     }
 
     override fun block(b: Block, declared: String?): Block {
-        val around = hidden
+        val around = hidden; val valuesAround = values
         hidden = around + b.params + listOfNotNull(declared)
-        val stmts = b.stmts.map { st -> s(st).also { if (st is VarS) hidden = hidden + st.name } }
-        hidden = around
+        values = values - b.params.toSet() - listOfNotNull(declared).toSet()
+        val stmts = b.stmts.map { st ->
+            s(st).also {
+                if (st is VarS) {
+                    hidden = hidden + st.name
+                    values = if (st.init is IntL || st.init is StrL || st.init is CharL || st.init is DblL || st.init is BoolL || st.type?.name in VALUE_TYPE_NAMES || st.type?.name == "String") values + st.name else values - st.name
+                }
+            }
+        }
+        hidden = around; values = valuesAround
         return Block(stmts, b.params, b.paramTypes.map { it?.let { t -> ty(t) } })
     }
 }

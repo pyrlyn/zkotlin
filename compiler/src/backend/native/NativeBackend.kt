@@ -1159,9 +1159,11 @@ class NativeBackend(internal val prog: Program, internal val genericClasses: Map
         c.superClass?.let { s ->
             val bd = classDecls.getValue(s)
             val given = c.superArgs!!
-            val args = excArgs(s, if (bd.ctorParams.any { it.vararg }) allArgs(normalize(bd.ctorParams, CallE(NameE(s, line = c.line), emptyList(), given, null, line = c.line))) else given)
+            // Left as written where complete: an exception's own defaults are filled in by `excArgs`.
+            val plain = bd.ctorParams.none { it.vararg } && given.none { it is NamedE } && bd.ctorParams.drop(given.size).none { it.default != null }
+            val args = excArgs(s, if (!plain) allArgs(normalize(bd.ctorParams, CallE(NameE(s, line = c.line), emptyList(), given, null, line = c.line))) else given)
             if (args.size != bd.ctorParams.size) fail("constructor $s expects ${bd.ctorParams.size} arguments")
-            val vals = args.mapIndexed { i, a -> coerce(genExpr(a), resolve(bd.ctorParams[i].type)) }
+            val vals = args.mapIndexed { i, a -> resolve(bd.ctorParams[i].type).let { t -> coerce(argFor(a, t), t) } }
             emit("call void @init.$s(ptr %this${vals.joinToString("") { ", ${it.t.llvm} ${it.v}" }})")
             vals.forEach { releaseIfOwned(it) }
             afterCall()
@@ -4773,7 +4775,7 @@ class NativeBackend(internal val prog: Program, internal val genericClasses: Map
         val lamBody0 = if (!outer) b0 else b0.rewritten ?: run {
             val oc = o!!
             // A receiver lambda's own `this` and its receiver's members are not the enclosing object's.
-            Subst(emptyMap(), { x ->
+            ScopedNames { x ->
                 when {
                     x is NameE && ownRc?.has(x.n) == true -> null
                     x is NameE && ((x.n == "this" && "this" !in pnames) || x.n == "\$self") -> NameE("\$outer")
@@ -4781,11 +4783,11 @@ class NativeBackend(internal val prog: Program, internal val genericClasses: Map
                     x is NameE && x.n !in pnames && x.n !in capNames && x.n in oc.methods -> MemberE(NameE("\$outer"), x.n, false)
                     else -> null
                 }?.also { it.line = x.line }
-            }).block(b0)
+            }.block(b0)
         }.also { b0.rewritten = it }
         if (outer) caps.add("\$outer" to Ty.Cls(o!!.name))
         val lamBody = if (recvNames.isEmpty()) lamBody0 else RecvCaps.map.getOrPut(lamBody0) {
-            Subst(emptyMap(), { x -> if (x is NameE && x.n in recvNames) MemberE(NameE("\$recv"), x.n, false, line = x.line) else null }).block(lamBody0)
+            ScopedNames { x -> if (x is NameE && x.n in recvNames) MemberE(NameE("\$recv"), x.n, false, line = x.line) else null }.block(lamBody0)
         }
         if (recvNames.isNotEmpty()) caps.add("\$recv" to recvL!!.t)
         // `this` of an enclosing extension / receiver lambda used in a plain lambda: captured as `$thisCap`

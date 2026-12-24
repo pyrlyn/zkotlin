@@ -772,13 +772,16 @@ class Parser(toks: List<Tok>) {
         fun hidden(cls: String, f: FunD) = members.getValue(cls).any { m ->
             m.name == f.name && maxOf(arity(m).first, arity(f).first) <= minOf(arity(m).last, arity(f).last) && (f.params.any { it.vararg } || m.params.zip(f.params).none { (a, b) -> apart(a.type, b.type) })
         }
+        // `fun <T> Box<T>.boxed(): Box<Box<T>>`: as a member, every instance of the class would need a bigger one, without end.
+        fun mentions(t: TypeRef, tps: List<String>): Boolean = t.name in tps || t.args.any { mentions(it, tps) }
+        fun nests(t: TypeRef, cls: String, tps: List<String>): Boolean = t.name == cls && t.args.any { a -> a.args.any { mentions(it, tps) } } || t.args.any { nests(it, cls, tps) }
         for (f in funs.filter { it.recv != null }) {
             val recv = f.recv!!
             funs.remove(f)
             val ci = classes.indexOfFirst { it.name == recv.name }
             val cd = if (ci >= 0) classes[ci] else null
             val asMethod: FunD? = when {
-                cd == null -> null
+                cd == null || f.ret?.let { nests(it, cd.name, recv.args.map { a -> a.name }) } == true -> null
                 cd.typeParams.isEmpty() && recv.args.isEmpty() -> FunD(f.name, f.params, f.ret, f.body, f.exprBody, f.line, f.typeParams, isSuspend = f.isSuspend)
                 cd.typeParams.size == recv.args.size && recv.args.all { it.name in f.typeParams && it.args.isEmpty() } && recv.args.map { it.name }.toSet().size == recv.args.size -> {
                     val m = recv.args.mapIndexed { i, a -> a.name to TypeRef(cd.typeParams[i], emptyList(), false) }.toMap()
