@@ -438,6 +438,7 @@ class NativeBackend(internal val prog: Program, internal val genericClasses: Map
     }
 
     internal fun generatePass(): String {
+        arcVtClasses.clear()  // an earlier pass may have generated lambda classes this one does without
         for (c in prog.classes) classes[c.name] = ClassInfo(c.name, emptyList())
         for (i in prog.ifaces) ifaces[i.name] = IfaceInfo(i.name, emptyMap())
         for (i in prog.ifaces) {

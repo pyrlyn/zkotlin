@@ -9,6 +9,8 @@ tests/cycles_through_maps
 tests/delegation_by
 tests/leaks_lambdas_coroutines
 tests/leaks_return_paths
+tests/map_keys
+tests/object_outer_members
 tests/top_level_backing_field
 tests/leaks/borrowed_field_locals
 tests/leaks/cycles
