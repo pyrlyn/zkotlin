@@ -640,7 +640,7 @@ open class CoroutineScope {
     // A child failed (or the body threw): the first failure wins; siblings and the scope's body are cancelled.
     fun fail(e: Throwable) {
         if (failure == null) failure = e
-        for (c in children) c.cancel()
+        cancelChildren()
         val o = owner
         if (o != null) KxSched.poke(o)
     }
@@ -694,6 +694,7 @@ open class CoroutineScope {
         KxSched.wake(d.job)
         return d
     }
+    fun cancelChildren() { for (c in children) c.cancel() }
     suspend fun joinChildren() {
         var i = 0
         while (i < children.size) { children[i].join(); i++ }
@@ -732,15 +733,16 @@ suspend fun <T> coroutineScope(block: suspend CoroutineScope.() -> T): T {
     s.owner = j
     j.scopes.add(s)
     val r = ArrayList<T>()
-    var cancelled = false
+    var cancelled: CancellationException? = null
     try { r.add(block(s)); s.joinChildren() }
-    catch (e: CancellationException) { cancelled = true }
+    catch (e: CancellationException) { cancelled = e; s.cancelChildren() }
     catch (e: Throwable) { s.fail(e) }
     s.joinChildrenQuiet()
     j.scopes.removeAt(j.scopes.size - 1)
     val f = s.failure
     if (f != null) throw f
-    if (cancelled) throw CancellationException("Job was cancelled")
+    val c = cancelled
+    if (c != null) throw c
     return r[0]
 }
 suspend fun <T> supervisorScope(block: suspend CoroutineScope.() -> T): T {
@@ -751,15 +753,16 @@ suspend fun <T> supervisorScope(block: suspend CoroutineScope.() -> T): T {
     if (j.scopes.size > 0) s.handler = j.scopes[j.scopes.size - 1].handler
     j.scopes.add(s)
     val r = ArrayList<T>()
-    var cancelled = false
+    var cancelled: CancellationException? = null
     try { r.add(block(s)); s.joinChildren() }
-    catch (e: CancellationException) { cancelled = true }
+    catch (e: CancellationException) { cancelled = e; s.cancelChildren() }
     catch (e: Throwable) { s.fail(e) }
     s.joinChildrenQuiet()
     j.scopes.removeAt(j.scopes.size - 1)
     val f = s.failure
     if (f != null) throw f
-    if (cancelled) throw CancellationException("Job was cancelled")
+    val c = cancelled
+    if (c != null) throw c
     return r[0]
 }
 class CoroutineExceptionHandler(val handler: (CoroutineContext, Throwable) -> Unit) : CoroutineContext
@@ -936,9 +939,9 @@ class Flow<T>(val run: suspend (FlowCollector<T>) -> Unit) {
 }
 fun <T> flow(block: suspend FlowCollector<T>.() -> Unit): Flow<T> = Flow<T> { c -> block(c) }
 fun <T> flowOf(xs: List<T>): Flow<T> = Flow<T> { c -> for (x in xs) c.emit(x) }
-fun <T, R> Flow<T>.map(f: (T) -> R): Flow<R> { val src = this; return Flow<R> { out -> src.collect { out.emit(f(it)) } } }
-fun <T> Flow<T>.filter(p: (T) -> Boolean): Flow<T> { val src = this; return Flow<T> { out -> src.collect { if (p(it)) out.emit(it) } } }
-fun <T> Flow<T>.onEach(f: (T) -> Unit): Flow<T> { val src = this; return Flow<T> { out -> src.collect { f(it); out.emit(it) } } }
+fun <T, R> Flow<T>.map(f: suspend (T) -> R): Flow<R> { val src = this; return Flow<R> { out -> src.collect { out.emit(f(it)) } } }
+fun <T> Flow<T>.filter(p: suspend (T) -> Boolean): Flow<T> { val src = this; return Flow<T> { out -> src.collect { if (p(it)) out.emit(it) } } }
+fun <T> Flow<T>.onEach(f: suspend (T) -> Unit): Flow<T> { val src = this; return Flow<T> { out -> src.collect { f(it); out.emit(it) } } }
 fun <T> Flow<T>.drop(n: Int): Flow<T> { val src = this; return Flow<T> { out -> var i = 0; src.collect { if (i >= n) out.emit(it); i++ } } }
 fun <T, R> Flow<T>.transform(f: suspend FlowCollector<R>.(T) -> Unit): Flow<R> { val src = this; return Flow<R> { out -> src.collect { f(out, it) } } }
 // take(n): the upstream is stopped with a private exception once n values went through.
@@ -955,7 +958,7 @@ fun <T> Flow<T>.take(n: Int): Flow<T> {
         }
     }
 }
-suspend fun <T, R> Flow<T>.fold(initial: R, f: (R, T) -> R): R { var acc = initial; collect { acc = f(acc, it) }; return acc }
+suspend fun <T, R> Flow<T>.fold(initial: R, f: suspend (R, T) -> R): R { var acc = initial; collect { acc = f(acc, it) }; return acc }
 suspend fun <T> Flow<T>.count(): Int { var n = 0; collect { n++ }; return n }
 suspend fun <T> Flow<T>.first(): T {
     val r = ArrayList<T>()
@@ -963,6 +966,70 @@ suspend fun <T> Flow<T>.first(): T {
     try { collect { r.add(it); throw KxFlowAbort(tag) } } catch (e: KxFlowAbort) { if (e.owner !== tag) throw e }
     if (r.size == 0) throw NoSuchElementException("Expected at least one element")
     return r[0]
+}
+fun <T, R> Flow<T>.flatMapConcat(f: suspend (T) -> Flow<R>): Flow<R> { val src = this; return Flow<R> { out -> src.collect { f(it).collect { out.emit(it) } } } }
+// Up to concurrency inner flows run at once; a channel brings their elements back to the collecting coroutine.
+fun <T, R> Flow<T>.flatMapMerge(concurrency: Int = 16, f: suspend (T) -> Flow<R>): Flow<R> {
+    if (concurrency <= 0) throw IllegalArgumentException("Expected positive concurrency level, but had " + concurrency)
+    val src = this
+    return Flow<R> { out ->
+        coroutineScope {
+            val permits = Channel<Int>(concurrency)
+            val merged = produce<R> {
+                src.collect { x ->
+                    permits.send(0)
+                    launch { f(x).collect { send(it) }; permits.receive() }
+                }
+            }
+            merged.consumeEach { out.emit(it) }
+        }
+    }
+}
+// A new upstream element cancels the inner flow of the previous one.
+fun <T, R> Flow<T>.flatMapLatest(f: suspend (T) -> Flow<R>): Flow<R> {
+    val src = this
+    return Flow<R> { out ->
+        coroutineScope {
+            val latest = produce<R> {
+                var previous: Job? = null
+                src.collect { x ->
+                    val p = previous
+                    if (p != null) { p.cancel(); p.join() }
+                    previous = launch { f(x).collect { send(it) } }
+                }
+            }
+            latest.consumeEach { out.emit(it) }
+        }
+    }
+}
+// Pairs elements by position; the result ends, and the longer flow is cancelled, when the shorter one ends.
+fun <A, B, R> Flow<A>.zip(other: Flow<B>, f: suspend (A, B) -> R): Flow<R> {
+    val src = this
+    return Flow<R> { out ->
+        coroutineScope {
+            val second = produce<B> { other.collect { send(it) } }
+            val it2 = second.iterator()
+            val tag = KxTag()
+            try { src.collect { a -> if (!it2.hasNext()) throw KxFlowAbort(tag); out.emit(f(a, it2.next())) } }
+            catch (e: KxFlowAbort) { if (e.owner !== tag) throw e }
+            second.cancel()
+        }
+    }
+}
+// Emits for every new element of either flow, with the latest element of the other, once both have one.
+fun <A, B, R> Flow<A>.combine(other: Flow<B>, f: suspend (A, B) -> R): Flow<R> {
+    val src = this
+    return Flow<R> { out ->
+        coroutineScope {
+            val lastA = ArrayList<A>()
+            val lastB = ArrayList<B>()
+            val changes = produce<Int> {
+                launch { src.collect { if (lastA.size == 0) lastA.add(it) else lastA[0] = it; send(0) } }
+                launch { other.collect { if (lastB.size == 0) lastB.add(it) else lastB[0] = it; send(0) } }
+            }
+            changes.consumeEach { if (lastA.size > 0 && lastB.size > 0) out.emit(f(lastA[0], lastB[0])) }
+        }
+    }
 }
 fun <T> ReceiveChannel<T>.receiveAsFlow(): Flow<T> { val ch = this; return Flow<T> { out -> ch.kxEach { out.emit(it) } } }
 // ---- withTimeout / withContext / Dispatchers (single-threaded: dispatchers only name the context) ----
