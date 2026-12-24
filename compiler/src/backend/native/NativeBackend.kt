@@ -77,6 +77,20 @@ class NativeBackend(internal val prog: Program, internal val genericClasses: Map
     internal fun br(l: String) { emit("br label %$l"); term = true }
     internal fun condBr(c: String, a: String, b: String) { emit("br i1 $c, label %$a, label %$b"); term = true }
 
+    /**
+     * The byte of a string at [p] as a Char. A byte above 127 is a part of a character and becomes 0xDC00 + byte, a lone surrogate that the
+     * runtime writes back as that byte: text that is taken apart into chars and put together again stays the same.
+     */
+    internal fun strChar(p: String): String = emitT("and i32 ${emitT("sext i8 ${emitT("load i8, ptr $p")} to i32")}, 56575")
+
+    /** `c.code`: the byte itself for a byte of a character ([strChar]). A constant stands for the character that is written. */
+    internal fun charCode(c: Val): Val {
+        if (c.v.toIntOrNull() != null) return Val(c.v, Ty.I32)
+        val byte = emitT("sub i32 ${c.v}, 56320")
+        val high = emitT("icmp ult i32 ${emitT("sub i32 $byte, 128")}, 128")
+        return Val(emitT("select i1 $high, i32 $byte, i32 ${c.v}"), Ty.I32)
+    }
+
     internal fun cstr(s: String): String = strMap.getOrPut(s) {
         val name = "@.s${strMap.size}"
         val bytes = s.encodeToByteArray()
@@ -1831,7 +1845,7 @@ class NativeBackend(internal val prog: Program, internal val genericClasses: Map
             condBr(emitT("icmp slt i64 $i, $n"), lb, le)
             startBlock(lb)
             val e = if (arr != null) emitT("load ${elemT.llvm}, ptr ${emitT("getelementptr ${elemT.llvm}, ptr $data, i64 $i")}${tbElem(elemT.llvm)}")
-            else if (coll.t == Ty.Str) emitT("zext i8 ${emitT("load i8, ptr ${emitT("getelementptr i8, ptr ${coll.v}, i64 $i")}")} to i32")
+            else if (coll.t == Ty.Str) strChar(emitT("getelementptr i8, ptr ${coll.v}, i64 $i"))
             else fromSlot(emitT("call i64 @rt_list_get(ptr ${coll.v}, i64 $i)"), elemT)
             emit("store ${elemT.llvm} $e, ptr ${v.slot}")
             pushLoop(Triple(ls, le, scopes.size))
@@ -1954,7 +1968,7 @@ class NativeBackend(internal val prog: Program, internal val genericClasses: Map
                 val res = when (val rt = r.t) {
                     is Ty.Arr -> Val(emitT("load ${rt.elem.llvm}, ptr ${elemPtr(r, i)}${tbElem(rt.elem.llvm)}"), rt.elem)
                     is Ty.MapTy -> mapGet(r, rt, mapKey(i0, rt), e === nonNullGet).also { releaseIfOwned(i0) }
-                    Ty.Str -> { strIndex(r, i); Val(emitT("zext i8 ${emitT("load i8, ptr ${emitT("getelementptr i8, ptr ${r.v}, i64 ${i.v}")}")} to i32"), Ty.Char) }
+                    Ty.Str -> { strIndex(r, i); Val(strChar(emitT("getelementptr i8, ptr ${r.v}, i64 ${i.v}")), Ty.Char) }
                     is Ty.ListTy -> { listIdx(r, i); Val(fromSlot(emitT("call i64 @rt_list_get(ptr ${r.v}, i64 ${i.v})"), rt.elem), rt.elem) }
                     Ty.Args -> indexArgv(i)
                     else -> fail("cannot index ${r.t}")
@@ -2605,7 +2619,7 @@ class NativeBackend(internal val prog: Program, internal val genericClasses: Map
                 else -> fail("unknown property $n")
             }
             Ty.SB -> if (n == "length") Val(emitT("trunc i64 ${emitT("call i64 @rt_sb_len(ptr ${r.v})")} to i32"), Ty.I32) else property(sbText(r), n)
-            Ty.Char -> if (n == "code") Val(r.v, Ty.I32) else fail("unknown property $n")
+            Ty.Char -> if (n == "code") charCode(r) else fail("unknown property $n")
             Ty.Args -> if (n == "size") Val(emitT("sub i32 ${emitT("load i32, ptr @rt_argc")}, 1"), Ty.I32) else fail("unknown property $n")
             Ty.Str -> if (n == "length") Val(emitT("trunc i64 ${libcCall("strlen", listOf(r.v))} to i32"), Ty.I32) else fail("unknown property $n")
             else -> fail("unknown property ${r.t}.$n")

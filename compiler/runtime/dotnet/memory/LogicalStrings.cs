@@ -129,7 +129,8 @@ public sealed partial class LogicalMemory
     static int EncodeChar(int c, Span<byte> bytes)
     {
         if (c < 0 || c > 0xffff) throw new ArgumentOutOfRangeException(nameof(c));
-        if (c < 0x80) { bytes[0] = (byte)c; return 1; }
+        // 0xDC80..0xDCFF is one byte of a character, as indexing a string gives it.
+        if (c < 0x80 || (c & 0xff80) == 0xdc80) { bytes[0] = (byte)c; return 1; }
         if (c < 0x800) {
             bytes[0] = (byte)(0xc0 | c >> 6); bytes[1] = (byte)(0x80 | (c & 63)); return 2;
         }

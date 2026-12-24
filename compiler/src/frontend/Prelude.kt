@@ -808,7 +808,7 @@ fun String.takeLast(n: Int): String = substring(length - kxCount(n), length)
 fun String.dropLast(n: Int): String = substring(0, length - kxCount(n))
 fun String.takeWhile(predicate: (Char) -> Boolean): String { var i = 0; while (i < length && predicate(this[i])) i++; return substring(0, i) }
 fun String.dropWhile(predicate: (Char) -> Boolean): String { var i = 0; while (i < length && predicate(this[i])) i++; return substring(i, length) }
-fun String.reversed(): String { val sb = StringBuilder(); var i = length - 1; while (i >= 0) { sb.append(this[i]); i-- }; return sb.toString() }
+fun String.reversed(): String = kxReversed(this)
 fun String.chunked(size: Int): ArrayList<String> { if (size <= 0) throw IllegalArgumentException("size " + size + " must be greater than zero."); val r = ArrayList<String>(); var i = 0; while (i < length) { r.add(substring(i, if (i + size < length) i + size else length)); i += size }; return r }
 fun <K, V> HashMap<K, V>.filter(predicate: (MapEntry__<K, V>) -> Boolean): HashMap<K, V> { val m = HashMap<K, V>(); for ((k, v) in this) if (predicate(MapEntry__(k, v))) m.put(k, v); return m }
 fun <K, V> HashMap<K, V>.filterNot(predicate: (MapEntry__<K, V>) -> Boolean): HashMap<K, V> { val m = HashMap<K, V>(); for ((k, v) in this) if (!predicate(MapEntry__(k, v))) m.put(k, v); return m }
@@ -1135,6 +1135,18 @@ fun String.substring(startIndex: Int, endIndex: Int = this.length): String {
     val sb = StringBuilder()
     var i = startIndex
     while (i < endIndex) { sb.append(this[i]); i++ }
+    return sb.toString()
+}
+fun kxReversed(s: String): String {
+    val sb = StringBuilder(); var end = s.length
+    while (end > 0) {
+        var from = end - 1
+        // The continuation bytes of a character of several bytes keep their order.
+        while (from > 0 && s[from] >= '\uDC80' && s[from] < '\uDCC0') from--
+        var i = from
+        while (i < end) { sb.append(s[i]); i++ }
+        end = from
+    }
     return sb.toString()
 }
 var kt_parseOk = false
@@ -1826,7 +1838,7 @@ operator fun StringBuilder.set(index: Int, value: Char) {
     replace(index, index + 1, value.toString())
 }
 fun StringBuilder.setCharAt(index: Int, value: Char) { set(index, value) }
-fun StringBuilder.reverse(): StringBuilder { val s = toString(); setLength(0); var i = s.length - 1; while (i >= 0) { append(s[i]); i-- }; return this }
+fun StringBuilder.reverse(): StringBuilder { val s = kxReversed(toString()); setLength(0); append(s); return this }
 """
 
 /** Thrown by a `return` that leaves a lambda compiled to a class and caught by the function it returns from; no `catch` of the program sees it. */

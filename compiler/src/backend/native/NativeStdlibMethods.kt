@@ -610,7 +610,7 @@ internal fun NativeBackend.method(r: Val, n0: String, e0: CallE): Val {
             val v = if (t is Ty.Cls) callMethod(r, classes.getValue(t.name), n, e) else callIface(r, ifaces.getValue((t as Ty.Iface).name), n, e)
             releaseIfOwned(r); return v
         }
-        t == Ty.Char && (n == "toInt" || n == "code") -> Val(r.v, Ty.I32)
+        t == Ty.Char && (n == "toInt" || n == "code") -> charCode(r)
         t.isInt && n == "toChar" -> Val(emitT("and i32 ${coerce(r, Ty.I32).v}, 65535"), Ty.Char)
         t == Ty.SB && n == "append" -> {
             withPendingTemp(r) {

@@ -224,6 +224,11 @@ Check(m.StringLength(invalid) == 3 && m.StringHash(invalid) == 55296, "surrogate
 Check(m.ReadI8(invalid) == 0xed && m.ReadI8(m.Offset(invalid, 1)) == 0xa0 &&
     m.ReadI8(m.Offset(invalid, 2)) == 0x80, "native raw surrogate bytes");
 m.ReleaseString(invalid);
+builder = m.BuilderNew();
+m.BuilderChar(builder, 0xdcc3); m.BuilderChar(builder, 0xdca9);
+long rejoined = m.BuilderDone(builder);
+Check(m.StringLength(rejoined) == 2 && m.StringHash(rejoined) == 0xe9, "bytes of a character are written back as they were");
+m.ReleaseString(rejoined);
 Throws<InvalidOperationException>(() => m.BuilderLength(builder), "done consumed builder");
 Check(m.LiveAllocations == 2, "string roots released except globals");
 
