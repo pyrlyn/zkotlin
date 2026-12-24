@@ -1,0 +1,56 @@
+send 1
+send 2
+got 1
+got 2
+send 3
+send 4
+got 3
+got 4
+send 5
+closing
+got 5
+s 1
+s 2
+s 3
+r0 1
+r0 3
+r1 2
+s 4
+s 5
+r0 4
+r1 5
+make 1
+make 2
+use 1
+use 2
+make 3
+make 4
+use 3
+use 4
+make 1
+make 2
+use 1
+make 3
+use 2
+use 3
+cancelled
+got 9
+emit 1
+emit 2
+col 1
+col 2
+emit 3
+col 3
+false false
+1 2 null
+a
+sent
+sent
+b
+true true null
+why
+1a 2a 3a 3b 4b 
+[1a, 2b, 3b]
+[]
+b fails
+1a

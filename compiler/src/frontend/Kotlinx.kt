@@ -942,6 +942,7 @@ interface ReceiveChannel<T> {
     val isClosedForReceive: Boolean
     suspend fun receive(): T
     suspend fun receiveCatching(): ChannelResult<T>
+    fun tryReceive(): ChannelResult<T>
     suspend fun consumeEach(f: suspend (T) -> Unit)
     suspend fun kxEach(f: suspend (T) -> Unit)
     fun cancel()
@@ -956,10 +957,11 @@ class Channel<T>(requested: Int = RENDEZVOUS) : SendChannel<T>, ReceiveChannel<T
     }
     val capacity: Int = if (requested == BUFFERED) 64 else requested
     val buf = ArrayList<T>()
-    val receivers = ArrayList<Job>()
+    // Coroutines suspended in a receive, in the order they came; an element goes straight to the first one.
+    val takers = ArrayList<KxTaker<T>>()
     val senders = ArrayList<Job>()
-    // Receivers suspended in receive(), and selects suspended with an onReceive or onSend clause for this channel.
-    var waiting = 0
+    // Selects suspended with an onReceive or onSend clause for this channel.
+    val receivers = ArrayList<Job>()
     val offers = ArrayList<KxOffer<T>>()
     val sendSelectors = ArrayList<Job>()
     var sent = 0L
@@ -972,10 +974,22 @@ class Channel<T>(requested: Int = RENDEZVOUS) : SendChannel<T>, ReceiveChannel<T
     override val isClosedForSend: Boolean get() = closed
     override val isEmpty: Boolean get() = buf.size == 0
     override val isClosedForReceive: Boolean get() = closed && buf.size == 0
+    // Whether a receiver waits; one that was cancelled is still in the list until it runs, and gets nothing.
+    private fun awaited(): Boolean {
+        while (takers.size > 0 && takers[0].job.cancelling()) takers.removeAt(0)
+        return takers.size > 0
+    }
     private fun put(x: T) {
+        sent++
+        if (awaited()) {
+            val t = takers.removeAt(0)
+            t.held.add(x)
+            received++
+            KxSched.wake(t.job)
+            return
+        }
         // Conflated: an element nobody received yet is replaced by the newer one.
         if (capacity == CONFLATED && buf.size > 0) buf[0] = x else buf.add(x)
-        sent++
         KxSched.wakeAll(receivers)
     }
     private fun closedError(message: String): Throwable {
@@ -984,6 +998,7 @@ class Channel<T>(requested: Int = RENDEZVOUS) : SendChannel<T>, ReceiveChannel<T
     }
     override suspend fun send(x: T) {
         if (closed) throw closedError("Channel was closed")
+        if (kxTrySend(x, null)) return
         while (capacity > 0 && buf.size >= capacity) {
             senders.add(KxSched.me()); kxSuspend()
             if (cancelled) throw closedError("Channel was closed")
@@ -1008,10 +1023,10 @@ class Channel<T>(requested: Int = RENDEZVOUS) : SendChannel<T>, ReceiveChannel<T
     }
     // Whether an element can go through without suspending: into the buffer, or to a receiver that already waits.
     fun kxCanSend(sel: KxSelect?): Boolean =
-        !closed && (capacity < 0 || buf.size < capacity || (capacity == 0 && (waiting > buf.size || (buf.size == 0 && offerFor(sel) != null))))
+        !closed && (capacity < 0 || buf.size < capacity || (capacity == 0 && (awaited() || (buf.size == 0 && offerFor(sel) != null))))
     fun kxTrySend(x: T, sel: KxSelect?): Boolean {
         if (!kxCanSend(sel)) return false
-        val o = if (capacity == 0 && waiting <= buf.size) offerFor(sel) else null
+        val o = if (capacity == 0 && !awaited()) offerFor(sel) else null
         if (o == null) { put(x); return true }
         // The waiting select is decided here, so none of its other clauses can win once the element is sent.
         o.held.add(x)
@@ -1021,23 +1036,27 @@ class Channel<T>(requested: Int = RENDEZVOUS) : SendChannel<T>, ReceiveChannel<T
         KxSched.wake(o.sel.job)
         return true
     }
-    // Waits for an element; false when the channel is closed and drained, or its close cause is thrown.
-    suspend fun kxAwait(): Boolean {
-        if (kxAwaitOrClosed()) return true
+    // Waits for an element and puts it into held; false when the channel is closed and drained, or its close cause is thrown.
+    suspend fun kxNext(held: ArrayList<T>): Boolean {
+        if (kxNextOrClosed(held)) return true
         val c = closeCause
         if (c != null) throw c
         return false
     }
-    suspend fun kxAwaitOrClosed(): Boolean {
-        while (buf.size == 0) {
-            if (closed) return false
-            receivers.add(KxSched.me())
-            waiting++
-            KxSched.wakeAll(sendSelectors)
-            try { kxSuspend() } finally { waiting-- }
+    suspend fun kxNextOrClosed(held: ArrayList<T>): Boolean {
+        if (buf.size > 0) { held.add(kxTake()); return true }
+        if (closed) return false
+        val t = KxTaker<T>(KxSched.me(), held)
+        takers.add(t)
+        KxSched.wakeAll(sendSelectors)
+        try { while (held.size == 0 && !closed) kxSuspend() }
+        finally {
+            var i = takers.size - 1
+            while (i >= 0) { if (takers[i] === t) takers.removeAt(i); i-- }
         }
-        return true
+        return held.size > 0
     }
+    private fun wakeTakers() { for (t in takers) KxSched.wake(t.job) }
     fun kxTake(): T {
         received++
         KxSched.wakeAll(senders)
@@ -1045,13 +1064,19 @@ class Channel<T>(requested: Int = RENDEZVOUS) : SendChannel<T>, ReceiveChannel<T
         return buf.removeAt(0)
     }
     override suspend fun receive(): T {
-        if (!kxAwait()) throw ClosedReceiveChannelException("Channel was closed")
-        return kxTake()
+        val held = ArrayList<T>()
+        if (!kxNext(held)) throw ClosedReceiveChannelException("Channel was closed")
+        return held[0]
     }
     // Only a closed channel gives a failed result: cancelling the receiver still throws.
     override suspend fun receiveCatching(): ChannelResult<T> {
         val held = ArrayList<T>()
-        if (!kxAwaitOrClosed()) return ChannelResult<T>(held, true, closeCause)
+        if (!kxNextOrClosed(held)) return ChannelResult<T>(held, true, closeCause)
+        return ChannelResult<T>(held, false, null)
+    }
+    override fun tryReceive(): ChannelResult<T> {
+        val held = ArrayList<T>()
+        if (buf.size == 0) return ChannelResult<T>(held, closed, if (closed) closeCause else null)
         held.add(kxTake())
         return ChannelResult<T>(held, false, null)
     }
@@ -1059,6 +1084,7 @@ class Channel<T>(requested: Int = RENDEZVOUS) : SendChannel<T>, ReceiveChannel<T
         if (closed) return false
         closed = true
         closeCause = cause
+        wakeTakers()
         KxSched.wakeAll(receivers)
         KxSched.wakeAll(sendSelectors)
         return true
@@ -1067,9 +1093,10 @@ class Channel<T>(requested: Int = RENDEZVOUS) : SendChannel<T>, ReceiveChannel<T
     override fun cancel() {
         if (cancelled) return
         cancelled = true
-        if (!closed) closeCause = CancellationException("Channel was cancelled")
+        if (!closed) closeCause = CancellationException(if (producer != null) "ProducerCoroutine was cancelled" else "Channel was cancelled")
         closed = true
         while (buf.size > 0) buf.removeAt(buf.size - 1)
+        wakeTakers()
         KxSched.wakeAll(receivers)
         KxSched.wakeAll(senders)
         KxSched.wakeAll(sendSelectors)
@@ -1077,19 +1104,19 @@ class Channel<T>(requested: Int = RENDEZVOUS) : SendChannel<T>, ReceiveChannel<T
         producer = null
         if (p != null) p.cancel()
     }
-    override suspend fun kxEach(f: suspend (T) -> Unit) { while (kxAwait()) f(kxTake()) }
+    override suspend fun kxEach(f: suspend (T) -> Unit) { val held = ArrayList<T>(); while (kxNext(held)) f(held.removeAt(0)) }
     // A failing action cancels the channel, so its producer does not wait for a receiver that is gone.
     override suspend fun consumeEach(f: suspend (T) -> Unit) {
         try { kxEach(f) } catch (e: Throwable) { cancel(); throw e }
     }
     override operator fun iterator(): ChannelIterator<T> = ChannelIterator<T>(this)
 }
+class KxTaker<T>(val job: Job, val held: ArrayList<T>)
 // `for (x in channel)`: hasNext() suspends until there is an element and holds it for next().
 class ChannelIterator<T>(val channel: Channel<T>) {
     val held = ArrayList<T>()
     suspend operator fun hasNext(): Boolean {
-        if (held.size == 0 && channel.kxAwait()) held.add(channel.kxTake())
-        return held.size > 0
+        return held.size > 0 || channel.kxNext(held)
     }
     operator fun next(): T = held.removeAt(0)
 }
@@ -1212,7 +1239,7 @@ suspend fun <R> kxSelect(b: SelectBuilder<R>): R {
     }
 }
 class FlowCollector<T>(val sink: suspend (T) -> Unit) { suspend fun emit(x: T) { sink(x) } }
-class Flow<T>(val run: suspend (FlowCollector<T>) -> Unit) {
+open class Flow<T>(val run: suspend (FlowCollector<T>) -> Unit) {
     suspend fun collect(f: suspend (T) -> Unit) { run(FlowCollector<T>(f)) }
     suspend fun toList(): List<T> { val r = ArrayList<T>(); collect { r.add(it) }; return r }
 }
@@ -1303,11 +1330,28 @@ fun <A, B, R> Flow<A>.combine(other: Flow<B>, f: suspend (A, B) -> R): Flow<R> {
         coroutineScope {
             val lastA = ArrayList<A>()
             val lastB = ArrayList<B>()
-            val changes = produce<Int> {
-                launch { src.collect { if (lastA.size == 0) lastA.add(it) else lastA[0] = it; send(0) } }
-                launch { other.collect { if (lastB.size == 0) lastB.add(it) else lastB[0] = it; send(0) } }
+            val newA = ArrayList<A>()
+            val newB = ArrayList<B>()
+            val changes = produce<Int>(capacity = 2) {
+                launch { src.collect { newA.add(it); send(0); yield() } }
+                launch { other.collect { newB.add(it); send(1); yield() } }
             }
-            changes.consumeEach { if (lastA.size > 0 && lastB.size > 0) out.emit(f(lastA[0], lastB[0])) }
+            // As kotlinx.coroutines does: changes that arrive together, at most one of each flow, make one value.
+            var change = changes.receiveCatching()
+            while (change.isSuccess) {
+                var a = false
+                var b = false
+                while (change.isSuccess) {
+                    val first = change.getOrThrow() == 0
+                    if (first) { val x = newA.removeAt(0); if (lastA.size == 0) lastA.add(x) else lastA[0] = x }
+                    else { val x = newB.removeAt(0); if (lastB.size == 0) lastB.add(x) else lastB[0] = x }
+                    if (if (first) a else b) break
+                    if (first) a = true else b = true
+                    change = changes.tryReceive()
+                }
+                if (lastA.size > 0 && lastB.size > 0) out.emit(f(lastA[0], lastB[0]))
+                change = changes.receiveCatching()
+            }
         }
     }
 }
@@ -1449,6 +1493,125 @@ fun <R, T> (suspend R.() -> T).createCoroutine(receiver: R, completion: Continua
     val g: suspend () -> T = { f(receiver) }
     return g.createCoroutine(completion)
 }
+"""
+
+/** Flow operators beyond the core ones above, and `StateFlow`: only for programs that import `kotlinx.coroutines.flow`. */
+val FLOW_USE = Regex("""\bkotlinx\.coroutines\.flow\b""")
+val KOTLINX_FLOW = """
+suspend fun Job.cancelAndJoin() { cancel(); join() }
+fun <T> emptyFlow(): Flow<T> = Flow<T> { }
+fun <T> channelFlow(block: suspend ProducerScope<T>.() -> Unit): Flow<T> = Flow<T> { out -> coroutineScope { produce<T>(block = block).consumeEach { out.emit(it) } } }
+suspend fun <T> FlowCollector<T>.emitAll(flow: Flow<T>) { flow.collect { emit(it) } }
+fun <T> Flow<T>.launchIn(scope: CoroutineScope): Job { val src = this; return scope.launch { src.collect { } } }
+// Handles what the flow above it throws: not what the collector below throws, nor the cancellation of the job itself.
+fun <T> Flow<T>.catch(action: suspend FlowCollector<T>.(Throwable) -> Unit): Flow<T> {
+    val src = this
+    return Flow<T> { out ->
+        var below: Throwable? = null
+        var caught: Throwable? = null
+        try { src.collect { try { out.emit(it) } catch (e: Throwable) { below = e; throw e } } }
+        catch (e: Throwable) { if (e === below || KxSched.me().cancelling()) throw e; caught = e }
+        val c = caught
+        if (c != null) action(out, c)
+    }
+}
+fun <T> Flow<T>.onStart(action: suspend FlowCollector<T>.() -> Unit): Flow<T> { val src = this; return Flow<T> { out -> action(out); src.collect { out.emit(it) } } }
+fun <T> Flow<T>.onCompletion(action: suspend FlowCollector<T>.(Throwable?) -> Unit): Flow<T> {
+    val src = this
+    return Flow<T> { out ->
+        try { src.collect { out.emit(it) } } catch (e: Throwable) { action(FlowCollector<T> { throw e }, e); throw e }
+        action(out, null)
+    }
+}
+fun <T> Flow<T>.onEmpty(action: suspend FlowCollector<T>.() -> Unit): Flow<T> { val src = this; return Flow<T> { out -> var empty = true; src.collect { empty = false; out.emit(it) }; if (empty) action(out) } }
+fun <T> Flow<T>.retry(retries: Long = 9223372036854775807L, predicate: suspend (Throwable) -> Boolean = { true }): Flow<T> {
+    val src = this
+    return Flow<T> { out ->
+        var left = retries
+        var again = true
+        while (again) {
+            again = false
+            var below: Throwable? = null
+            try { src.collect { try { out.emit(it) } catch (e: Throwable) { below = e; throw e } } }
+            catch (e: Throwable) { if (e === below || left <= 0L || KxSched.me().cancelling() || !predicate(e)) throw e; left--; again = true }
+        }
+    }
+}
+fun <T> Flow<T>.filterNot(predicate: suspend (T) -> Boolean): Flow<T> { val src = this; return Flow<T> { out -> src.collect { if (!predicate(it)) out.emit(it) } } }
+fun <T, R> Flow<T>.mapNotNull(transform: suspend (T) -> R?): Flow<R> { val src = this; return Flow<R> { out -> src.collect { val r = transform(it); if (r != null) out.emit(r) } } }
+fun <T> Flow<T>.takeWhile(predicate: suspend (T) -> Boolean): Flow<T> {
+    val src = this
+    return Flow<T> { out ->
+        val tag = KxTag()
+        try { src.collect { if (predicate(it)) out.emit(it) else throw KxFlowAbort(tag) } } catch (e: KxFlowAbort) { if (e.owner !== tag) throw e }
+    }
+}
+fun <T> Flow<T>.dropWhile(predicate: suspend (T) -> Boolean): Flow<T> { val src = this; return Flow<T> { out -> var on = false; src.collect { if (!on && !predicate(it)) on = true; if (on) out.emit(it) } } }
+fun <T> Flow<T>.withIndex(): Flow<IndexedValue<T>> { val src = this; return Flow<IndexedValue<T>> { out -> var i = 0; src.collect { out.emit(IndexedValue<T>(i, it)); i++ } } }
+fun <T, R> Flow<T>.scan(initial: R, operation: suspend (R, T) -> R): Flow<R> { val src = this; return Flow<R> { out -> var acc = initial; out.emit(acc); src.collect { acc = operation(acc, it); out.emit(acc) } } }
+fun <T, R> Flow<T>.runningFold(initial: R, operation: suspend (R, T) -> R): Flow<R> = scan(initial, operation)
+fun <T> Flow<T>.distinctUntilChanged(): Flow<T> { val src = this; return Flow<T> { out -> val last = ArrayList<T>(); src.collect { if (last.size == 0) { last.add(it); out.emit(it) } else if (last[0] != it) { last[0] = it; out.emit(it) } } } }
+fun <T, K> Flow<T>.distinctUntilChangedBy(keySelector: (T) -> K): Flow<T> { val src = this; return Flow<T> { out -> val last = ArrayList<K>(); src.collect { val k = keySelector(it); if (last.size == 0) { last.add(k); out.emit(it) } else if (last[0] != k) { last[0] = k; out.emit(it) } } } }
+// Everything runs on one thread: a dispatcher changes nothing.
+fun <T> Flow<T>.flowOn(context: CoroutineContext): Flow<T> = this
+// The flow runs in a coroutine of its own, up to capacity elements ahead of the collector.
+fun <T> Flow<T>.buffer(capacity: Int = 64): Flow<T> { val src = this; return Flow<T> { out -> coroutineScope { produce<T>(capacity = capacity) { src.collect { send(it) } }.consumeEach { out.emit(it) } } } }
+fun <T> Flow<T>.conflate(): Flow<T> = buffer(-1)
+fun <T, R> Flow<T>.mapLatest(transform: suspend (T) -> R): Flow<R> = flatMapLatest { x -> flow<R> { emit(transform(x)) } }
+suspend fun <T> Flow<T>.collectLatest(action: suspend (T) -> Unit) { flatMapLatest { x -> flow<Int> { action(x) } }.collect { } }
+suspend fun <T> Flow<T>.collectIndexed(action: suspend (Int, T) -> Unit) { var i = 0; collect { action(i, it); i++ } }
+suspend fun <T> Flow<T>.reduce(operation: suspend (T, T) -> T): T {
+    val acc = ArrayList<T>()
+    collect { if (acc.size == 0) acc.add(it) else acc[0] = operation(acc[0], it) }
+    if (acc.size == 0) throw NoSuchElementException("Empty flow can't be reduced")
+    return acc[0]
+}
+suspend fun <T> Flow<T>.kxa1_first(predicate: suspend (T) -> Boolean): T = filter(predicate).first()
+suspend fun <T> Flow<T>.kxa1_firstOrNull(predicate: suspend (T) -> Boolean): T? = filter(predicate).firstOrNull()
+suspend fun <T> Flow<T>.kxa1_count(predicate: suspend (T) -> Boolean): Int = filter(predicate).count()
+suspend fun <T> Flow<T>.firstOrNull(): T? { val r = take(1).toList(); return if (r.size == 0) null else r[0] }
+suspend fun <T> Flow<T>.last(): T { val r = ArrayList<T>(); collect { if (r.size == 0) r.add(it) else r[0] = it }; if (r.size == 0) throw NoSuchElementException("Expected at least one element"); return r[0] }
+suspend fun <T> Flow<T>.lastOrNull(): T? { val r = ArrayList<T>(); collect { if (r.size == 0) r.add(it) else r[0] = it }; return if (r.size == 0) null else r[0] }
+suspend fun <T> Flow<T>.single(): T {
+    val r = ArrayList<T>()
+    collect { if (r.size > 0) throw IllegalArgumentException("Flow has more than one element"); r.add(it) }
+    if (r.size == 0) throw NoSuchElementException("Flow is empty")
+    return r[0]
+}
+// ---- StateFlow: a value and the collectors waiting for another one ----
+class KxState<T>(var value: T) {
+    val waiting = ArrayList<Job>()
+    fun put(x: T) { if (x != value) { value = x; KxSched.wakeAll(waiting) } }
+    // A slow collector sees the latest value only, and never the same one twice in a row.
+    suspend fun follow(out: FlowCollector<T>) {
+        val seen = ArrayList<T>()
+        val me = KxSched.me()
+        while (true) {
+            val x = value
+            if (seen.size == 0) { seen.add(x); out.emit(x) }
+            else if (seen[0] != x) { seen[0] = x; out.emit(x) }
+            else { waiting.add(me); try { kxSuspend() } finally { kxForget(waiting, me) } }
+        }
+    }
+}
+open class StateFlow<T>(val kxState: KxState<T>) : Flow<T>({ out: FlowCollector<T> -> kxState.follow(out) }) { open val value: T get() = kxState.value }
+class MutableStateFlow<T>(initial: T) : StateFlow<T>(KxState<T>(initial)) {
+    override var value: T
+        get() = kxState.value
+        set(x) { kxState.put(x) }
+    fun compareAndSet(expect: T, update: T): Boolean { if (kxState.value != expect) return false; kxState.put(update); return true }
+    suspend fun emit(value: T) { kxState.put(value) }
+    fun tryEmit(value: T): Boolean { kxState.put(value); return true }
+    fun update(function: (T) -> T) { kxState.put(function(kxState.value)) }
+    fun updateAndGet(function: (T) -> T): T { kxState.put(function(kxState.value)); return kxState.value }
+    fun getAndUpdate(function: (T) -> T): T { val old = kxState.value; kxState.put(function(old)); return old }
+    fun asStateFlow(): StateFlow<T> = this
+}
+"""
+
+/** Apart from [KOTLINX_FLOW]: it needs the sets of the library. */
+val KOTLINX_FLOW_SET = """
+suspend fun <T> Flow<T>.toSet(): Set<T> = toList().toSet()
 """
 
 /** `kotlinx.coroutines.sync`, on the scheduler of [KOTLINX_COROUTINES]. */

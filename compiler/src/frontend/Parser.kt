@@ -763,7 +763,7 @@ class Parser(toks: List<Tok>) {
             f.exprBody?.let { sub.e(it) }, f.line, f.typeParams, recv, isSuspend = f.isSuspend)
     }
 
-    private fun resolveExtensions(funs: MutableList<FunD>, classes: MutableList<ClassD>) {
+    private fun resolveExtensions(funs: MutableList<FunD>, classes: MutableList<ClassD>, library: Boolean) {
         // A member wins over an extension it can be called instead of; one that takes other arguments is an overload.
         val members = classes.associate { it.name to it.methods }
         fun arity(f: FunD) = f.params.count { it.default == null && !it.vararg }..(if (f.params.any { it.vararg }) Int.MAX_VALUE else f.params.size)
@@ -780,8 +780,9 @@ class Parser(toks: List<Tok>) {
             funs.remove(f)
             val ci = classes.indexOfFirst { it.name == recv.name }
             val cd = if (ci >= 0) classes[ci] else null
+            // The operators of `Flow` are many: as functions, only those a program calls are compiled.
             val asMethod: FunD? = when {
-                cd == null || f.ret?.let { nests(it, cd.name, recv.args.map { a -> a.name }) } == true -> null
+                cd == null || library && cd.name == "Flow" || f.ret?.let { nests(it, cd.name, recv.args.map { a -> a.name }) } == true -> null
                 cd.typeParams.isEmpty() && recv.args.isEmpty() -> FunD(f.name, f.params, f.ret, f.body, f.exprBody, f.line, f.typeParams, isSuspend = f.isSuspend)
                 cd.typeParams.size == recv.args.size && recv.args.all { it.name in f.typeParams && it.args.isEmpty() } && recv.args.map { it.name }.toSet().size == recv.args.size -> {
                     val m = recv.args.mapIndexed { i, a -> a.name to TypeRef(cd.typeParams[i], emptyList(), false) }.toMap()
@@ -883,7 +884,7 @@ class Parser(toks: List<Tok>) {
         for (i in classes.indices) classes[i] = readProperties(classes[i])
         liftLocals(funs, classes, ifaces, globals)
         resolveNested(funs, classes, ifaces, globals)
-        resolveExtensions(funs, classes)
+        resolveExtensions(funs, classes, library)
         renameMethodOverloads(library, classes, ifaces, { n -> ifaceSupers[n].orEmpty().map { it to ifaceSuperRefs[n]?.get(it).orEmpty() } }, ifaceDefaults) { old, new -> defaultOwner[old]?.let { defaultOwner[new] = it } }
         flattenIfaces(classes, ifaces)
         implementIfaceProps(classes, ifaces)
