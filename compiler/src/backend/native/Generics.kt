@@ -10,15 +10,19 @@ package zkotlin
 /** Overloaded top-level functions: source name -> renamed declarations (`f$ov0`, ...), resolved per call by the backend. */
 object Overloads { val map get() = compilationContext.overloads }
 
-/** Renames non-generic top-level overloads apart (`main` and extension functions are left alone). */
+/** Renames top-level overloads apart (`main` is left alone). */
 fun renameOverloads(p: Program): Program {
     Overloads.map.clear()
-    val groups = p.funs.groupBy { it.name }.filter { (n, fs) -> fs.size > 1 && n != "main" && !n.startsWith("ext$") && fs.all { it.typeParams.isEmpty() } }
+    val groups = p.funs.groupBy { it.name }.filter { (n, fs) -> fs.size > 1 && n != "main" }
     if (groups.isEmpty()) return p
     val renamed = HashMap<FunD, FunD>()
     for ((n, fs) in groups) {
-        val nfs = fs.mapIndexed { i, f -> FunD("$n\$ov$i", f.params, f.ret, f.body, f.exprBody, f.line, f.typeParams, f.recv, isSuspend = f.isSuspend).also { renamed[f] = it } }
-        Overloads.map[n] = nfs
+        // Not generic with one signature: local functions of different blocks.
+        if (fs.filter { it.typeParams.isNotEmpty() }.let { g -> g.map { signature(it) }.toSet().size < g.size }) throw CompileError("overloads that differ only in type parameter bounds are not supported: ${n.substringAfterLast('$')}")
+        // Extensions are found by receiver and source name (NativeBackend.extFuns), so they need no entry in the map.
+        val ext = n.startsWith("ext$")
+        val nfs = fs.mapIndexed { i, f -> FunD(if (!ext) "$n\$ov$i" else if (i == 0) n else "$n$METHOD_OVERLOAD$i", f.params, f.ret, f.body, f.exprBody, f.line, f.typeParams, f.recv, isSuspend = f.isSuspend).also { renamed[f] = it } }
+        if (!ext) Overloads.map[n] = nfs
     }
     return Program(p.funs.map { renamed[it] ?: it }, p.classes, p.ifaces, p.globals, p.companions)
 }

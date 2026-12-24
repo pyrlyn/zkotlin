@@ -200,7 +200,7 @@ internal fun NativeBackend.isData(t: Ty) = t is Ty.Cls && "\$equals" in classes.
 /** Generated members (`copy`, default `equals`/`hashCode`/`toString`) and built-in `hashCode`/`componentN`; null if not one. */
 internal fun NativeBackend.dataMethod(r: Val, n: String, e: CallE): Val? {
     val t = r.t
-    if (t is Ty.Cls && !hasMember(t, n)) {
+    if (t is Ty.Cls && (!hasMember(t, n) || isGeneratedCopy(t, n, e))) {
         when (n) {
             "copy" -> if (isData(t)) {
                 val cd = classDecls.getValue(t.name)
@@ -347,7 +347,8 @@ private fun NativeBackend.hashOrZero(v: Val, e: CallE): String {
     return emitT("phi i32 [ 0, %$from ], [ $x, %$fromN ]")
 }
 
-internal fun NativeBackend.method(r: Val, n: String, e0: CallE): Val {
+internal fun NativeBackend.method(r: Val, n0: String, e0: CallE): Val {
+    val n = methodName(r.t, n0, e0)
     // `map + map` and `map += map`; the extensions `plus` and `plusAssign` take a pair.
     if ((n == "plus" || n == "plusAssign") && e0.args.size == 1 && mapArgs(r.t) != null && mapArgs(probeType(e0.args[0])) != null)
         return method(r, if (n == "plus") "plusMap" else "putAll", e0)
@@ -393,7 +394,7 @@ internal fun NativeBackend.method(r: Val, n: String, e0: CallE): Val {
     // Property delegate (see Parser.provided): `provideDelegate(thisRef, p)` if the delegate has that operator.
     if (n == "\$provideDelegate") {
         val m = "provideDelegate"
-        val has = hasMember(t, m) || extFuns[m]?.any { extMatches(t, it.params[0].type, it.typeParams) } == true || hasMext(m, t)
+        val has = hasMethod(t, m) || extFuns[m]?.any { extMatches(t, it.params[0].type, it.typeParams) } == true || hasMext(m, t)
         return if (has) method(r, m, CallE(MemberE((e0.callee as MemberE).recv, m, false, line = e0.line), emptyList(), e0.args, null, line = e0.line)) else r
     }
     // Compiler-generated accesses to a delegate `$dg$x` carry the declared type of the property as a type argument.
@@ -419,7 +420,7 @@ internal fun NativeBackend.method(r: Val, n: String, e0: CallE): Val {
         return method(r, if (n == "getValue") "get" else "set", CallE(e0.callee, emptyList(), args, null, line = e0.line))
     }
     // Member extension of the enclosing class (dispatch receiver `this`).
-    owner?.let { o -> o.methods["mext\$$n"]?.takeIf { extMatches(t, it.params[0].type, it.typeParams) && !hasMember(t, n) }?.let {
+    owner?.let { o -> if (hasMemberExt(Ty.Cls(o.name), n, t) && !hasMember(t, n)) {
         return withTemps(listOf(r)) { (x) -> callMethod(Val("%this", Ty.Cls(o.name)), o, "mext\$$n", CallE(NameE("mext\$$n"), e0.typeArgs, listOf(x) + e0.args, e0.lambda, line = line)) }
     } }
     // Member extension of the companion object of the enclosing class or of a class it is nested in (an implicit receiver).
@@ -428,10 +429,7 @@ internal fun NativeBackend.method(r: Val, n: String, e0: CallE): Val {
     } }
     // Member extension of an implicit receiver (`with(obj) { x.ext() }`, a lambda with receiver).
     lookup("this")?.let { l -> val rt = l.t
-        if (rt is Ty.Cls && rt.name != owner?.name) classes[rt.name]?.let { o -> o.methods["mext\$$n"]?.takeIf { extMatches(t, it.params[0].type, it.typeParams) && !hasMember(t, n) }?.let {
-            return withTemps(listOf(r)) { (x) -> method(genExpr(NameE("this", line = line)), "mext\$$n", CallE(NameE("mext\$$n"), e0.typeArgs, listOf(x) + e0.args, e0.lambda, line = line)) }
-        } }
-        if (rt is Ty.Iface && ifaces[rt.name]?.methods?.get("mext\$$n")?.params?.firstOrNull() == t && !hasMember(t, n))
+        if ((rt is Ty.Cls && rt.name != owner?.name || rt is Ty.Iface) && hasMemberExt(rt, n, t) && !hasMember(t, n))
             return withTemps(listOf(r)) { (x) -> method(genExpr(NameE("this", line = line)), "mext\$$n", CallE(NameE("mext\$$n"), e0.typeArgs, listOf(x) + e0.args, e0.lambda, line = line)) }
     }
     if (isAny(t) && n == "toString" && e0.args.isEmpty()) { val s = anyCall("anyToString__", listOf(Val(r.v, t, false))); releaseIfOwned(r); return s }
@@ -517,8 +515,11 @@ internal fun NativeBackend.method(r: Val, n: String, e0: CallE): Val {
         extFuns[n]?.firstOrNull { extMatches(t, it.params[0].type, it.typeParams) }?.let { it.name in compilationContext.libFuns && it.params.getOrNull(1)?.type?.name == "String" } == true &&
         e0.args.any { it !is NamedE && probeType(it) == Ty.Char })
         return withTemps(listOf(r)) { (x) -> method(genExpr(x), n, CallE(e0.callee, e0.typeArgs, e0.args.map { if (it !is NamedE && probeType(it) == Ty.Char) strL(it) else it }, e0.lambda, line = line)) }
-    if (!hasMember(t, n)) extFuns[n]?.firstOrNull { extMatches(t, it.params[0].type, it.typeParams) && !(nn && it.params[0].type.nullable && t.llvm != "ptr") }?.let { f ->
-        return withTemps(listOf(r)) { (x) -> genNamedCall(f.name, CallE(NameE(f.name), e0.typeArgs, listOf(x) + e0.args, e0.lambda, line = line)) }
+    if (!hasMember(t, n)) extFuns[n]?.filter { extMatches(t, it.params[0].type, it.typeParams) && !(nn && it.params[0].type.nullable && t.llvm != "ptr") }?.takeIf { it.isNotEmpty() }?.let { fs ->
+        return withTemps(listOf(r)) { (x) ->
+            val f = chooseExtension(fs, CallE(NameE(n), e0.typeArgs, listOf(x) + e0.args, e0.lambda, line = line))
+            genNamedCall(f.name, CallE(NameE(f.name), e0.typeArgs, listOf(x) + e0.args, e0.lambda, line = line))
+        }
     }
     // The list functions of sets, ranges, primitive arrays, strings and maps work on a copy of the elements.
     if (n in COLLECTION_FUN_NAMES && "kxEntries" in extFuns && (!hasMember(t, n) || n == "count" && argc > 0) && !(n == "forEach" && t is Ty.MapTy)) {

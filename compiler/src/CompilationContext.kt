@@ -12,6 +12,8 @@ class CompilationContext {
     val externs = HashSet<String>()
     val ifaceSuperArgs = HashMap<String, Map<String, List<TypeRef>>>()
     val overloads = HashMap<String, List<FunD>>()
+    /** Source names of the methods that have overloads (renameMethodOverloads). */
+    val methodOverloads = HashSet<String>()
     val refLambdas = HashMap<UnE, LambdaE>()
     val refSetters = HashMap<UnE, LambdaE>()
     val recvCaps = HashMap<Block, Block>()

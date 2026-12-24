@@ -1,0 +1,65 @@
+int 6
+ddouble 4.5
+derived
+put 1
+derived put 'x'
+put 1,2
+list 2
+put 1derived put 'a'put 1,2list 1
+bool true
+my derived
+put 5
+put 4,5
+(2, 4)
+(6, 7)
+(3, 6)
+5
+2
+1
+1-2
+(1, 2)
+true
+false
+true
+false
+14
+none
+one 5
+many 3
+5
+6
+7
+a6
+[1, 2, 2, 2]
+derived put 'ref'
+[(2, 3), (3, 4)]
+(1+(2+3))
+node
+4
+i1i2sx
+true
+false
+[1, 3]
+8
+P(x=1, y=a)
+P(x=1, y=b)
+yes
+P3
+true
+2
+-3
+fn1 2
+fn2 3
+any 4
+str q
+str null
+1d
+z2
+7
+ST
+T2
+I5
+i8
+2w
+str in
+o1Ok

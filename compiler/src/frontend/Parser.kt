@@ -11,6 +11,8 @@ private val LAMBDA_METHODS = setOf("usePinned", "map", "filter", "forEach", "sum
 /** Names after which `{` does not start a trailing lambda. */
 private val NO_TRAILING = setOf("try", "do", "else", "finally", "init", "object", "catch", "return", "this")
 
+/** Types no other type is a subtype of: a value of one is never passed to a parameter of another. */
+private val FINAL_TYPES = setOf("Int", "Long", "Short", "Byte", "UInt", "ULong", "UShort", "UByte", "Double", "Float", "Boolean", "Char", "String", "IntRange", "LongRange", "CharRange")
 private val MEMBER_MODS = setOf("override", "open", "public", "private", "protected", "internal", "final", "abstract", "const", "operator", "infix", "sealed", "lateinit", "tailrec", "suspend")
 
 internal fun isOpTok(x: Tok, vararg ss: String) = x.k == K.OP && x.s in ss
@@ -81,7 +83,8 @@ class Parser(toks: List<Tok>) {
 
     private fun dataClass(c: ClassD): ClassD {
         val props = c.ctorParams.filter { p -> c.fields.any { it.name == p.name } }
-        val have = c.methods.map { it.name }.toSet()
+        // An overload with parameters does not replace the generated member.
+        val have = c.methods.filter { it.params.isEmpty() }.map { it.name }.toSet()
         val ms = ArrayList(c.methods)
         val l = c.line
         fun nm(n: String) = NameE(n, line = l)
@@ -758,6 +761,14 @@ class Parser(toks: List<Tok>) {
     }
 
     private fun resolveExtensions(funs: MutableList<FunD>, classes: MutableList<ClassD>) {
+        // A member wins over an extension it can be called instead of; one that takes other arguments is an overload.
+        val members = classes.associate { it.name to it.methods }
+        fun arity(f: FunD) = f.params.count { it.default == null && !it.vararg }..(if (f.params.any { it.vararg }) Int.MAX_VALUE else f.params.size)
+        fun apart(member: TypeRef, ext: TypeRef) = member.name != ext.name && (member.name in FINAL_TYPES || ext.name in FINAL_TYPES && member.name in members)
+        // `this::contains` with a member `contains(x: Int)` and an extension `contains(vararg xs: Int)` is the member.
+        fun hidden(cls: String, f: FunD) = members.getValue(cls).any { m ->
+            m.name == f.name && maxOf(arity(m).first, arity(f).first) <= minOf(arity(m).last, arity(f).last) && (f.params.any { it.vararg } || m.params.zip(f.params).none { (a, b) -> apart(a.type, b.type) })
+        }
         for (f in funs.filter { it.recv != null }) {
             val recv = f.recv!!
             funs.remove(f)
@@ -773,7 +784,9 @@ class Parser(toks: List<Tok>) {
                 else -> null
             }
             if (cd != null && asMethod != null) {
-                if (cd.methods.none { it.name == f.name }) classes[ci] = ClassD(cd.name, cd.fields, cd.supers, cd.methods + asMethod, cd.line, cd.ctorParams,
+                // Two generic extensions may differ only in the bounds of their type parameters, which are not modeled: the first one stands.
+                fun types(m: FunD) = m.params.map { it.type.toString() }
+                if (!hidden(cd.name, f) && cd.methods.none { it.name == f.name && types(it) == types(asMethod) }) classes[ci] = ClassD(cd.name, cd.fields, cd.supers, cd.methods + asMethod, cd.line, cd.ctorParams,
                     cd.inits, cd.superArgs, cd.typeParams, cd.enumEntries, cd.isValue, cd.superTypeArgs)
                 continue
             }
@@ -781,7 +794,8 @@ class Parser(toks: List<Tok>) {
         }
     }
 
-    fun program(visibility: MutableMap<String, MutableList<Boolean>>? = null): Program {
+    /** [library]: the compiler's own library source, whose `equals(o: HashSet<T>)` is what `==` calls. */
+    fun program(visibility: MutableMap<String, MutableList<Boolean>>? = null, library: Boolean = false): Program {
         var publicDecl = true
         val globals = ArrayList<VarS>(); val funs = ArrayList<FunD>(); val classes = ArrayList<ClassD>(); val ifaces = ArrayList<InterfaceD>()
         collectAliases()
@@ -864,6 +878,7 @@ class Parser(toks: List<Tok>) {
         liftLocals(funs, classes, ifaces, globals)
         resolveNested(funs, classes, ifaces, globals)
         resolveExtensions(funs, classes)
+        renameMethodOverloads(library, classes, ifaces, { n -> ifaceSupers[n].orEmpty().map { it to ifaceSuperRefs[n]?.get(it).orEmpty() } }, ifaceDefaults) { old, new -> defaultOwner[old]?.let { defaultOwner[new] = it } }
         flattenIfaces(classes, ifaces)
         implementIfaceProps(classes, ifaces)
         // Creating an instance of a class initializes its companion object first.
@@ -2228,7 +2243,7 @@ class Parser(toks: List<Tok>) {
         val defs = ms.filter { it.body != null || it.exprBody != null }
         if (defs.isNotEmpty() && tps.isNotEmpty()) genericIfaceTps[name] = tps
         if (defs.any { it.ret == null && it.body == null }) fail("default interface methods need an explicit return type")
-        ifaceRets[name] = ms.filter { it.ret != null }.associate { it.name to it.ret!! }
+        ifaceRets[name] = ms.filter { it.ret != null }.groupBy { it.name }.filterValues { fs -> fs.map { it.ret.toString() }.distinct().size == 1 }.mapValues { it.value[0].ret!! }
         if (defs.isNotEmpty()) ifaceDefaults[name] = defs
         defs.forEach { defaultOwner[it] = name }
         // The interface keeps abstract signatures; implementing classes get copies of the default bodies.
