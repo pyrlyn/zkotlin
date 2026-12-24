@@ -35,7 +35,7 @@ private fun part2() { println(Cfg.make().nextInt(10)); val g = Game(11L); printl
 
 private fun part3() {
     for (x in listOf(1.5, -0.0, Double.NaN, Double.POSITIVE_INFINITY, Double.NEGATIVE_INFINITY, Double.MAX_VALUE, Double.MIN_VALUE)) println("$x ${x.isNaN()} ${x.isInfinite()} ${x.isFinite()} ${x.toBits()} ${Double.fromBits(x.toRawBits())}")
-    val f = 2.5f; println("${f.isNaN()} ${f.toBits()} ${f.toRawBits()} ${Float.fromBits(1078530011)} ${(0f / 0f).toBits()} ${(1f / 0f).isInfinite()} ${(1f / 0f).isFinite()}")
+    val f = 2.5f; println("${f.isNaN()} ${f.toBits()} ${f.toRawBits()} ${Float.fromBits(1078530011)} ${Float.NaN.toBits()} ${(1f / 0f).isInfinite()} ${(1f / 0f).isFinite()}")
 }
 
 fun main() { part0(); part1(); part2(); part3() }

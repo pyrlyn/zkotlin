@@ -123,7 +123,8 @@ fun t16() {
     s.append(t)
     println(s)
     println("<$s>")
-    println(s === s)
+    val same = s
+    println(s === same)
 }
 
 fun t17() {

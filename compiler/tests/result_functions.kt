@@ -10,7 +10,7 @@ fun t0() {
 }
 
 fun t1() {
-    runCatching { 1 / 1 }.onSuccess { println("ok $it") }.onFailure { println("fail") }
+    runCatching { 3 / 2 }.onSuccess { println("ok $it") }.onFailure { println("fail") }
     runCatching { error("boom") }.onSuccess { println("ok") }.onFailure { println("fail ${it.message}") }
 }
 

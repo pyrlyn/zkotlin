@@ -19,7 +19,7 @@ fun t3() {
     val m = HashMap<P, Int>(); m[P(1, 2)] = (m[P(1, 2)] ?: 0) + 1; println(m[P(1, 2)]!! + 1)
 }
 fun t4() {
-    val m = mapOf(1.5 to "x", 2.5 to "y"); println(m[2.5]); println(m[0.0 / 0.0])
+    val m = mapOf(1.5 to "x", 2.5 to "y"); println(m[2.5]); println(m[Double.NaN])
 }
 fun t5() {
     val m = mapOf(true to "yes", false to "no"); println(m[true])
@@ -81,7 +81,7 @@ fun more() {
     val a = Node("a"); val b = Node("b"); a.next[Id(1)] = b; b.next[Id(2)] = a; println(a.next.values.first().next.values.first().name)
     val m = mutableMapOf<C, MutableList<String>>(); m.getOrPut(C.BLUE) { mutableListOf() }.add("x"); m.getOrPut(C.BLUE) { mutableListOf() }.add("y"); println(m)
     val nested = mapOf(C.RED to mapOf(P(0, 0) to 1)); println(nested[C.RED]?.get(P(0, 0))); println(nested)
-    val z = mutableMapOf(0.0 to "zero"); println(z[-0.0]); z[0.0 / 0.0] = "nan"; println(z[0.0 / 0.0]); println(z.size)
+    val z = mutableMapOf(0.0 to "zero"); println(z[-0.0]); z[Double.NaN] = "nan"; println(z[Double.NaN]); println(z.size)
     val old = m.put(C.RED, mutableListOf()); println(old); println(m.put(C.RED, mutableListOf("n"))); println(m.remove(C.RED)); println(m.getOrDefault(C.GREEN, mutableListOf("d")))
     val it = m.iterator(); while (it.hasNext()) { val e = it.next(); println(e.key); println(e.value) }
     println(m.keys.contains(C.BLUE)); println(C.BLUE in m); println(C.GREEN !in m); println(m.any { it.value.size == 2 }); println(m.isNotEmpty())
