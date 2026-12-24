@@ -888,6 +888,7 @@ class Parser(toks: List<Tok>) {
         for (i in classes.indices) {
             val c = classes[i]
             val comp = companionOf[c.name]?.first ?: continue
+            if (c.enumEntries != null) continue // Its companion comes after the entries (enumGlobals), which it may use.
             val trigger = Block(listOf(ExprS(CallE(NameE("\$init\$$comp", line = c.line), emptyList(), emptyList(), null, line = c.line), line = c.line)))
             classes[i] = ClassD(c.name, c.fields, c.supers, c.methods, c.line, c.ctorParams, listOf<Any>(trigger) + c.inits, c.superArgs, c.typeParams, c.enumEntries, c.isValue, c.superTypeArgs)
         }
@@ -1031,6 +1032,7 @@ class Parser(toks: List<Tok>) {
             }
             val list = CallE(NameE("arrayListOf"), listOf(TypeRef(c.name, emptyList(), false)), es.map { NameE("${c.name}$${it.first}") }, null, line = c.line)
             gs.add(VarS("${c.name}\$values", false, null, list, line = c.line))
+            companionOf[c.name]?.first?.let { gs.add(VarS("${c.name}\$companion", false, TypeRef(it, emptyList(), false), CallE(NameE("\$get\$$it"), emptyList(), emptyList(), null, line = c.line), line = c.line)) }
         }
         return gs
     }
@@ -1495,7 +1497,7 @@ class Parser(toks: List<Tok>) {
             val o = innerOf[c.name]
             val of = if (o != null) listOf(FieldD("outer\$", TypeRef(o, emptyList(), false), false)) else emptyList()
             val op = if (o != null) listOf(Param("outer\$", TypeRef(o, emptyList(), false))) else emptyList()
-            classes[i] = ClassD(c.name, of + fields, c.supers.map { qualified[it]?.name ?: it }, ms, c.line, op + c.ctorParams.map { Param(it.name, sub.ty(it.type), it.default?.let { d -> sub.e(d) }) }, inits, c.superArgs?.map { sub.e(it) }, c.typeParams,
+            classes[i] = ClassD(c.name, of + fields, c.supers.map { qualified[it]?.name ?: it }, ms, c.line, op + c.ctorParams.map { Param(it.name, sub.ty(it.type), it.default?.let { d -> sub.e(d) }, it.vararg, it.ctx) }, inits, c.superArgs?.map { sub.e(it) }, c.typeParams,
                 c.enumEntries?.map { (n, a) -> n to a.map { sub.e(it) } }, c.isValue, c.superTypeArgs)
         }
     }
@@ -2611,8 +2613,7 @@ class Parser(toks: List<Tok>) {
                     val body = try { members(efs, eins) } finally { curClass = saved }
                     // Entries are created eagerly before top-level properties; Kotlin initializes them lazily.
                     if (eins.any { it is Block }) fail("init blocks in enum entry bodies are not supported")
-                    val cps = ctorParams.map { Param(it.name, it.type) }
-                    hoisted.add(ClassD(sub, efs, listOf(name), body, line, cps, eins, cps.map { NameE(it.name) }))
+                    hoisted.add(ClassD(sub, efs, listOf(name), body, line, ctorParams.toList(), eins, ctorParams.map { NameE(it.name).let { x -> if (it.vararg) UnE(UnOp.SPREAD, x) else x } }))
                     enumBodies["$name$$en"] = sub
                 }
                 es.add(en to args)

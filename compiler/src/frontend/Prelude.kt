@@ -559,6 +559,16 @@ fun <T> ArrayList<T>.kxa2_addAll(index: Int, elements: ArrayList<T>): Boolean {
 }
 fun <T, R, V> ArrayList<T>.kxa2_zip(other: ArrayList<R>, transform: (T, R) -> V): ArrayList<V> { val r = ArrayList<V>(); var i = 0; while (i < size && i < other.size) { r.add(transform(get(i), other.get(i))); i++ }; return r }
 fun <T> ArrayList<T>.slice(indices: ArrayList<Int>): ArrayList<T> { val r = ArrayList<T>(); for (i in indices) r.add(get(i)); return r }
+fun <T> ArrayList<T>.kxa3_binarySearch(element: T, fromIndex: Int, toIndex: Int): Int {
+    if (fromIndex > toIndex) throw IllegalArgumentException("fromIndex (" + fromIndex + ") is greater than toIndex (" + toIndex + ").")
+    if (fromIndex < 0) throw IndexOutOfBoundsException("fromIndex (" + fromIndex + ") is less than zero.")
+    if (toIndex > size) throw IndexOutOfBoundsException("toIndex (" + toIndex + ") is greater than size (" + size + ").")
+    var lo = fromIndex; var hi = toIndex - 1
+    while (lo <= hi) { val mid = (lo + hi) / 2; val x = get(mid); if (x < element) lo = mid + 1 else if (x > element) hi = mid - 1 else return mid }
+    return -(lo + 1)
+}
+fun <T> ArrayList<T>.kxa2_binarySearch(element: T, fromIndex: Int): Int = kxa3_binarySearch(element, fromIndex, size)
+fun <T> ArrayList<T>.binarySearch(element: T): Int = kxa3_binarySearch(element, 0, size)
 fun <T : Comparable<T>> ArrayList<T>.sortedArray(): ArrayList<T> { val r = ArrayList<T>(); for (x in this) r.add(x); r.sort(); return r }
 fun <T, K, V> ArrayList<T>.kxa2_groupBy(keySelector: (T) -> K, valueTransform: (T) -> V): HashMap<K, ArrayList<V>> {
     val m = HashMap<K, ArrayList<V>>()
@@ -574,7 +584,7 @@ class Grouping<T, K>(val kxItems: ArrayList<T>, val kxKey: (T) -> K) {
 }
 fun <T, K> ArrayList<T>.groupingBy(keySelector: (T) -> K): Grouping<T, K> = Grouping<T, K>(this, keySelector)
 """
-private val MORE_COLLECTION_FUNS_USE = Regex("""\.(remove(First|Last)(OrNull)?|fill|set|add|addAll|zip|slice|sortedArray|groupBy|associateBy|groupingBy)\s*[({]""")
+private val MORE_COLLECTION_FUNS_USE = Regex("""\.(remove(First|Last)(OrNull)?|fill|set|add|addAll|zip|slice|binarySearch|sortedArray|groupBy|associateBy|groupingBy)\s*[({]""")
 
 /** `mapOf(pair)`, `mapOf(*pairs)`: maps from pairs that are not written as `key to value`. */
 private const val MAP_OF_PAIRS = """
@@ -770,6 +780,8 @@ fun <T, K> ArrayList<T>.maxByOrNull(selector: (T) -> K): T? = if (size == 0) nul
 fun <T, K> ArrayList<T>.minByOrNull(selector: (T) -> K): T? = if (size == 0) null else minBy(selector)
 fun <T, K> ArrayList<T>.maxOf(selector: (T) -> K): K { if (size == 0) throw NoSuchElementException(); var m = selector(get(0)); var i = 1; while (i < size) { val k = selector(get(i)); if (k > m) m = k; i++ }; return m }
 fun <T, K> ArrayList<T>.minOf(selector: (T) -> K): K { if (size == 0) throw NoSuchElementException(); var m = selector(get(0)); var i = 1; while (i < size) { val k = selector(get(i)); if (k < m) m = k; i++ }; return m }
+fun <T, K> ArrayList<T>.maxOfOrNull(selector: (T) -> K): K? = if (size == 0) null else maxOf(selector)
+fun <T, K> ArrayList<T>.minOfOrNull(selector: (T) -> K): K? = if (size == 0) null else minOf(selector)
 fun <T> ArrayList<T>.removeAll(predicate: (T) -> Boolean): Boolean {
     var w = 0; var i = 0
     while (i < size) { val x = get(i); if (!predicate(x)) { this[w] = x; w++ }; i++ }
@@ -1051,6 +1063,7 @@ fun <K, V> HashMap<K, V>.minus(key: K): HashMap<K, V> { val m = HashMap<K, V>();
 fun <K, V> HashMap<K, V>.plusAssign(pair: Pair<K, V>) { put(pair.first, pair.second) }
 fun <K, V> HashMap<K, V>.minusAssign(key: K) { remove(key) }
 fun <K, V> HashMap<K, V>.toMap(): HashMap<K, V> { val m = HashMap<K, V>(); m.putAll(this); return m }
+fun <K, V> HashMap<K, V>.toSortedMap(): HashMap<K, V> { val m = HashMap<K, V>(); for (k in keys.toList().sorted()) m.put(k, get(k)!!); return m }
 fun <K, V> HashMap<K, V>.toMutableMap(): HashMap<K, V> { val m = HashMap<K, V>(); m.putAll(this); return m }
 """
 private val MAP_FUNS_USE = Regex("""\bmapOf\b|\bbuildMap\b|\bemptyMap\b|\b\w+[mM]apOf\b|\b(Hash|LinkedHash|Mutable)?Map\s*[<(]|\bMap\.Entry\b|\bMutableEntry\b|\.(groupBy|associate\w*|to(Mutable)?Map|mapValues|mapKeys)\s*[({]""")
@@ -1846,7 +1859,16 @@ private const val KX_NON_LOCAL = """
 class KxNonLocal(message: String?) : Throwable(message, null)
 """
 
+/** `E.valueOf(name)` for the entries [all] of the enum class [enum]. */
+private const val ENUM_VALUE_OF = """
+fun <T> kxEnumValueOf(all: ArrayList<T>, name: String, enum: String): T {
+    for (e in all) if (e.name == name) return e
+    throw IllegalArgumentException("No enum constant " + enum + "." + name)
+}
+"""
+
 private val EXTRA_PARTS = listOf(
+    Regex("""\benum\s+class\b[\s\S]*\bvalueOf\s*\(|\bvalueOf\s*\([\s\S]*\benum\s+class\b""") to ENUM_VALUE_OF,
     Regex("""\b(StringBuilder|buildString)\b""") to STRING_BUILDER_FUNS,
     MORE_COLLECTION_FUNS_USE to MORE_COLLECTION_FUNS,
     Regex("""\.(sort|sortDescending|sortedArray)\(\)""") to SORTED_ARRAYS,

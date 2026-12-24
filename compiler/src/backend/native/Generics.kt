@@ -280,12 +280,14 @@ private fun rewriteStatics(p: Program): Program {
     val enums = p.classes.filter { it.enumEntries != null }.associate { c -> c.name to c.enumEntries!!.map { it.first }.toSet() }
     val comps = p.companions
     if (enums.isEmpty() && comps.isEmpty()) return p
+    fun valueOf(enum: String, x: CallE) = CallE(NameE("kxEnumValueOf"), emptyList(), listOf(NameE("$enum\$values"), x.args[0], strL(enum)), null)
     val global: (E) -> E? = { x ->
         when {
             x is MemberE && x.recv is NameE && enums[x.recv.n]?.contains(x.n) == true -> NameE("${x.recv.n}$${x.n}")
             x is MemberE && x.recv is NameE && x.recv.n in enums && x.n == "entries" -> NameE("${x.recv.n}\$values")
             x is CallE && x.args.isEmpty() && x.callee is MemberE && x.callee.recv is NameE && x.callee.recv.n in enums && x.callee.n == "values" ->
                 NameE("${x.callee.recv.n}\$values")
+            x is CallE && x.args.size == 1 && x.callee is MemberE && x.callee.recv is NameE && x.callee.recv.n in enums && x.callee.n == "valueOf" -> valueOf(x.callee.recv.n, x)
             x is MemberE && x.recv is MemberE && x.recv.recv is NameE && comps[x.recv.recv.n]?.let { it.first == "${x.recv.recv.n}$${x.recv.n}" } == true ->
                 MemberE(NameE(comps.getValue(x.recv.recv.n).first), x.n, x.safe)
             x is MemberE && x.recv is NameE && comps[x.recv.n]?.second?.contains(x.n) == true ->
@@ -295,31 +297,63 @@ private fun rewriteStatics(p: Program): Program {
         }?.also { it.line = x.line }
     }
     val sub = Subst(emptyMap(), global)
+    val byName = p.classes.associateBy { it.name }
     val classes = p.classes.map { c ->
         // Enum entry bodies (hidden subclasses `E__A`) see the entries of their enum class.
         val en = if (c.name in enums) c.name else c.superClass?.takeIf { it in enums && c.name.startsWith("${it}__") } ?: c.name
-        val own = enums[en].orEmpty()
-        val comp = comps[c.name]
+        val enumOf = if (en in enums) en else comps.entries.firstOrNull { it.value.first == c.name && it.key in enums }?.key
+        // The companions in scope: the class's own, then those of its superclasses (an enum class is one for its entries).
+        val supers = generateSequence(c) { it.superClass?.let(byName::get) }.toList()
+        // The nearest companion with the member [n], unless a superclass before it has an instance member of that name.
+        fun companion(n: String): String? = supers.takeWhile { s -> s === c || s.fields.none { it.name == n } && s.methods.none { it.name == n || it.name == "\$prop\$$n" } }
+            .firstNotNullOfOrNull { s -> comps[s.name]?.takeIf { n in it.second && it.first != "${s.name}$$n" }?.first }
+        // The entries, `entries`, `values()` and `valueOf()` of the enum class around, unless a nearer declaration has the name.
+        fun ofEnum(x: E): E? = when {
+            enumOf == null -> null
+            x is NameE && x.n in enums.getValue(enumOf) -> NameE("$enumOf$${x.n}", line = x.line)
+            x is NameE && x.n == "entries" && c.fields.none { it.name == "entries" } -> NameE("$enumOf\$values", line = x.line)
+            x is CallE && x.args.isEmpty() && x.lambda == null && (x.callee as? NameE)?.n == "values" && c.methods.none { it.name == "values" } -> NameE("$enumOf\$values", line = x.line)
+            x is CallE && x.args.size == 1 && (x.callee as? NameE)?.n == "valueOf" && c.methods.none { it.name == "valueOf" } -> valueOf(enumOf, x).also { it.line = x.line }
+            else -> null
+        }
         val mine = c.fields.map { it.name }.toSet() + c.methods.map { it.name } + c.ctorParams.map { it.name }
         // Inside a companion object, `C.x` is its own member: use `this` (the global is not assigned during its init).
-        if (comps.values.any { it.first == c.name }) return@map Subst(emptyMap(), rw = { x ->
-            global(x)?.let { g -> if (g is MemberE && g.recv is NameE && g.recv.n == c.name) MemberE(NameE("this", line = x.line), g.n, g.safe, line = x.line) else g }
-        }).cls(c, c.name, keepTypeParams = true)
-        if (own.isEmpty() && comp == null) return@map sub.cls(c, c.name, keepTypeParams = true)
-        Subst(emptyMap(), rw = { x ->
+        if (comps.values.any { it.first == c.name }) return@map ScopedNames { x ->
+            ofEnum(x) ?: global(x)?.let { g -> if (g is MemberE && g.recv is NameE && g.recv.n == c.name) MemberE(NameE("this", line = x.line), g.n, g.safe, line = x.line) else g }
+        }.cls(c, c.name, keepTypeParams = true)
+        if (enumOf == null && supers.none { it.name in comps }) return@map sub.cls(c, c.name, keepTypeParams = true)
+        ScopedNames { x ->
             when {
-                x is NameE && x.n in own -> NameE("$en$${x.n}", line = x.line)
-                x is NameE && comp != null && x.n in comp.second && x.n !in mine && comp.first != "${c.name}$${x.n}" ->
-                    MemberE(NameE(comp.first), x.n, false, line = x.line)
-                else -> global(x)
+                x is NameE && x.n !in mine && companion(x.n) != null -> MemberE(NameE(companion(x.n)!!), x.n, false, line = x.line)
+                else -> ofEnum(x) ?: global(x)
             }
-        }).cls(c, c.name, keepTypeParams = true)
+        }.cls(c, c.name, keepTypeParams = true)
     }
     return Program(p.funs.map { sub.fn(it) }, classes, p.ifaces, p.globals.map { sub.s(it) as VarS }, comps)
 }
 
+/** Rewrites expressions by [names], which is not asked about a name that a parameter or a local variable hides there. */
+private class ScopedNames(names: (E) -> E?) : Subst(emptyMap()) {
+    private var hidden: Set<String> = emptySet()
+    override val rw: (E) -> E? = { x -> if (x is NameE && x.n in hidden) null else names(x) }
+
+    override fun fn(f: FunD): FunD {
+        val around = hidden
+        hidden = around + f.params.map { it.name }
+        return super.fn(f).also { hidden = around }
+    }
+
+    override fun block(b: Block, declared: String?): Block {
+        val around = hidden
+        hidden = around + b.params + listOfNotNull(declared)
+        val stmts = b.stmts.map { st -> s(st).also { if (st is VarS) hidden = hidden + st.name } }
+        hidden = around
+        return Block(stmts, b.params, b.paramTypes.map { it?.let { t -> ty(t) } })
+    }
+}
+
 /** Substitutes type parameters by concrete type references throughout a class declaration ([rw]: optional expression rewrite). */
-open class Subst(val env: Map<String, TypeRef>, val rw: ((E) -> E?)? = null, val srw: ((S) -> S?)? = null) {
+open class Subst(val env: Map<String, TypeRef>, open val rw: ((E) -> E?)? = null, val srw: ((S) -> S?)? = null) {
     val fieldMemo = HashMap<FieldD, FieldD>()
 
     fun ty(t: TypeRef): TypeRef = env[t.name]?.let { if (t.nullable) TypeRef(it.name, it.args, true) else it }
@@ -327,7 +361,7 @@ open class Subst(val env: Map<String, TypeRef>, val rw: ((E) -> E?)? = null, val
 
     fun cls(c: ClassD, name: String, keepTypeParams: Boolean = false): ClassD {
         val fields = c.fields.map { field(it) }
-        return ClassD(name, fields, c.supers, c.methods.map { fn(it) }, c.line, c.ctorParams.map { Param(it.name, ty(it.type), it.default?.let { d -> e(d) }) },
+        return ClassD(name, fields, c.supers, c.methods.map { fn(it) }, c.line, c.ctorParams.map { Param(it.name, ty(it.type), it.default?.let { d -> e(d) }, it.vararg, it.ctx) },
             c.inits.map { if (it is FieldD) field(it) else block(it as Block) }, c.superArgs?.map { e(it) },
             if (keepTypeParams) c.typeParams else emptyList(), c.enumEntries?.map { (n, a) -> n to a.map { e(it) } }, c.isValue,
             c.superTypeArgs.mapValues { (_, a) -> a.map { ty(it) } })
@@ -337,7 +371,7 @@ open class Subst(val env: Map<String, TypeRef>, val rw: ((E) -> E?)? = null, val
 
     fun field(f: FieldD): FieldD = fieldMemo.getOrPut(f) { FieldD(f.name, f.type?.let { ty(it) }, f.isVar, f.init?.let { e(it) }, f.lateinit) }
 
-    fun fn(f: FunD): FunD = FunD(f.name, f.params.map { Param(it.name, ty(it.type), it.default?.let { d -> e(d) }, it.vararg, it.ctx) }, f.ret?.let { ty(it) },
+    open fun fn(f: FunD): FunD = FunD(f.name, f.params.map { Param(it.name, ty(it.type), it.default?.let { d -> e(d) }, it.vararg, it.ctx) }, f.ret?.let { ty(it) },
         f.body?.let { block(it) }, f.exprBody?.let { e(it) }, f.line, f.typeParams, isSuspend = f.isSuspend)
 
     /** [declared]: a name visible in [b] only, the variable of a `for` or a `catch`. */
