@@ -30,19 +30,55 @@ mkdir "$tmp/clean"
 cp "$tmp/heap.dll" "$tmp/heap.runtimeconfig.json" "${runtimes[0]}" "$tmp/clean/"
 (cd /; dotnet "$tmp/clean/heap.dll") > "$tmp/clean/heap.out"
 diff -u "$root/compiler/tests/dotnet/heap.out" "$tmp/clean/heap.out"
-# A second independent output must not overwrite the first helper.
+# The helper is named after its sources and the SDK, so a second program in the directory reuses the file.
+cp "${runtimes[0]}" "$tmp/published-runtime"
 "$nkc" --target dotnet "$root/compiler/tests/dotnet/heap.kt" -o "$tmp/heap2.dll"
 runtimes=("$tmp"/ZKotlin.Runtime.*.dll)
-test "${#runtimes[@]}" -eq 2
+test "${#runtimes[@]}" -eq 1
+cmp "$tmp/published-runtime" "${runtimes[0]}"
 dotnet "$tmp/heap2.dll" > "$tmp/heap2.out"
 diff -u "$root/compiler/tests/dotnet/heap.out" "$tmp/heap2.out"
 dotnet "$tmp/heap.dll" > "$tmp/heap-after-second.out"
 diff -u "$root/compiler/tests/dotnet/heap.out" "$tmp/heap-after-second.out"
+# A memory program published from another directory, inside a repository, is byte-identical and
+# carries neither the build directory nor the repository's commit.
+mkdir "$tmp/heap-again"
+git -C "$tmp/heap-again" init -q
+git -C "$tmp/heap-again" -c user.name=test -c user.email=test@example.invalid commit -q --allow-empty -m test
+"$nkc" --target dotnet "$root/compiler/tests/dotnet/heap.kt" -o "$tmp/heap-again/heap.dll"
+for file in heap.dll heap.pdb heap.deps.json heap.runtimeconfig.json "$(basename "${runtimes[0]}")"; do
+    cmp "$tmp/$file" "$tmp/heap-again/$file"
+done
+if grep -a -q -F "$(basename "$tmp")" "$tmp/heap.dll" "${runtimes[0]}"; then echo "published assembly names the build directory" >&2; exit 1; fi
+# A file with the helper's name and other contents is neither replaced nor used.
+mkdir "$tmp/heap-foreign"
+foreign="$tmp/heap-foreign/$(basename "${runtimes[0]}")"
+printf 'existing\n' > "$foreign"
+if "$nkc" --target dotnet "$root/compiler/tests/dotnet/heap.kt" -o "$tmp/heap-foreign/heap.dll" >"$tmp/foreign.out" 2>"$tmp/foreign.err"; then
+    echo "foreign runtime accepted" >&2; exit 1
+fi
+grep -q 'exists with other contents' "$tmp/foreign.err"
+test "$(cat "$foreign")" = existing
+test "$(ls -A "$tmp/heap-foreign")" = "$(basename "$foreign")"
+# A missing SDK and one that is too old are named before anything is built or published.
+mkdir "$tmp/old-sdk" "$tmp/no-sdk"
+printf '#!/bin/sh\n[ "$1" = --version ] && { echo 8.0.400; exit 0; }\nexit 99\n' > "$tmp/old-sdk/dotnet"
+printf '#!/bin/sh\nexit 145\n' > "$tmp/no-sdk/dotnet"
+chmod +x "$tmp/old-sdk/dotnet" "$tmp/no-sdk/dotnet"
+sdk_error() {
+    if PATH="$tmp/$1:$PATH" "$nkc" --target dotnet "$root/compiler/tests/dotnet/scalar.kt" -o "$tmp/$1.dll" >"$tmp/$1.out" 2>"$tmp/$1.err"; then
+        echo "$1 accepted" >&2; exit 1
+    fi
+    grep -Fq "$2" "$tmp/$1.err"
+    test ! -e "$tmp/$1.dll" && test ! -e "$tmp/$1.pdb" && test ! -e "$tmp/$1.deps.json" && test ! -e "$tmp/$1.runtimeconfig.json"
+}
+sdk_error old-sdk 'is 8.0.400'
+sdk_error no-sdk 'found no SDK'
 # Pointer-valued source global is initialized before main and shares its
 # logical storage with accesses from another function.
 "$nkc" --target dotnet "$root/compiler/tests/dotnet/globalptr.kt" -o "$tmp/globalptr.dll"
 runtimes=("$tmp"/ZKotlin.Runtime.*.dll)
-test "${#runtimes[@]}" -eq 3
+test "${#runtimes[@]}" -eq 1
 dotnet "$tmp/globalptr.dll" > "$tmp/globalptr.out"
 diff -u "$root/compiler/tests/dotnet/globalptr.out" "$tmp/globalptr.out"
 "$nkc" --target dotnet "$root/compiler/tests/dotnet/primitive.kt" -o "$tmp/primitive.dll"

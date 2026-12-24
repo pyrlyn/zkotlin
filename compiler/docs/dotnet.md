@@ -7,6 +7,8 @@ tags:
 
 # Experimental .NET target
 
+What is supported, which files to ship and how to roll back: [support policy](dotnet-support.md).
+
 Roadmap [#253](https://github.com/pyrlyn/zkotlin/issues/253), first slice [CLR01 / #254](https://github.com/pyrlyn/zkotlin/issues/254).
 
 The frontend and all type checking are the existing ZKotlin compiler. Like the JVM and JS
@@ -86,7 +88,7 @@ IL-only flag, and the BSJB metadata root. A program assembly must name an entry 
   scalar functions with side effects); direct mutable global loads/stores are supported.
   Explicit `rt_alloc` / `rt_free`, scalar/ptr memory loads and stores, signed checked GEP,
   null/equality, pointer select/phi and direct calls are supported on the logical heap.
-  Memory-bearing programs additionally require their uniquely named `ZKotlin.Runtime.*.dll`
+  Memory-bearing programs additionally require the `ZKotlin.Runtime.<hash>.dll` they name as a
   sidecar. The logical handle does not represent a host address. Reachable aggregate and
   address-taken scalar globals share one rooted logical allocation with typed direct aliases;
   initializers and constant pointer relocations are installed before source initialization and
@@ -196,8 +198,8 @@ IL-only flag, and the BSJB metadata root. A program assembly must name an entry 
   hash of the CIL, so a program that does not use the private memory runtime publishes byte-identical
   DLL, runtimeconfig and `deps.json` on a second compile. The manifest names `Microsoft.NETCore.App`
   10.0.0 and, when memory is used, the private runtime assembly. The host still launches from the
-  DLL and runtimeconfig alone. A memory program's private runtime name includes the build token, so
-  those images are not byte-identical across runs.
+  DLL and runtimeconfig alone. A memory program's private runtime is named after its sources and the
+  SDK version, so those images are byte-identical as well (CLR14).
   The translation rejects any unsupported reachable instruction or incompatible operand instead of
   silently emitting invalid code. Wider standard-library formatting is not established; no performance
   claims are made yet.
@@ -249,7 +251,7 @@ The integrated K/N CLI and all four compiler CI jobs were later verified on the 
 [#268](https://github.com/pyrlyn/zkotlin/pull/268) ([CI](https://github.com/pyrlyn/zkotlin/actions/runs/47163223546));
 CLR01 was merged and #254 closed. CLR02 was also merged in [#269](https://github.com/pyrlyn/zkotlin/pull/269)
 ([CI](https://github.com/pyrlyn/zkotlin/actions/runs/47228340189)); #255 is closed. CLR03 was merged
-in [#270](https://github.com/pyrlyn/zkotlin/pull/270) ([CI](https://github.com/pyrlyn/zkotlin/actions/runs/47267788670)); #256 closed. CLR04 was merged in [#271](https://github.com/pyrlyn/zkotlin/pull/271); #257 is closed. CLR05 was merged in [#279](https://github.com/pyrlyn/zkotlin/pull/279); #258 is closed. CLR06 was merged in [#280](https://github.com/pyrlyn/zkotlin/pull/280); #259 is closed. CLR07 was merged in [#283](https://github.com/pyrlyn/zkotlin/pull/283); #260 is closed. CLR08 was merged in [#284](https://github.com/pyrlyn/zkotlin/pull/284); #261 is closed. CLR09 was merged in [#285](https://github.com/pyrlyn/zkotlin/pull/285); #262 is closed. The roadmap #253 remains open. CLR10 was merged in [#286](https://github.com/pyrlyn/zkotlin/pull/286); #263 is closed. CLR11 was merged in [#291](https://github.com/pyrlyn/zkotlin/pull/291). CLR12 was merged in [#292](https://github.com/pyrlyn/zkotlin/pull/292); #265 is closed. CLR13 (#266) stays open until its pull request is merged.
+in [#270](https://github.com/pyrlyn/zkotlin/pull/270) ([CI](https://github.com/pyrlyn/zkotlin/actions/runs/47267788670)); #256 closed. CLR04 was merged in [#271](https://github.com/pyrlyn/zkotlin/pull/271); #257 is closed. CLR05 was merged in [#279](https://github.com/pyrlyn/zkotlin/pull/279); #258 is closed. CLR06 was merged in [#280](https://github.com/pyrlyn/zkotlin/pull/280); #259 is closed. CLR07 was merged in [#283](https://github.com/pyrlyn/zkotlin/pull/283); #260 is closed. CLR08 was merged in [#284](https://github.com/pyrlyn/zkotlin/pull/284); #261 is closed. CLR09 was merged in [#285](https://github.com/pyrlyn/zkotlin/pull/285); #262 is closed. The roadmap #253 remains open. CLR10 was merged in [#286](https://github.com/pyrlyn/zkotlin/pull/286); #263 is closed. CLR11 was merged in [#291](https://github.com/pyrlyn/zkotlin/pull/291). CLR12 was merged in [#292](https://github.com/pyrlyn/zkotlin/pull/292); #265 is closed. CLR13 (#266) and CLR14 (#267) stay open until their pull requests are merged.
 
 ## Measurements
 
