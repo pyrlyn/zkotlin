@@ -589,6 +589,30 @@ private val SORTED_ARRAYS = listOf("IntArray", "LongArray", "DoubleArray", "Floa
         "fun $it.sortedArray(): $it { val r = $it(size); var i = 0; while (i < size) { r[i] = this[i]; i++ }; r.sort(); return r }\n"
 }
 
+/** Searching and copying parts of primitive arrays. */
+private val ARRAY_PARTS_USE = Regex("""\b(Int|Long|Double|Float|Byte|Char|Boolean|UInt|ULong|int|long|double|float|byte|char|boolean|uint|ulong)Array(Of)?\b""")
+private val ARRAY_PARTS_NAMES = Regex("""\.(copyOfRange|copyOf|sliceArray|indexOf|lastIndexOf|contains)\(|\bin\b""")
+private val ARRAY_PARTS = listOf("Int", "Long", "Double", "Float", "Byte", "Char", "Boolean", "UInt", "ULong").joinToString("") { e ->
+    val a = "${e}Array"
+    // Kotlin has no such search in floating-point arrays (`==` would not find NaN).
+    val search = if (e == "Double" || e == "Float") "" else """
+fun $a.indexOf(element: $e): Int { var i = 0; while (i < size) { if (this[i] == element) return i; i++ }; return -1 }
+fun $a.lastIndexOf(element: $e): Int { var i = size - 1; while (i >= 0) { if (this[i] == element) return i; i-- }; return -1 }
+fun $a.contains(element: $e): Boolean = indexOf(element) >= 0
+"""
+    """
+fun $a.copyOfRange(fromIndex: Int, toIndex: Int): $a {
+    if (toIndex > size) throw IndexOutOfBoundsException("toIndex: " + toIndex + ", size: " + size)
+    if (fromIndex > toIndex) throw IllegalArgumentException("fromIndex: " + fromIndex + " > toIndex: " + toIndex)
+    val r = $a(toIndex - fromIndex); var i = fromIndex; while (i < toIndex) { r[i - fromIndex] = this[i]; i++ }; return r
+}
+fun $a.kxa1_copyOf(newSize: Int): $a { if (newSize < 0) throw IllegalArgumentException("Invalid new array size: " + newSize + "."); val r = $a(newSize); var i = 0; while (i < size && i < newSize) { r[i] = this[i]; i++ }; return r }
+""" + search
+}
+private val ARRAY_SLICES = listOf("Int", "Long", "Double", "Float", "Byte", "Char", "Boolean", "UInt", "ULong").joinToString("") {
+    "fun ${it}Array.sliceArray(indices: IntRange): ${it}Array = if (indices.isEmpty()) ${it}Array(0) else copyOfRange(indices.first, indices.last + 1)\n"
+}
+
 /** `list + x` and `list - x`; the backend picks the `All` variant when `x` is a collection. */
 private const val LIST_OPERATORS = """
 fun <T> ArrayList<T>.kxListCopy(): ArrayList<T> { val r = ArrayList<T>(); for (x in this) r.add(x); return r }
@@ -760,6 +784,11 @@ fun <T> ArrayList<T>.ifEmpty(defaultValue: () -> ArrayList<T>): ArrayList<T> = i
 fun <T> ArrayList<T>.reverse() { var i = 0; var j = size - 1; while (i < j) { val x = get(i); this[i] = get(j); this[j] = x; i++; j-- } }
 fun <T, R> ArrayList<T>.runningFold(initial: R, operation: (R, T) -> R): ArrayList<R> { val r = ArrayList<R>(); var acc = initial; r.add(acc); for (x in this) { acc = operation(acc, x); r.add(acc) }; return r }
 fun <T, R> ArrayList<T>.scan(initial: R, operation: (R, T) -> R): ArrayList<R> = runningFold(initial, operation)
+fun <T> ArrayList<T>.runningReduce(operation: (T, T) -> T): ArrayList<T> { val r = ArrayList<T>(); for (x in this) r.add(if (r.size == 0) x else operation(r.get(r.size - 1), x)); return r }
+fun <T> ArrayList<T>.joinTo(buffer: StringBuilder, separator: String = ", ", prefix: String = "", postfix: String = "", limit: Int = -1, truncated: String = "..."): StringBuilder { buffer.append(joinToString(separator, prefix, postfix, limit, truncated)); return buffer }
+fun <T> ArrayList<T>.kxp_joinTo(buffer: StringBuilder, separator: String = ", ", prefix: String = "", postfix: String = "", limit: Int = -1, truncated: String = "...", transform: (T) -> String): StringBuilder { buffer.append(kxp_joinToString(separator, prefix, postfix, limit, truncated, transform)); return buffer }
+fun <T, R> ArrayList<T>.kxp_chunked(size: Int, transform: (ArrayList<T>) -> R): ArrayList<R> { val r = ArrayList<R>(); for (w in chunked(size)) r.add(transform(w)); return r }
+fun <T, R> ArrayList<T>.kxp_windowed(size: Int, step: Int = 1, partialWindows: Boolean = false, transform: (ArrayList<T>) -> R): ArrayList<R> { val r = ArrayList<R>(); for (w in windowed(size, step, partialWindows)) r.add(transform(w)); return r }
 fun <T, R> ArrayList<T>.foldRight(initial: R, operation: (T, R) -> R): R { var acc = initial; var i = size - 1; while (i >= 0) { acc = operation(get(i), acc); i-- }; return acc }
 fun <T, R> ArrayList<T>.foldIndexed(initial: R, operation: (Int, R, T) -> R): R { var acc = initial; var i = 0; for (x in this) { acc = operation(i, acc, x); i++ }; return acc }
 fun <T> ArrayList<T>.zipWithNext(): ArrayList<Pair<T, T>> { val r = ArrayList<Pair<T, T>>(); var i = 1; while (i < size) { r.add(Pair(get(i - 1), get(i))); i++ }; return r }
@@ -1703,10 +1732,12 @@ private val EXTRA_PARTS = listOf(
 
 fun withPrelude(src: String, p: Program): Program {
     val seq = SEQUENCES_USE.containsMatchIn(src)
+    val arrayParts = ARRAY_PARTS_USE.containsMatchIn(src) && ARRAY_PARTS_NAMES.containsMatchIn(src)
     val extra = EXTRA_PARTS.filter { it.first.containsMatchIn(src) }.joinToString("") { it.second } +
-        (if (seq && COMPARATORS_USE.containsMatchIn(src)) SEQUENCE_SORTED_WITH else "")
+        (if (seq && COMPARATORS_USE.containsMatchIn(src)) SEQUENCE_SORTED_WITH else "") +
+        (if (arrayParts) ARRAY_PARTS else "") + (if (".sliceArray(" in src) ARRAY_SLICES else "")
     val builders = BUILDERS.filter { Regex("\\b${it.first}\\b").containsMatchIn(src) }
-    val idx = INDICES_USE.containsMatchIn(src); val ranges = seq || idx || RANGE_USE.containsMatchIn(src); val result = RESULT_USE.containsMatchIn(src) || COROUTINES_USE.containsMatchIn(src); val strx = seq || STRING_EXT_USE.containsMatchIn(src) || COLLECTION_FUNS_USE.containsMatchIn(src) || STRING_FORMAT_USE.containsMatchIn(src); val text = TEXT_FUNS_USE.containsMatchIn(src); val comps = COMPARATORS_USE.containsMatchIn(src); val nonLocal = compilationContext.forceNonLocal; val exc = seq || nonLocal || result || SUPPRESSED_USE.containsMatchIn(src) || text || comps || MAP_FUNS_USE.containsMatchIn(src) || SETS_USE.containsMatchIn(src) || STRING_FORMAT_USE.containsMatchIn(src) || MAP_GET_VALUE_USE.containsMatchIn(src) || PROPERTIES_USE.containsMatchIn(src) || COLLECTION_FUNS_USE.containsMatchIn(src) || COROUTINES_USE.containsMatchIn(src) || SERIALIZATION_USE.containsMatchIn(src) || EXC_USE.containsMatchIn(src); val zip = ZIP_USE.containsMatchIn(src); val sets = seq || SETS_USE.containsMatchIn(src); val maps = sets || COLLECTION_FUNS_USE.containsMatchIn(src) || MAP_FUNS_USE.containsMatchIn(src); val pairs = seq || zip || maps || COLLECTION_FUNS_USE.containsMatchIn(src) || PAIR_USE.containsMatchIn(src)
+    val idx = INDICES_USE.containsMatchIn(src); val ranges = seq || idx || ".sliceArray(" in src || RANGE_USE.containsMatchIn(src); val result = RESULT_USE.containsMatchIn(src) || COROUTINES_USE.containsMatchIn(src); val strx = seq || STRING_EXT_USE.containsMatchIn(src) || COLLECTION_FUNS_USE.containsMatchIn(src) || STRING_FORMAT_USE.containsMatchIn(src); val text = TEXT_FUNS_USE.containsMatchIn(src); val comps = COMPARATORS_USE.containsMatchIn(src); val nonLocal = compilationContext.forceNonLocal; val exc = seq || arrayParts || nonLocal || result || SUPPRESSED_USE.containsMatchIn(src) || text || comps || MAP_FUNS_USE.containsMatchIn(src) || SETS_USE.containsMatchIn(src) || STRING_FORMAT_USE.containsMatchIn(src) || MAP_GET_VALUE_USE.containsMatchIn(src) || PROPERTIES_USE.containsMatchIn(src) || COLLECTION_FUNS_USE.containsMatchIn(src) || COROUTINES_USE.containsMatchIn(src) || SERIALIZATION_USE.containsMatchIn(src) || EXC_USE.containsMatchIn(src); val zip = ZIP_USE.containsMatchIn(src); val sets = seq || SETS_USE.containsMatchIn(src); val maps = sets || COLLECTION_FUNS_USE.containsMatchIn(src) || MAP_FUNS_USE.containsMatchIn(src); val pairs = seq || zip || maps || COLLECTION_FUNS_USE.containsMatchIn(src) || PAIR_USE.containsMatchIn(src)
     val cmp = COMPARABLE_USE.containsMatchIn(src); val arrx = sets || DEQUE_USE.containsMatchIn(src) || COLLECTION_FUNS_USE.containsMatchIn(src) || ARRAY_EXT_USE.containsMatchIn(src); val lists = builders.isNotEmpty() || arrx || LIST_USE.containsMatchIn(src); val linit = LIST_INIT_USE.containsMatchIn(src); val scope = COROUTINES_USE.containsMatchIn(src) || SCOPE_USE.containsMatchIn(src); val aon = ARRAY_OF_NULLS_USE.containsMatchIn(src); val amore = ARRAY_MORE_USE.containsMatchIn(src); val lz = LAZY_USE.containsMatchIn(src); val anyObj = ANY_OBJ_USE.containsMatchIn(src); val mm = MIN_MAX_USE.containsMatchIn(src); val el = EMPTY_LIST_USE.containsMatchIn(src); val mmod = MEMORY_MODEL_USE.containsMatchIn(src); val kcls = KCLASS_USE.containsMatchIn(src)
     val coro = COROUTINES_USE.containsMatchIn(src); val ser = SERIALIZATION_USE.containsMatchIn(src); val bytes = BYTES_USE.containsMatchIn(src); val strm = seq || STRING_MORE_USE.containsMatchIn(src); val fmt = STRING_FORMAT_USE.containsMatchIn(src); val colls = seq || COLLECTION_FUNS_USE.containsMatchIn(src); val mgv = MAP_GET_VALUE_USE.containsMatchIn(src); val props = PROPERTIES_USE.containsMatchIn(src)
     val arcRefs = ARC_REFS_USE.containsMatchIn(src)

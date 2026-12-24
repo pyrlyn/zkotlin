@@ -149,6 +149,8 @@ class NativeBackend(internal val prog: Program, internal val genericClasses: Map
         "ArcWeak" -> if (arcMode) Ty.Weak else fail("WeakReference and StableRef need --memory=arc")
         "HashMap", "LinkedHashMap", "MutableMap", "Map" -> mapTy(resolve(t.args[0]), resolve(t.args[1]))
         "ArrayList", "MutableList", "List" -> Ty.ListTy(resolve(t.args.single()).also { if (it == Ty.Unit) fail("lists of Unit are not supported") })
+        // A collection of unknown kind is a list: a set given for it is a compile error.
+        "Collection", "MutableCollection" -> if (t.name in genericIfaces || t.name in genericClasses) instanceTy(t.name, t.args) else Ty.ListTy(resolve(t.args.single()))
         "\$Fn" -> fnTy(t.args.dropLast(1).map { resolveData(it) }, resolveRet(t.args.last()))
         "\$FnR" -> fnTy(t.args.dropLast(1).map { resolveData(it) }, resolveRet(t.args.last()), receiver = true)
         "\$FnS" -> fnTy(t.args.dropLast(1).map { resolveData(it) }, resolveRet(t.args.last()), susp = true)
@@ -2723,7 +2725,7 @@ class NativeBackend(internal val prog: Program, internal val genericClasses: Map
             }
             return null
         }
-        // `forEach` of a map, a string or a range is a `for` loop over its entries, chars or numbers.
+        // `forEach` of a map, a string, a primitive array or a range is a `for` loop over its entries, chars or numbers.
         val each = c is MemberE && c.n == "forEach" && probeType(c.recv).let { t -> (if (t is Ty.NBox) t.inner else t).let { it != null && eachLoop(it) } }
         if (c !is MemberE || !each && c.n !in setOf("let", "also", "takeIf", "takeUnless") || e.args.isNotEmpty() || e.typeArgs.isNotEmpty() ||
             extFuns[c.n].orEmpty().any { it.name !in compilationContext.libFuns }) return null
@@ -2750,7 +2752,7 @@ class NativeBackend(internal val prog: Program, internal val genericClasses: Map
     }
     internal var scopeN = 0
     /** Types whose `forEach` is a plain `for` loop (lists have their own code, see listLambda). */
-    internal fun eachLoop(t: Ty): Boolean = t is Ty.MapTy || t == Ty.Str || progKind(t) != null
+    internal fun eachLoop(t: Ty): Boolean = t is Ty.MapTy || t == Ty.Str || t is Ty.Arr || progKind(t) != null
 
     /** Superclass of the class being compiled (for `super.f()`), or a compile error. */
     internal fun superOf(): ClassInfo {
@@ -3204,7 +3206,11 @@ class NativeBackend(internal val prog: Program, internal val genericClasses: Map
                 val pairs = e.args.map { pair(it) ?: fail("$n arguments must be `key to value` pairs") }
                 val exp = expected.lastOrNull { it.first === e }?.second?.takeIf { mapArgs(it) != null }
                 if (e.typeArgs.size != 2 && pairs.isEmpty() && exp == null) fail("$n needs explicit key/value types, e.g. $n<Int, Long>()")
-                fun join(xs: List<E>, what: String) = joinTypes(xs, xs.map { probeType(it) ?: fail("cannot infer the $what type of $n") })
+                // `"b" to listOf()`: the other pairs tell the type.
+                fun join(xs: List<E>, what: String): Ty {
+                    val known = xs.mapNotNull { x -> probeType(x)?.let { x to it } }.ifEmpty { fail("cannot infer the $what type of $n") }
+                    return joinTypes(known.map { it.first }, known.map { it.second })
+                }
                 val t = (if (e.typeArgs.size == 2) mapTy(resolve(e.typeArgs[0]), resolve(e.typeArgs[1])) else exp
                     ?: mapTy(join(pairs.map { it.first }, "key"), join(pairs.map { it.second }, "value")))
                 if (t is Ty.Cls) {

@@ -521,7 +521,7 @@ internal fun NativeBackend.method(r: Val, n: String, e0: CallE): Val {
         return withTemps(listOf(r)) { (x) -> genNamedCall(f.name, CallE(NameE(f.name), e0.typeArgs, listOf(x) + e0.args, e0.lambda, line = line)) }
     }
     // The list functions of sets, ranges, primitive arrays, strings and maps work on a copy of the elements.
-    if (n in COLLECTION_FUN_NAMES && "kxEntries" in extFuns && !hasMember(t, n) && !(n == "forEach" && t is Ty.MapTy)) {
+    if (n in COLLECTION_FUN_NAMES && "kxEntries" in extFuns && (!hasMember(t, n) || n == "count" && argc > 0) && !(n == "forEach" && t is Ty.MapTy)) {
         val copy = if (mapArgs(t) != null) "kxEntries" else "toList"
         if (mapArgs(t) != null || t is Ty.Arr || t == Ty.Str || n != "reversed" && t is Ty.Cls && t.name in compilationContext.libClasses && hasMember(t, copy) || isLibCollection(t))
             return method(method(r, copy, CallE(MemberE((e0.callee as? MemberE)?.recv ?: e0.callee, copy, false, line = line), emptyList(), emptyList(), null, line = line)), n, e0)
@@ -536,8 +536,9 @@ internal fun NativeBackend.method(r: Val, n: String, e0: CallE): Val {
             invokeFn(f, CallE(pe, e0.typeArgs, e0.args, e0.lambda, line = line))
         }
     }
+    if (n == "count" && argc == 0 && t is Ty.ListTy) return property(r, "size")
     dataMethod(r, n, e0)?.let { return it }
-    // `forEach` of a map, a string or a range whose receiver is already evaluated (see scopeFn).
+    // `forEach` of a map, a string, a primitive array or a range whose receiver is already evaluated (see scopeFn).
     if (n == "forEach" && eachLoop(t) && e0.lambda != null && e0.args.isEmpty() && e0.lambda.params.size <= 1)
         return withTemps(listOf(r)) { (x) -> genStmt(ForS(e0.lambda.params.firstOrNull() ?: "it", x, e0.lambda, line)); Val("", Ty.Unit) }
     if ((t is Ty.ListTy && n in setOf("map", "filter", "forEach", "sumOf", "count") || n == "forEach" && eachLoop(t)) && e0.lambda == null && e0.args.size == 1 && e0.args[0] !is NamedE) {
