@@ -17,6 +17,10 @@ val SEQUENCES = """
 interface Iterator<T> { operator fun next(): T; operator fun hasNext(): Boolean }
 interface Iterable<T> { operator fun iterator(): Iterator<T> }
 interface Sequence<T> { operator fun iterator(): Iterator<T> }
+class KxListIterable<T>(val a: List<T>) : Iterable<T> {
+    override fun iterator(): Iterator<T> = KxListIter<T>(a)
+    override fun toString(): String = a.toString()
+}
 class KxFunSeq<T>(val make: () -> Iterator<T>) : Sequence<T> { override fun iterator(): Iterator<T> = make() }
 // The iterator of the program may be used after a loop over the sequence: it is not closed.
 class KxOwnIter<T>(val s: Iterator<T>) : Iterator<T> { override fun hasNext(): Boolean = s.hasNext(); override fun next(): T = s.next() }

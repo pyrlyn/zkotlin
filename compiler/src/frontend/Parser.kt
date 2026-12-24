@@ -18,6 +18,9 @@ private val MEMBER_MODS = setOf("override", "open", "public", "private", "protec
 internal fun isOpTok(x: Tok, vararg ss: String) = x.k == K.OP && x.s in ss
 internal fun isIdTok(x: Tok, vararg ss: String) = x.k == K.ID && x.s in ss
 
+/** The parameter of an implicit primary constructor that stands next to a parameterless secondary one. */
+internal const val IMPLICIT_PRIMARY = "\$primary"
+
 class Parser(toks: List<Tok>) {
     /** Tokens padded with extra EOF tokens, so lookahead (`t[p + 1]`) at the end of an unclosed file is an error, not a crash. */
     private val t: List<Tok> = companionExtensions(if (toks.isNotEmpty() && toks.last().k == K.EOF) toks + List(8) { toks.last() } else toks)
@@ -2499,9 +2502,11 @@ class Parser(toks: List<Tok>) {
         // initializers, the others delegate to it like `this()` and then run their bodies.
         val plain = secs.filter { it.kind == null }
         if (!hasPrimary && plain.size > 1 && secs.none { it.kind == "super" }) {
-            // The implicit primary would clash with a parameterless constructor (and skip its body for the others).
-            if (plain.any { it.params.isEmpty() }) fail("a parameterless constructor next to other non-delegating constructors is not supported")
-            for ((i, sc) in rest.withIndex()) if (sc.kind == null) rest[i] = SecCtor(sc.params, "this", emptyList(), sc.body, sc.line)
+            // Next to a parameterless constructor the implicit primary takes a parameter that no call written in Kotlin can name.
+            val marked = plain.any { it.params.isEmpty() }
+            if (marked) ctorParams.add(Param(IMPLICIT_PRIMARY, TypeRef("Int", emptyList(), false)))
+            for ((i, sc) in rest.withIndex()) if (sc.kind == null)
+                rest[i] = SecCtor(sc.params, "this", if (marked) listOf(NamedE(IMPLICIT_PRIMARY, IntL(0, false, line = sc.line), line = sc.line)) else emptyList(), sc.body, sc.line)
         } else if (!hasPrimary) {
             val prim = secs.firstOrNull { it.kind != "this" } ?: fail("a class without a primary constructor needs a non-delegating constructor")
             rest.remove(prim)

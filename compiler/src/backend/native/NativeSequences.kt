@@ -6,6 +6,27 @@ internal fun NativeBackend.isSequence(t: Ty?): Boolean = implements(t, "Sequence
 /** Does the program's type [t] implement `Iterable<T>`? */
 internal fun NativeBackend.isIterable(t: Ty?): Boolean = implements(t, "Iterable")
 
+/** `T` of the library's `Iterable<T>`, or null for another type. */
+internal fun NativeBackend.iterableElem(t: Ty): Ty? =
+    instOrigin[(t as? Ty.Iface)?.name]?.takeIf { it.first == "Iterable" }?.second?.singleOrNull()?.let { resolveGlobal(it) }
+
+/** The element type of the library's collection [t] that is not a list (a set, a range), or null for another type. */
+internal fun NativeBackend.copiedElem(t: Ty): Ty? {
+    if (!copiesToList(t)) return null
+    val list = probe { method(Val("undef", t), "toList", CallE(NameE("toList", line = line), emptyList(), emptyList(), null, line = line)).t }
+    return (list as? Ty.ListTy)?.elem
+}
+
+/** The library's collection [v] as the `Iterable` [t]: an object over the list, or over a copy of another collection. */
+internal fun NativeBackend.toIterable(v: Val, t: Ty): Val? {
+    val el = iterableElem(t) ?: return null
+    if (v.t !is Ty.ListTy && !copiesToList(v.t)) return null
+    return withTemps(listOf(v)) { (x) ->
+        val list = if (v.t is Ty.ListTy) x else CallE(MemberE(x, "toList", false, line = line), emptyList(), emptyList(), null, line = line)
+        coerce(genNamedCall("KxListIterable", CallE(NameE("KxListIterable", line = line), listOf(tyRef(el)), listOf(list), null, line = line)), t)
+    }
+}
+
 private fun NativeBackend.implements(t: Ty?, iface: String): Boolean {
     if ("KxFunSeq" !in compilationContext.libClasses) return false
     fun seq(n: String) = instOrigin[n]?.first == iface

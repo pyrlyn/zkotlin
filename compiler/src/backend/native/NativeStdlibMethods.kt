@@ -562,7 +562,7 @@ internal fun NativeBackend.method(r: Val, n0: String, e0: CallE): Val {
         val it0 = NameE("it", line = line)
         val tn = ((a as? UnE)?.e as? NameE)?.n
         val call: E = when {
-            a is UnE && a.op == UnOp.REF && a.e is NullL && a.ref!! in funDecls -> CallE(NameE(a.ref), emptyList(), listOf(it0), null)
+            a is UnE && a.op == UnOp.REF && a.e is NullL && (a.ref!! in funDecls || a.ref in Overloads.map && lookup(a.ref) == null) -> CallE(NameE(a.ref), emptyList(), listOf(it0), null)
             a is UnE && a.op == UnOp.REF && tn != null && lookup(tn) == null && tn in classes -> {
                 val m = a.ref!!
                 if (m in classes.getValue(tn).methods && !m.startsWith("\$prop\$")) CallE(MemberE(it0, m, false), emptyList(), emptyList(), null) else MemberE(it0, m, false)

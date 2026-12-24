@@ -36,6 +36,8 @@ internal fun NativeBackend.isCheck(v: Val, t: TypeRef): String {
     if (t.name == "Any") return nonNull
     if (target != null && statically(v.t, target)) return nonNull
     if (!(v.t is Ty.Cls || v.t is Ty.Iface)) return if (target == v.t) nonNull else "false"
+    // The object over a library collection ([toIterable]) does not tell which one it is.
+    if (iterableElem(v.t) != null && (target == null || target is Ty.ListTy || copiesToList(target))) fail("type check of an Iterable against ${t.name} is not supported")
     if (isAny(v.t) && target is Ty.Iface && target.name.substringBefore('$') == "Comparable") fail("Any as Comparable is not supported")
     if (isAny(v.t) && target != null && target !is Ty.Cls && target !is Ty.Iface && anyBoxName(target) == null) fail("type check of Any against $target is not supported")
     val boxed = if (isAny(v.t)) target?.let { anyBoxName(it) } else null

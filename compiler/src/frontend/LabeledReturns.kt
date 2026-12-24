@@ -1,10 +1,16 @@
 package zkotlin
 
+internal const val RETURN_LOCAL = "\$retv"
+
+/** The local holding the value of a lambda left by `return@label value`, if [e] is such a lambda's body. */
+internal fun returnLocal(e: WhenE): String? =
+    (e.branches.singleOrNull()?.takeIf { it.conds == null }?.body?.stmts?.firstOrNull() as? VarS)?.name?.takeIf { it.startsWith(RETURN_LOCAL) }
+
 /**
  * `return@label` out of the lambda [label] names. Lambdas of `forEach`, `map` and the like are expanded in place, so
  * there is no function to return from: at the end of the lambda these returns are rewritten into plain control flow.
  *  - `if (c) return@f a; rest` becomes `if (c) a else { rest }`, likewise for `when` and `x ?: return@f a`;
- *  - returns without a value anywhere else (in a loop, in a nested lambda) jump out of a loop that runs once.
+ *  - returns anywhere else (in a loop, in a nested lambda) jump out of a loop that runs once, a value goes through a local.
  */
 internal class LabeledReturns(val label: String?) {
     var used = false
@@ -21,10 +27,26 @@ internal class LabeledReturns(val label: String?) {
 
     fun lower(ss: List<S>): List<S> {
         tail(ss)?.let { return it }
-        returns(ss).firstOrNull { it.e != null }?.let { throw CompileError("line ${it.line}: 'return@$label' with a value is not supported here") }
+        if (returns(ss).any { it.e != null }) return listOf(byLocal(ss))
         val end = "\$ret${++compilationContext.nextReturn}"
         val body = Subst(emptyMap(), srw = { x -> if (mine(x)) JumpS(true, line = x.line).also { it.label = end } else null }).block(Block(ss))
         return listOf(WhileS(BoolL(false), body, isDo = true, line = ss[0].line).also { it.label = end })
+    }
+
+    /** `{ var r; do { ...r = value; break... } while (false); r }`: the backend finds the type of `r`, see [returnLocal]. */
+    private fun byLocal(ss: List<S>): S {
+        val line = ss[0].line; val last = ss.last()
+        val bad = returns(ss).firstOrNull { it.e == null || has(it.e) } ?: last.takeIf { it !is ExprS && it !is RetS }
+        if (bad != null) throw CompileError("line ${bad.line}: 'return@$label' with a value is not supported here")
+        val end = "\$ret${++compilationContext.nextReturn}"
+        val name = RETURN_LOCAL + compilationContext.nextReturn
+        fun local(l: Int) = NameE(name, line = l)
+        val body = Subst(emptyMap(), srw = { x ->
+            if (!mine(x)) null else ExprS(WhenE(null, listOf(WhenBranch(null, Block(listOf(
+                AssignS(local(x.line), "=", (x as RetS).e!!, line = x.line), JumpS(true, line = x.line).also { it.label = end })))), line = x.line), line = x.line)
+        }).block(Block(ss.dropLast(1) + if (last is ExprS && !isThrow(last.e)) AssignS(local(last.line), "=", last.e, line = last.line) else last))
+        return ExprS(WhenE(null, listOf(WhenBranch(null, Block(listOf(VarS(name, true, null, NullL().also { it.line = line }, line = line),
+            WhileS(BoolL(false), body, isDo = true, line = line).also { it.label = end }, ExprS(local(line), line = line))))), line = line), line = line)
     }
 
     /** Does every path through [b] end in a return of this lambda or leave it otherwise? */
