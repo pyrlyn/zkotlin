@@ -1498,8 +1498,21 @@ class Parser(toks: List<Tok>) {
     private fun localsOf(f: FunD): Set<String> {
         val out = HashSet<String>(f.params.map { it.name })
         Subst(emptyMap(), srw = { x -> if (x is VarS) out.add(x.name); if (x is ForS) out.add(x.name); null },
-            rw = { x -> if (x is LambdaE) out.addAll(x.body.params); if (x is CallE) x.lambda?.let { out.addAll(it.params) }; null }).fn(f)
+            rw = { x -> ((x as? LambdaE)?.body ?: (x as? CallE)?.lambda)?.let { if (it.params.isEmpty()) out.add("it") else out.addAll(it.params) }; null }).fn(f)
         return out
+    }
+
+    /** Whether the code of [f], its local declarations included, names the type [n]. */
+    private fun namesType(f: FunD, n: String): Boolean {
+        var hit = false
+        val seen = object : AbstractMap<String, TypeRef>() {
+            override val entries: Set<Map.Entry<String, TypeRef>> get() = emptySet()
+            override fun get(key: String): TypeRef? { if (key == n) hit = true; return null }
+        }
+        lateinit var s: Subst
+        s = Subst(seen, srw = { x -> when (val d = (x as? LocalDeclS)?.d) { is ClassD -> { eachBody(d) { s.fn(it) }; d.fields.forEach { it.type?.let { t -> s.ty(t) } } }; is FunD -> s.fn(d) }; null })
+        s.fn(f)
+        return hit
     }
 
     /** Declared or literal-evident type of the parameter or local `val` [n] of [f]; null if unknown. */
@@ -1711,6 +1724,8 @@ class Parser(toks: List<Tok>) {
                 val asLambda = HashSet<FunD>()
                 val capCls = HashMap<String, List<Pair<String, TypeRef>>>()
                 val genTps = HashMap<String, List<String>>()
+                // Type parameters of the lifted classes whose captured values have no declared type; constructions infer them.
+                val capTps = HashMap<String, MutableList<String>>()
                 val genFunTps = HashMap<String, List<String>>()
                 val capFun = HashMap<String, List<Pair<String, TypeRef>>>()
                 val ownerNames = owner?.let { o -> o.methods.map { it.name } + newMethods.map { it.name } }?.toSet() ?: emptySet()
@@ -1788,7 +1803,15 @@ class Parser(toks: List<Tok>) {
                             fun usageType(c: String): TypeRef? =
                                 d.fields.firstOrNull { it.type != null && (it.init as? NameE)?.n == c }?.type
                                     ?: d.methods.firstOrNull { it.ret != null && it.params.isEmpty() && ((it.exprBody as? NameE)?.n == c || ((it.body?.stmts?.singleOrNull() as? RetS)?.e as? NameE)?.n == c) }?.ret
-                            capCls[d.name] = capd.map { c -> c to ((if (c == OUTER_SELF) selfType(owner!!) else localType(f, c)) ?: usageType(c) ?: d.typeParams.firstOrNull { it == "R\$$c" }?.let { TypeRef(it, emptyList(), false) } ?: RecvLocalClasses.capType[c] ?: no()) }
+                            // A value whose type is not written down (a lambda parameter, `val x = f()`): the class is generic over
+                            // it, so constructing it with the value tells the type.
+                            fun inferred(c: String): TypeRef {
+                                if (d.typeParams.any { !it.startsWith("R\$") } || namesType(f, d.name)) no()
+                                val tp = "U\$$c"
+                                capTps.getOrPut(d.name) { ArrayList() }.add(tp)
+                                return TypeRef(tp, emptyList(), false)
+                            }
+                            capCls[d.name] = capd.map { c -> c to ((if (c == OUTER_SELF) selfType(owner!!) else localType(f, c)) ?: usageType(c) ?: d.typeParams.firstOrNull { it == "R\$$c" }?.let { TypeRef(it, emptyList(), false) } ?: RecvLocalClasses.capType[c] ?: inferred(c)) }
                         }
                         val n = if (d is ClassD) d.name else (d as InterfaceD).name
                         val nn = fresh(n)
@@ -1803,7 +1826,7 @@ class Parser(toks: List<Tok>) {
                             copyClass(Subst(probe), d, d.name)
                             capCls[d.name]?.forEach { (_, t) -> Subst(probe).ty(t) }
                             d.superTypeArgs.values.flatten().forEach { Subst(probe).ty(it) }
-                            if (hit) genTps[n] = tps
+                            if (hit && n in capTps) capTps.getValue(n).addAll(0, tps) else if (hit) genTps[n] = tps
                         }
                         val gargs = genTps[n]?.map { TypeRef(it, emptyList(), false) } ?: emptyList()
                         if (nn != n || gargs.isNotEmpty()) { rename[n] = nn; types[n] = TypeRef(nn, gargs, false) }
@@ -1896,7 +1919,7 @@ class Parser(toks: List<Tok>) {
                     is ClassD -> classes.add(copyClass(sub, d, rename[d.name] ?: d.name).let { c0 ->
                         // The companion objects of the enclosing classes stay in scope.
                         if (owner != null) NestedClasses.outer[c0.name] = owner.name
-                        val c = genTps[d.name]?.let { tps -> ClassD(c0.name, c0.fields, c0.supers, c0.methods, c0.line, c0.ctorParams, c0.inits, c0.superArgs, tps, c0.enumEntries, c0.isValue, c0.superTypeArgs) } ?: c0
+                        val c = (genTps[d.name] ?: capTps[d.name]?.let { c0.typeParams + it })?.let { tps -> ClassD(c0.name, c0.fields, c0.supers, c0.methods, c0.line, c0.ctorParams, c0.inits, c0.superArgs, tps, c0.enumEntries, c0.isValue, c0.superTypeArgs) } ?: c0
                         val cs = capCls[d.name] ?: return@let c
                         // Inside the class the captured values are its hidden `$cap$x` properties.
                         val names = cs.map { it.first }.toSet()
