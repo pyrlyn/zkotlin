@@ -1,16 +1,33 @@
 # zpit: unit tests and a pinned-fixture mutation-score gate (see zpit/ci.sh).
+# The formatting check runs first. A pull request starts this workflow once, when it is opened or marked ready for
+# review; after a later push, comment `/ci` or `run ci` on it (ci-command.yml).
 name: zpit
 on:
+  workflow_dispatch:
   pull_request:
+    types: [opened, reopened, ready_for_review]
     paths: ["zpit/**", ".github/workflows/zpit.yml"]
   push:
     branches: [main]
     paths: ["zpit/**", ".github/workflows/zpit.yml"]
 concurrency:
-  group: zpit-${{ github.ref }}
+  group: zpit-${{ github.event_name == 'push' && github.ref || github.event.pull_request.head.label || format('{0}:{1}', github.repository_owner, github.ref_name) }}
   cancel-in-progress: true
 jobs:
+  fmt:
+    if: github.event_name != 'pull_request' || !github.event.pull_request.draft
+    runs-on: ubuntu-26.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+      - uses: mlugg/setup-zig@v2
+        with:
+          version: 0.17.1
+      - name: Check Zig formatting
+        working-directory: zpit
+        run: zig fmt --check src build.zig
   test:
+    needs: fmt
     runs-on: ubuntu-26.04
     timeout-minutes: 20
     steps:
@@ -25,11 +42,17 @@ jobs:
           llvm-as --version | head -1
           lli --version | head -1
           opt --version | head -1
-      - name: Check Zig formatting
-        working-directory: zpit
-        run: zig fmt --check src build.zig
       - name: zig build test
         working-directory: zpit
         run: zig build test
       - name: pinned fixture score gate
         run: zpit/ci.sh
+  manual-result:
+    name: manual result
+    needs: [fmt, test]
+    if: always() && github.event_name == 'workflow_dispatch'
+    permissions:
+      statuses: write
+    uses: pyrlyn/ci/.github/workflows/ci-report.yml@6ef9d2e4bb1b1e1bcd3b33fad962d0de7e29d106
+    with:
+      needs: ${{ toJSON(needs) }}

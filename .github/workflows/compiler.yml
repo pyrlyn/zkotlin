@@ -4,21 +4,32 @@
 # The CLR matrix runs real dotnet on Linux x86_64, Linux arm64 and macOS arm64. macOS x86_64 executes
 # those assemblies with the x64 runtime under Rosetta. Windows x86_64 executes the Linux x86_64 assemblies.
 # Linux x86_64 also runs compiler/tests/dotnet/bench.py (phases, cold/warm, RSS, sizes).
+#
+# Order: the Linux jobs, then macOS and Windows. A failed job stops the rest. A pull request starts this
+# workflow once, when it is opened or marked ready for review; drafts and later pushes start nothing. Comment
+# `/ci` or `run ci` on the pull request to run it for the last commit (ci-command.yml). GitHub does not count
+# such a run on the pull request, so `manual-result` copies its result to the commit.
 name: compiler
 on:
   # Re-request this workflow on a branch when a hosted macOS job is dropped for capacity
-  # (gh workflow run compiler.yml --ref <branch>). pull_request and push are unchanged.
+  # (gh workflow run compiler.yml --ref <branch>). ci-command.yml starts it too.
   workflow_dispatch:
   pull_request:
+    types: [opened, reopened, ready_for_review]
     paths: ["compiler/**", "native/gc/**", "bench/gc", "bench/wasm/**", "bin/zkotlinc", "bin/newkotlinc", "mutation/**", ".github/workflows/compiler.yml"]
   push:
     branches: [main]
     paths: ["compiler/**", "native/gc/**", "bench/gc", "bench/wasm/**", "bin/zkotlinc", "bin/newkotlinc", "mutation/**", ".github/workflows/compiler.yml"]
+# A pull request and the manual runs on its branch share a group, so a new run replaces the old one.
 concurrency:
-  group: compiler-${{ github.ref }}
+  group: compiler-${{ github.event_name == 'push' && github.ref || github.event.pull_request.head.label || format('{0}:{1}', github.repository_owner, github.ref_name) }}
   cancel-in-progress: true
 jobs:
   test:
+    needs: [linux, linux-arm64-compiler, linux-arm64, mutation-jvm]
+    permissions: &stop-permissions
+      contents: read
+      actions: write # stop the run when this job fails
     runs-on: macos-26
     timeout-minutes: 120
     env:
@@ -88,11 +99,16 @@ jobs:
         run: python3 compiler/tests/dotnet/matrix.py --publish compiler/build/dotnet-matrix
       - name: .NET compatibility matrix on macOS x64
         run: bash compiler/tests/dotnet/osx-x64.sh compiler/build/dotnet-matrix
+      - &stop-run
+        if: failure()
+        uses: pyrlyn/ci/.github/actions/stop-run@6ef9d2e4bb1b1e1bcd3b33fad962d0de7e29d106
   # Binding-generator --kn output, compiled and run with stock Kotlin/Native 2.4.21. A missing
   # toolchain fails (KN_STRICT). This job is meant to be a required check of its own; the
   # repository ruleset is not writable from this PR, so it must be added there separately.
   kn:
     name: kn.sh (Kotlin/Native 2.4.21)
+    needs: [linux, linux-arm64-compiler, linux-arm64, mutation-jvm]
+    permissions: *stop-permissions
     runs-on: macos-26
     timeout-minutes: 60
     env:
@@ -123,7 +139,10 @@ jobs:
         run: ZKOTLIN_KN_FLAGS=-opt compiler/build.sh
       - name: compiler/tests/ffi/kn.sh
         run: compiler/tests/ffi/kn.sh
+      - *stop-run
   linux:
+    if: github.event_name != 'pull_request' || !github.event.pull_request.draft
+    permissions: *stop-permissions
     runs-on: ubuntu-26.04
     timeout-minutes: 90
     env:
@@ -203,9 +222,12 @@ jobs:
           python3 compiler/tests/dotnet/bench.py --rounds 2 --out compiler/build/clr13-report.json
       - name: Upstream tests
         run: python3 compiler/tests/upstream/run.py --nkc compiler/build/zkotlinc.kexe --jobs 4
+      - *stop-run
   # Linux arm64. Kotlin/Native runs on macOS and on Linux x86_64 only, so the compiler for this platform is
   # cross-built here and handed to the job below, which runs it on a real arm64 runner.
   linux-arm64-compiler:
+    if: github.event_name != 'pull_request' || !github.event.pull_request.draft
+    permissions: *stop-permissions
     runs-on: ubuntu-26.04
     timeout-minutes: 20
     env:
@@ -226,8 +248,10 @@ jobs:
           path: compiler/build/linux_arm64/zkotlinc.kexe
           if-no-files-found: error
           retention-days: 3
+      - *stop-run
   linux-arm64:
     needs: linux-arm64-compiler
+    permissions: *stop-permissions
     runs-on: ubuntu-26.04-arm
     timeout-minutes: 90
     steps:
@@ -286,7 +310,10 @@ jobs:
       # The cross-built compiler runs here, and dotnet executes the assemblies it produces.
       - name: .NET compatibility matrix
         run: python3 compiler/tests/dotnet/matrix.py
+      - *stop-run
   mutation-jvm:
+    if: github.event_name != 'pull_request' || !github.event.pull_request.draft
+    permissions: *stop-permissions
     runs-on: ubuntu-26.04
     timeout-minutes: 30
     steps:
@@ -312,11 +339,13 @@ jobs:
           --tests 'zkotlin.mutation.GoldenTest.compilationOrderDoesNotAffectIr'
           --tests 'zkotlin.mutation.LlvmIrGlobalsTest'
           --tests 'zkotlin.mutation.CilCfgTest'
+      - *stop-run
   # Executes the assemblies built on Linux x86_64. This job does not build the compiler:
   # Kotlin/Native has no Windows host in this workflow, and a missing runtime is not a skip.
   dotnet-windows:
     name: dotnet windows-x64
-    needs: linux
+    needs: [linux, linux-arm64-compiler, linux-arm64, mutation-jvm]
+    permissions: *stop-permissions
     runs-on: windows-2025
     timeout-minutes: 30
     defaults:
@@ -340,3 +369,13 @@ jobs:
           path: compiler/build/dotnet-matrix
       - name: .NET compatibility matrix
         run: python3 compiler/tests/dotnet/matrix.py --execute compiler/build/dotnet-matrix
+      - *stop-run
+  manual-result:
+    name: manual result
+    needs: [test, kn, linux, linux-arm64-compiler, linux-arm64, mutation-jvm, dotnet-windows]
+    if: always() && github.event_name == 'workflow_dispatch'
+    permissions:
+      statuses: write
+    uses: pyrlyn/ci/.github/workflows/ci-report.yml@6ef9d2e4bb1b1e1bcd3b33fad962d0de7e29d106
+    with:
+      needs: ${{ toJSON(needs) }}
