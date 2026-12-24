@@ -2434,12 +2434,16 @@ class NativeBackend(internal val prog: Program, internal val genericClasses: Map
     internal fun genTemplate(e: StrL): Val {
         if (e.isConstant) return Val(cstr(e.text), Ty.Str)
         val sb = emitT("call ptr @rt_sb_new()")
+        // A part that throws leaves the template: an owned variable gets the unfinished string freed on the way out.
+        val holder = if (excMode && !isQuiet(e)) { scopes.add(Scope()); declare("\$tmp${tmpN++}", Ty.SB, false, true) } else null
+        if (holder != null) emit("store ptr $sb, ptr ${holder.slot}")
         for (p in e.parts) {
             when (p) {
                 is StrText -> if (p.s.isNotEmpty()) emit("call void @rt_sb_str(ptr $sb, ptr ${cstr(p.s)})")
                 is E -> appendVal("rt_sb_", "ptr $sb, ", genExpr(p))
             }
         }
+        if (holder != null) { emit("store ptr null, ptr ${holder.slot}"); releaseScope(scopes.last()); scopes.removeAt(scopes.size - 1) }
         return Val(emitT("call ptr @rt_sb_done(ptr $sb)"), Ty.Str, true)
     }
 
@@ -3352,7 +3356,7 @@ class NativeBackend(internal val prog: Program, internal val genericClasses: Map
             "println", "print" -> {
                 if (e.args.size > 1) fail("$n expects at most one argument")
                 val a = e.args.singleOrNull()
-                if (a is StrL) for (p in a.parts) {
+                if (a is StrL && isQuiet(a)) for (p in a.parts) {
                     when (p) {
                         is StrText -> if (p.s.isNotEmpty()) emit("call void @rt_print_str(ptr ${cstr(p.s)})")
                         is E -> appendVal("rt_print_", "", genExpr(p))
