@@ -2837,6 +2837,7 @@ class NativeBackend(internal val prog: Program, internal val genericClasses: Map
             val t = if (qn == "Double.fromBits") Ty.F64 else Ty.F32; val i = if (t == Ty.F64) Ty.I64 else Ty.I32
             return Val(emitT("bitcast ${i.llvm} ${coerce(genExpr(e.args[0]), i).v} to ${t.llvm}"), t)
         }
+        if (callee is NameE && callee.n in ENUM_FUNS && e.typeArgs.size == 1 && callee.n !in funDecls && lookup(callee.n) == null) return genEnumFun(callee.n, e)
         if (qn != null && qn in NANOS) return Val(emitT("call i64 @rt_nanos()"), Ty.I64)
         if (callee is NameE && callee.n == "staticCFunction" && lookup(callee.n) == null && callee.n !in funDecls) return genStaticCFunction(e)
         if (qn != null && (qn == "kotlin.math.sqrt" || qn == "kotlin.math.abs")) return genNamedCall(qn, e)

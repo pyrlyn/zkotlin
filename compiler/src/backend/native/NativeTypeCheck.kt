@@ -291,6 +291,18 @@ internal fun NativeBackend.applyCasts(casts: List<Pair<String, TypeRef>>) {
     }
 }
 
+internal val ENUM_FUNS = setOf("enumValues", "enumEntries", "enumValueOf")
+
+/** `enumValues<T>()`, `enumEntries<T>()` and `enumValueOf<T>(name)`: `T` is concrete here, also a reified one. */
+internal fun NativeBackend.genEnumFun(n: String, e: CallE): Val {
+    val t = resolve(e.typeArgs.single())
+    val name = (t as? Ty.Cls)?.name?.takeIf { classDecls[it]?.enumEntries != null } ?: fail("$n needs an enum class, found $t")
+    val all = NameE("$name\$values", line = line)
+    if (n != "enumValueOf") return genExpr(all)
+    return genNamedCall("kxEnumValueOf", CallE(NameE("kxEnumValueOf", line = line), emptyList(),
+        listOf(all, e.args.singleOrNull() ?: fail("enumValueOf needs one argument"), strL(name).also { it.line = line }), null, line = line))
+}
+
 /** Simple name of a value's static type when that is also its runtime class (primitives, strings, final classes). */
 internal fun NativeBackend.runtimeClassName(t: Ty): String? = when (t) {
     Ty.I32 -> "Int"; Ty.I64 -> "Long"; Ty.F64 -> "Double"; Ty.F32 -> "Float"; Ty.I1 -> "Boolean"; Ty.Char -> "Char"; Ty.I8 -> "Byte"
@@ -299,10 +311,20 @@ internal fun NativeBackend.runtimeClassName(t: Ty): String? = when (t) {
     else -> null
 }
 
+/** Simple and qualified name of the program's class [n] (a generic instance has its class's); null for one without a name. */
+private fun NativeBackend.classNames(n: String): Pair<String, String>? {
+    val base = instOrigin[n]?.first ?: n
+    if (base !in classDecls && base !in genericClasses && base !in PRELUDE_EXCEPTIONS) return null
+    val outer = NestedClasses.outer[base]
+    val simple = if (outer == null) base else base.removePrefix("$outer$")
+    if ('$' in simple) return null
+    return simple to (if (outer == null) simple else (classNames(outer) ?: return null).second + "." + simple)
+}
+
 /**
  * `T::class` / `e::class`: a `KClass(simpleName, qualifiedName)`. A type name is resolved statically (type parameters
- * are concrete after monomorphization); for an expression (evaluated for its side effects) the static type must be
- * its runtime class. User classes have no package: their qualified name is the simple name.
+ * are concrete after monomorphization); for an expression the runtime class is its static type or, for an interface or
+ * a class with subclasses, found with `is` checks. User classes have no package: their qualified name is the simple name.
  */
 internal fun NativeBackend.classLiteral(x: E): Val {
     val tn = (x as? NameE)?.n?.takeIf { lookup(it) == null && it != "this" && owner?.let { o -> o.index(it) >= 0 } != true }
@@ -311,6 +333,7 @@ internal fun NativeBackend.classLiteral(x: E): Val {
         if (tn in STD_KCLASS) tn else runtimeClassName(t) ?: fail("class literal of $t is not supported")
     } else {
         val v = genExpr(x)
+        if (runtimeClassName(v.t) == null && (v.t is Ty.Cls || v.t is Ty.Iface) && fnSig(v.t) == null) return classOfValue(v)
         releaseIfOwned(v)
         runtimeClassName(v.t) ?: fail("class literal of a ${v.t} value is not supported (runtime class unknown)")
     }
@@ -318,4 +341,19 @@ internal fun NativeBackend.classLiteral(x: E): Val {
     val q = STD_KCLASS[n] ?: n
     fun str(s: String) = strL(s).also { it.line = line }
     return genExpr(CallE(NameE("KClass", line = line), emptyList(), listOf(str(n), str(q)), null, line = line))
+}
+
+/** The `KClass` of [v], whose static type may be a supertype of its class: subclasses are checked first. */
+private fun NativeBackend.classOfValue(v: Val): Val {
+    val all = instanceClasses((v.t as? Ty.Cls)?.name ?: (v.t as Ty.Iface).name, false).filter { it in classes }.sortedByDescending { classes.getValue(it).ancestors.size }
+    if (all.isEmpty()) fail("class literal of a ${v.t} value is not supported (no class implements it)")
+    fun str(s: String) = strL(s).also { it.line = line }
+    return withTemps(listOf(v)) { (x) ->
+        val branches = all.mapIndexed { i, c ->
+            val (simple, qualified) = classNames(c) ?: fail("class literal of a ${v.t} value is not supported (it can be of the unnamed class $c)")
+            val k = CallE(NameE("KClass", line = line), emptyList(), listOf(str(simple), str(qualified)), null, line = line)
+            WhenBranch(if (i == all.lastIndex) null else listOf(IsE(x, TypeRef(c, emptyList(), false), false, line = line)), Block(listOf(ExprS(k, line = line))))
+        }
+        genExpr(WhenE(null, branches, line = line))
+    }
 }

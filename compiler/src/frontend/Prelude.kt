@@ -1868,7 +1868,7 @@ fun <T> kxEnumValueOf(all: ArrayList<T>, name: String, enum: String): T {
 """
 
 private val EXTRA_PARTS = listOf(
-    Regex("""\benum\s+class\b[\s\S]*\bvalueOf\s*\(|\bvalueOf\s*\([\s\S]*\benum\s+class\b""") to ENUM_VALUE_OF,
+    Regex("""\benum\s+class\b[\s\S]*\bvalueOf\s*\(|\bvalueOf\s*\([\s\S]*\benum\s+class\b|\benumValueOf\b""") to ENUM_VALUE_OF,
     Regex("""\b(StringBuilder|buildString)\b""") to STRING_BUILDER_FUNS,
     MORE_COLLECTION_FUNS_USE to MORE_COLLECTION_FUNS,
     Regex("""\.(sort|sortDescending|sortedArray)\(\)""") to SORTED_ARRAYS,
