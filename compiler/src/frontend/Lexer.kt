@@ -1,7 +1,7 @@
 package zkotlin
 
 /** A compile error; the driver prints it as `<input>: error: <message>` and exits 1. */
-class CompileError(msg: String) : Exception(msg)
+open class CompileError(msg: String) : Exception(msg)
 
 /** Token kinds. */
 enum class K { ID, INT, CHAR, DBL, STR, OP, NL, EOF }

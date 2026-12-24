@@ -61,6 +61,10 @@ class Label { var pos = -1 }
 /** Thrown when a 16-bit branch offset overflows; the method is then re-emitted with wide (goto_w) branches. */
 class BranchTooFar : Exception()
 
+/** A method's code exceeds the 64 KB the JVM allows; [function] is the LLVM function it was translated from, if any. */
+class MethodTooLarge(val bytes: Int, val function: String? = null) :
+    CompileError("jvm: a function is too large for one JVM method ($bytes bytes of bytecode)")
+
 /** Argument and return slot counts of a method descriptor. */
 fun descSlots(desc: String): Pair<Int, Int> {
     var i = 1; var args = 0
@@ -185,7 +189,7 @@ class Code(val cp: ConstPool, val wide: Boolean) {
             if (f.four) b.put4(f.patch, off)
             else { if (off < -32768 || off > 32767) throw BranchTooFar(); b.put2(f.patch, off) }
         }
-        if (b.n > 65535) throw CompileError("jvm: a function is too large for one JVM method (${b.n} bytes of bytecode)")
+        if (b.n > 65535) throw MethodTooLarge(b.n)
         return b.toBytes()
     }
 }
