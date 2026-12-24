@@ -109,9 +109,10 @@ fun compileGenerics(p00: Program): String {
             return NativeBackend(prog, generic, origin, genericIfaces).generate()
         } catch (n: NeedBatch) {
             // Closure classes found while instances were missing may have been typed against placeholders: when
-            // the batch has instances or interfaces, only those are added and the lambdas are rediscovered.
+            // the batch has instances or interfaces, only those are added and the lambdas are rediscovered. A lambda
+            // found to suspend is recorded only once, so its plain class goes now or the next pass fails on it.
             val types = n.needs.filter { it is NeedInstance || it is NeedIface }
-            for (x in types.ifEmpty { n.needs }) addNeed(x, batch = true)
+            for (x in if (types.isEmpty()) n.needs else types + n.needs.filter { it is SuspendingLambda }) addNeed(x, batch = true)
         } catch (n: NeedClass) {
             addNeed(n)
         } catch (n: NeedIface) {
