@@ -553,6 +553,8 @@ open class Job(body0: suspend () -> Unit) {
     // Scopes this job is executing (its own, then nested coroutineScope blocks).
     val scopes = ArrayList<CoroutineScope>()
     val waiters = ArrayList<Job>()
+    // Jobs suspended in a select that waits for this one.
+    val selectors = ArrayList<Job>()
     val isActive: Boolean get() = !isCompleted && !isCancelled
     fun cancelling(): Boolean {
         if (isCancelled) return true
@@ -579,6 +581,7 @@ open class Job(body0: suspend () -> Unit) {
         // A waiter that gave up joining (cancelled) left a stale entry: only current joiners are woken.
         for (w in waiters) if (w.joinTarget === this) { w.joinTarget = null; KxSched.wake(w) }
         while (waiters.size > 0) waiters.removeAt(waiters.size - 1)
+        KxSched.wakeAll(selectors)
     }
     fun cancel() {
         if (isCompleted || isCancelled) return
@@ -804,6 +807,7 @@ interface SendChannel<T> {
     suspend fun send(x: T)
     fun trySend(x: T): Boolean
     fun close(cause: Throwable? = null): Boolean
+    fun kxChannel(): Channel<T>
 }
 interface ReceiveChannel<T> {
     val isEmpty: Boolean
@@ -825,6 +829,10 @@ class Channel<T>(requested: Int = RENDEZVOUS) : SendChannel<T>, ReceiveChannel<T
     val buf = ArrayList<T>()
     val receivers = ArrayList<Job>()
     val senders = ArrayList<Job>()
+    // Receivers suspended in receive(), and selects suspended with an onReceive or onSend clause for this channel.
+    var waiting = 0
+    val offers = ArrayList<KxOffer<T>>()
+    val sendSelectors = ArrayList<Job>()
     var sent = 0L
     var received = 0L
     var closed = false
@@ -859,21 +867,42 @@ class Channel<T>(requested: Int = RENDEZVOUS) : SendChannel<T>, ReceiveChannel<T
             if (cancelled) throw closedError("Channel was closed")
         }
     }
-    override fun trySend(x: T): Boolean {
-        if (closed || (capacity >= 0 && buf.size >= capacity)) return false
-        put(x); return true
+    override fun trySend(x: T): Boolean = kxTrySend(x, null)
+    override fun kxChannel(): Channel<T> = this
+    private fun offerFor(sel: KxSelect?): KxOffer<T>? {
+        for (o in offers) if (o.sel !== sel && o.sel.chosen < 0) return o
+        return null
+    }
+    // Whether an element can go through without suspending: into the buffer, or to a receiver that already waits.
+    fun kxCanSend(sel: KxSelect?): Boolean =
+        !closed && (capacity < 0 || buf.size < capacity || (capacity == 0 && (waiting > buf.size || (buf.size == 0 && offerFor(sel) != null))))
+    fun kxTrySend(x: T, sel: KxSelect?): Boolean {
+        if (!kxCanSend(sel)) return false
+        val o = if (capacity == 0 && waiting <= buf.size) offerFor(sel) else null
+        if (o == null) { put(x); return true }
+        // The waiting select is decided here, so none of its other clauses can win once the element is sent.
+        o.held.add(x)
+        o.sel.chosen = o.clause
+        sent++
+        received++
+        KxSched.wake(o.sel.job)
+        return true
     }
     // Waits for an element; false when the channel is closed and drained.
     suspend fun kxAwait(): Boolean {
         while (buf.size == 0) {
             if (closed) { val c = closeCause; if (c != null) throw c; return false }
-            receivers.add(KxSched.me()); kxSuspend()
+            receivers.add(KxSched.me())
+            waiting++
+            KxSched.wakeAll(sendSelectors)
+            try { kxSuspend() } finally { waiting-- }
         }
         return true
     }
     fun kxTake(): T {
         received++
         KxSched.wakeAll(senders)
+        KxSched.wakeAll(sendSelectors)
         return buf.removeAt(0)
     }
     override suspend fun receive(): T {
@@ -885,6 +914,7 @@ class Channel<T>(requested: Int = RENDEZVOUS) : SendChannel<T>, ReceiveChannel<T
         closed = true
         closeCause = cause
         KxSched.wakeAll(receivers)
+        KxSched.wakeAll(sendSelectors)
         return true
     }
     // Drops the buffered elements and fails every pending and later operation.
@@ -896,6 +926,7 @@ class Channel<T>(requested: Int = RENDEZVOUS) : SendChannel<T>, ReceiveChannel<T
         while (buf.size > 0) buf.removeAt(buf.size - 1)
         KxSched.wakeAll(receivers)
         KxSched.wakeAll(senders)
+        KxSched.wakeAll(sendSelectors)
         val p = producer
         producer = null
         if (p != null) p.cancel()
@@ -921,6 +952,7 @@ class ProducerScope<T>(val channel: Channel<T>) : CoroutineScope(), SendChannel<
     override suspend fun send(x: T) { channel.send(x) }
     override fun trySend(x: T): Boolean = channel.trySend(x)
     override fun close(cause: Throwable?): Boolean = channel.close(cause)
+    override fun kxChannel(): Channel<T> = channel
 }
 // The channel closes when the block and its children are done, with their failure if there was one.
 fun <T> CoroutineScope.produce(context: CoroutineContext = EmptyCoroutineContext, capacity: Int = 0, block: suspend ProducerScope<T>.() -> Unit): ReceiveChannel<T> {
@@ -931,6 +963,89 @@ fun <T> CoroutineScope.produce(context: CoroutineContext = EmptyCoroutineContext
         catch (e: Throwable) { val f = p.failure; ch.close(if (f != null) f else e); throw e }
     }
     return ch
+}
+// ---- select: waits for several operations at once and runs the block of the first one that can proceed ----
+// chosen: the clause a sender decided on while the select was suspended (-1: none).
+class KxSelect(val job: Job) { var chosen = -1 }
+// An onReceive clause of a suspended select; a sender may hand it an element.
+class KxOffer<T>(val sel: KxSelect, val clause: Int) { val held = ArrayList<T>() }
+fun kxForget(jobs: ArrayList<Job>, j: Job) {
+    var i = jobs.size - 1
+    while (i >= 0) { if (jobs[i] === j) jobs.removeAt(i); i-- }
+}
+abstract class KxClause<R> {
+    abstract fun ready(sel: KxSelect): Boolean
+    abstract fun register(sel: KxSelect, index: Int)
+    abstract fun unregister(sel: KxSelect)
+    abstract suspend fun run(sel: KxSelect): R
+}
+class KxReceiveClause<T, R>(val ch: Channel<T>, val f: suspend (T) -> R) : KxClause<R>() {
+    var offer: KxOffer<T>? = null
+    override fun ready(sel: KxSelect): Boolean = !ch.isEmpty || ch.closed
+    override fun register(sel: KxSelect, index: Int) {
+        val o = KxOffer<T>(sel, index)
+        offer = o
+        ch.offers.add(o)
+        ch.receivers.add(sel.job)
+        KxSched.wakeAll(ch.sendSelectors)
+    }
+    override fun unregister(sel: KxSelect) {
+        var i = ch.offers.size - 1
+        while (i >= 0) { if (ch.offers[i] === offer) ch.offers.removeAt(i); i-- }
+        kxForget(ch.receivers, sel.job)
+    }
+    override suspend fun run(sel: KxSelect): R {
+        val o = offer
+        if (o != null && o.held.size > 0) return f(o.held.removeAt(0))
+        return f(ch.receive())
+    }
+}
+class KxSendClause<T, R>(val ch: Channel<T>, val x: T, val f: suspend (SendChannel<T>) -> R) : KxClause<R>() {
+    override fun ready(sel: KxSelect): Boolean = ch.closed || ch.kxCanSend(sel)
+    override fun register(sel: KxSelect, index: Int) { ch.sendSelectors.add(sel.job) }
+    override fun unregister(sel: KxSelect) { kxForget(ch.sendSelectors, sel.job) }
+    // On a closed channel send() throws the reason.
+    override suspend fun run(sel: KxSelect): R { if (!ch.kxTrySend(x, sel)) ch.send(x); return f(ch) }
+}
+class KxJobClause<R>(val job: Job, val f: suspend () -> R) : KxClause<R>() {
+    override fun ready(sel: KxSelect): Boolean = job.isCompleted
+    override fun register(sel: KxSelect, index: Int) { job.selectors.add(sel.job) }
+    override fun unregister(sel: KxSelect) { kxForget(job.selectors, sel.job) }
+    override suspend fun run(sel: KxSelect): R = f()
+}
+class KxTimeoutClause<R>(val at: Long, val f: suspend () -> R) : KxClause<R>() {
+    override fun ready(sel: KxSelect): Boolean = KxSched.now >= at
+    // Of several timeouts the earliest one sets the job's timer.
+    override fun register(sel: KxSelect, index: Int) {
+        val j = sel.job
+        if (j.timerSeq >= 0L && j.wakeAt <= at) return
+        j.wakeAt = at
+        KxSched.addTimer(j)
+    }
+    override fun unregister(sel: KxSelect) { KxSched.dropTimer(sel.job) }
+    override suspend fun run(sel: KxSelect): R = f()
+}
+class SelectBuilder<R> {
+    val clauses = ArrayList<KxClause<R>>()
+    fun <T> ReceiveChannel<T>.onReceive(f: suspend (T) -> R) { clauses.add(KxReceiveClause<T, R>(iterator().channel, f)) }
+    fun <T> SendChannel<T>.onSend(x: T, f: suspend (SendChannel<T>) -> R) { clauses.add(KxSendClause<T, R>(kxChannel(), x, f)) }
+    fun <T> Deferred<T>.onAwait(f: suspend (T) -> R) { val d = this; clauses.add(KxJobClause<R>(job) { f(d.await()) }) }
+    fun Job.onJoin(f: suspend () -> R) { clauses.add(KxJobClause<R>(this, f)) }
+    fun onTimeout(timeMillis: Long, f: suspend () -> R) { clauses.add(KxTimeoutClause<R>(KxSched.now + timeMillis, f)) }
+}
+// Biased to the first clause: when several can proceed, the one written first wins.
+suspend fun <R> select(builder: SelectBuilder<R>.() -> Unit): R {
+    val b = SelectBuilder<R>()
+    builder(b)
+    val sel = KxSelect(KxSched.me())
+    while (true) {
+        var i = 0
+        while (i < b.clauses.size && sel.chosen < 0) { if (b.clauses[i].ready(sel)) sel.chosen = i; i++ }
+        if (sel.chosen >= 0) return b.clauses[sel.chosen].run(sel)
+        i = 0
+        while (i < b.clauses.size) { b.clauses[i].register(sel, i); i++ }
+        try { kxSuspend() } finally { for (c in b.clauses) c.unregister(sel) }
+    }
 }
 class FlowCollector<T>(val sink: suspend (T) -> Unit) { suspend fun emit(x: T) { sink(x) } }
 class Flow<T>(val run: suspend (FlowCollector<T>) -> Unit) {
