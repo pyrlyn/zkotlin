@@ -3234,6 +3234,9 @@ class NativeBackend(internal val prog: Program, internal val genericClasses: Map
             "kxStrBytes" -> { val v = genExpr(e.args[0]); val n = emitT("trunc i64 ${libcCall("strlen", listOf(v.v))} to i32"); releaseIfOwned(v); return Val(n, Ty.I32) }
             "kxStrByte" -> { val v = genExpr(e.args[0]); val i = coerce(genExpr(e.args[1]), Ty.I64)
                 val b = emitT("load i8, ptr ${emitT("getelementptr i8, ptr ${v.v}, i64 ${i.v}")}"); releaseIfOwned(v); return Val(b, Ty.I8) }
+            // `s[i]` for an index known to be in range: the check counts the length of the string.
+            "kxStrChar" -> { val v = genExpr(e.args[0]); val i = coerce(genExpr(e.args[1]), Ty.I64)
+                val c = strChar(emitT("getelementptr i8, ptr ${v.v}, i64 ${i.v}")); releaseIfOwned(v); return Val(c, Ty.Char) }
             "kxCoStart" -> {
                 // Creates the coroutine of a `suspend () -> Unit` value without running it; the handle as a Long.
                 val f = genExpr(e.args.single())

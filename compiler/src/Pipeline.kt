@@ -68,6 +68,8 @@ private fun compileInContext(src: String, clrExports: MutableSet<String>?): Stri
         text = "$src\n$SUSPEND_MAIN_RUNNER"
         toks = appendSource(renamed, SUSPEND_MAIN_RUNNER, src)
     }
+    // The parts of the library that the regular expressions are written with.
+    if (usesRegex(text)) text = "$text\n$REGEX_LIBRARY"
     withSerializable(text, toks)?.let { (rewritten, gen) ->
         toks = appendSource(rewritten, gen, text)
         text = "$text\n$gen"
