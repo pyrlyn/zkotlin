@@ -2881,10 +2881,17 @@ class NativeBackend(internal val prog: Program, internal val genericClasses: Map
             return invokeFn(genExpr(callee), e)
         }
         // `x.fn(args)` / `x?.fn(args)` for a local `fn: R.(A) -> X` or `fn: context(C) R.(A) -> X`: invoke with `x` as the receiver argument.
-        if (callee is MemberE && (lookup(callee.n)?.t ?: capturedFnType(callee.n))?.let { isRecvFn(it) || recvCtxCount(it) > 0 } == true && probeType(callee.recv)?.let { hasMemberNamed(it, callee.n) } != true) {
-            refuseValueVsExt(callee.n, probeType(callee.recv))
-            fun call(recv: E) = invokeFn(genExpr(NameE(callee.n, line = line)), CallE(NameE(callee.n), e.typeArgs, listOf(recv) + e.args, e.lambda, line = e.line))
-            return if (!callee.safe) call(callee.recv) else safe(callee.recv) { r -> withTemps(listOf(r)) { (x) -> call(x) } }
+        // In a lambda `fn` can also be a property of the object around it. (One `is` check for all of this: with a nullable
+        // `callee as? MemberE` next to it Kotlin/Native 2.4.21 takes the later `callee is MemberE` for true.)
+        if (callee is MemberE) {
+            val held = lookup(callee.n)?.t ?: capturedFnType(callee.n)
+            val ft = held ?: (capturedFnType("\$outer") as? Ty.Cls)?.let { o -> classes[o.name]?.fields?.firstOrNull { it.first == callee.n }?.second }
+            if (ft != null && (isRecvFn(ft) || recvCtxCount(ft) > 0) && probeType(callee.recv)?.let { hasMemberNamed(it, callee.n) } != true) {
+                refuseValueVsExt(callee.n, probeType(callee.recv))
+                val fn = if (held != null) NameE(callee.n, line = line) else MemberE(NameE("\$outer", line = line), callee.n, false, line = line)
+                fun call(recv: E) = invokeFn(genExpr(fn), CallE(NameE(callee.n), e.typeArgs, listOf(recv) + e.args, e.lambda, line = e.line))
+                return if (!callee.safe) call(callee.recv) else safe(callee.recv) { r -> withTemps(listOf(r)) { (x) -> call(x) } }
+            }
         }
         // A local variable that cannot be called does not hide a function (`fun f(random: Random) = random(random)`).
         fun callable(t: Ty) = fnSig(t) != null || hasMemberNamed(t, "invoke")
@@ -4751,7 +4758,11 @@ class NativeBackend(internal val prog: Program, internal val genericClasses: Map
             (0 until recvAt).map { "\$ctxp$it" } + "this" + dn
         } else if (declared.isEmpty()) (if (ptys.size == 1) listOf("it") else ptys.indices.map { "\$ctxp$it" }) else declared.mapIndexed { i, n -> if (n == "_") "\$_$i" else n }
         val free = LinkedHashSet<String>()
-        for (s in b0.stmts) for (u in Uses.ofStmt(s)) free.add(u.node.n)
+        val named = HashSet<String>()  // without the `f` of `x.f()`
+        for (s in b0.stmts) for (u in Uses.ofStmt(s)) { free.add(u.node.n); if (!u.recvCall) named.add(u.node.n) }
+        // `x.f()` uses a member `f` of [c] only if that holds a function with a receiver: with a method of that name the
+        // lambda would keep the object for nothing (a cycle when the object holds the lambda).
+        fun uses(c: ClassInfo, n: String): Boolean = if (n in named) c.has(n) else "\$prop\$$n" in c.methods || c.index(n).let { it >= 0 && isRecvFn(c.fields[it].second) }
         // `x.f()` with `f` a local value of a receiver function type (`A.() -> Unit`): uses `f`.
         Subst(emptyMap(), rw = { y -> if (y is CallE && y.callee is MemberE && scopes.any { sc -> sc.vars[y.callee.n]?.let { isRecvFn(it.t) } == true }) free.add(y.callee.n); null }).block(b0)
         val caps = ArrayList<Pair<String, Ty>>()
@@ -4766,7 +4777,7 @@ class NativeBackend(internal val prog: Program, internal val genericClasses: Map
         if (rc != null && rc !== o) for (n in free) {
             if (n in pnames || n == "this" || scopes.any { n in it.vars }) continue
             if ("this" in pnames && (ownRc == null || ownRc.index(n) >= 0 || n in ownRc.methods || "\$prop\$$n" in ownRc.methods)) continue
-            if (rc.index(n) >= 0 || n in rc.methods || "\$prop\$$n" in rc.methods) recvNames.add(n)
+            if (uses(rc, n)) recvNames.add(n)
         }
         for (n in free) {
             if (n in pnames || n in recvNames) continue
@@ -4777,7 +4788,7 @@ class NativeBackend(internal val prog: Program, internal val genericClasses: Map
                 caps.add(n to l.t); continue
             }
             if (ownRc?.has(n) == true) continue
-            if (o != null && (n == "this" || n == "\$self" || o.has(n))) outer = true
+            if (o != null && (n == "this" || n == "\$self" || uses(o, n))) outer = true
         }
         val capNames = caps.map { it.first }.toSet()
         val lamBody0 = if (!outer) b0 else b0.rewritten ?: run {
