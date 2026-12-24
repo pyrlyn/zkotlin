@@ -439,7 +439,7 @@ private fun compile(args: Array<String>) {
     // locals. 8 MiB matches the native default; -s drops the names section.
     val wasmLd = if (wasm) listOf("-s", "-Wl,-z,stack-size=8388608") else emptyList()
     val cmd = ccArgv + words(cflags) + defs + wasmLd + listOf("-Wno-override-module", "-I$gcDir") + (if (arc) listOf("-I$arcDir/include") else emptyList()) + words(gcFlags) +
-        listOf(linkLl, runtime, gcObjPath) + link + links + listOf("-o", output)
+        listOf(linkLl, runtime, gcObjPath) + link + links + listOf("-lm", "-o", output)  // kotlin.math: libm is apart from libc on Linux
     val rc = exec(cmd).status
     cleanup()
     if (rc != 0) { fprintf(stderr, "clang failed (%d): %s\n", rc, cmdline(cmd)); exit(1) }
