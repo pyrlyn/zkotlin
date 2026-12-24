@@ -500,6 +500,7 @@ internal fun NativeBackend.method(r: Val, n: String, e0: CallE): Val {
     if ((n == "plus" || n == "minus") && e0.args.size == 1 && t is Ty.Cls && hasMember(t, "kxAll_$n") &&
         probeType(e0.args[0])?.let { a -> (a is Ty.ListTy || a is Ty.Arr || copiesToList(a)) && a != instOrigin.getValue(t.name).second.singleOrNull()?.let { resolve(it) } } == true)
         return method(r, "kxAll_$n", e0)
+    sequenceMethod(r, n, e0)?.let { return it }
     listArgs(t, n, e0)?.let { return method(r, n, it) }
     // `toString(16)`, `equals("a", ignoreCase = true)`: the library's overload with this number of arguments (Prelude.TEXT_FUNS).
     val argc = allArgs(e0).size

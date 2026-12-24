@@ -1161,9 +1161,11 @@ class Parser(toks: List<Tok>) {
         if (ifaceSupers.isEmpty()) return
         val byName = ifaces.associateBy { it.name }
         // Function-type supers have no declaration: synthesized per arity (the declaring interface's type arguments).
-        // That of AutoCloseable is in the library, which joins the program only after it is parsed.
+        // Those of AutoCloseable and Iterator are in the library, which joins the program only after it is parsed.
         fun decl(s: String, args: List<TypeRef>?, line: Int): InterfaceD? = byName[s] ?: fnSuperDecl(s, args?.size, line)
-            ?: if (s == "AutoCloseable") InterfaceD(s, listOf(FunD("close", emptyList(), TypeRef("Unit", emptyList(), false), null, null, line)), line) else null
+            ?: if (s == "AutoCloseable") InterfaceD(s, listOf(FunD("close", emptyList(), TypeRef("Unit", emptyList(), false), null, null, line)), line)
+            else if (s == "Iterator") InterfaceD(s, listOf(FunD("next", emptyList(), TypeRef("T", emptyList(), false), null, null, line), FunD("hasNext", emptyList(), TypeRef("Boolean", emptyList(), false), null, null, line)), line, listOf("T"))
+            else null
         /** Type arguments of every generic ancestor of [n], in terms of [n]'s own type parameters. */
         val ancArgs = HashMap<String, HashMap<String, List<TypeRef>>>()
         fun anc(n: String, seen: MutableSet<String> = LinkedHashSet(), sub: Map<String, TypeRef> = emptyMap(), top: String = n): Set<String> {

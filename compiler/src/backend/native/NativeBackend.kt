@@ -148,8 +148,7 @@ class NativeBackend(internal val prog: Program, internal val genericClasses: Map
         "KProperty", "KProperty0", "KProperty1", "KMutableProperty", "KMutableProperty0", "KMutableProperty1" -> if ("KProperty" in classes) Ty.Cls("KProperty") else fail("unknown type $t")
         "ArcWeak" -> if (arcMode) Ty.Weak else fail("WeakReference and StableRef need --memory=arc")
         "HashMap", "LinkedHashMap", "MutableMap", "Map" -> mapTy(resolve(t.args[0]), resolve(t.args[1]))
-        // `Sequence<T>` is an (eager) list here: finite sequences iterate the same values in the same order.
-        "ArrayList", "MutableList", "List", "Sequence" -> Ty.ListTy(resolve(t.args.single()).also { if (it == Ty.Unit) fail("lists of Unit are not supported") })
+        "ArrayList", "MutableList", "List" -> Ty.ListTy(resolve(t.args.single()).also { if (it == Ty.Unit) fail("lists of Unit are not supported") })
         "\$Fn" -> fnTy(t.args.dropLast(1).map { resolveData(it) }, resolveRet(t.args.last()))
         "\$FnR" -> fnTy(t.args.dropLast(1).map { resolveData(it) }, resolveRet(t.args.last()), receiver = true)
         "\$FnS" -> fnTy(t.args.dropLast(1).map { resolveData(it) }, resolveRet(t.args.last()), susp = true)
@@ -1729,14 +1728,19 @@ class NativeBackend(internal val prog: Program, internal val genericClasses: Map
             if (pt is Ty.MapTy && "kxEntries" in extFuns && compilationContext.mapLoops.getOrPut(s.body) { mapLoop(s) }.entryUsed)
                 return genFor(ForS(s.name, CallE(MemberE(it, "kxEntries", false, line = s.line), emptyList(), emptyList(), null, line = s.line), s.body, s.line).also { f -> f.label = s.label })
             val methods = when (pt) { is Ty.Cls -> classes[pt.name]?.methods; is Ty.Iface -> ifaces[pt.name]?.methods; else -> null }
-            if (methods?.containsKey("iterator") == true) {
+            // An `Iterator<T>` is its own iterator.
+            if (methods != null && ("iterator" in methods || "hasNext" in methods && "next" in methods && "KxFunSeq" in compilationContext.libClasses)) {
                 val l = s.line
                 fun <X : E> mk(x: X): X = x.also { e -> e.line = l }
                 fun call(r: E, n: String) = mk(CallE(mk(MemberE(r, n, false)), emptyList(), emptyList(), null))
                 val tmp = "\$iter${tmpN++}"
                 val next = VarS(s.name, false, null, call(mk(NameE(tmp)), "next"), line = l)
                 val loop = WhileS(call(mk(NameE(tmp)), "hasNext"), Block(listOf(next) + s.body.stmts, s.body.params, s.body.paramTypes), false).also { w -> w.line = l; w.label = s.label }
-                genBlockBody(Block(listOf(VarS(tmp, false, null, call(it, "iterator"), line = l), loop)), false)
+                val iter = VarS(tmp, false, null, if ("iterator" in methods) call(it, "iterator") else it, line = l)
+                // A generator below the sequence ends with the loop, however the loop is left.
+                val rest = if (ABANDONED !in classes || !isSequence(pt) && !isIterable(pt)) loop
+                    else ExprS(TryE(Block(listOf(loop)), emptyList(), Block(listOf(ExprS(mk(CallE(mk(NameE("kxCloseIter")), emptyList(), listOf(mk(NameE(tmp))), null)), line = l))), l, cleanup = true), line = l)
+                genBlockBody(Block(listOf(iter, rest)), false)
                 return
             }
         }
@@ -2151,8 +2155,9 @@ class NativeBackend(internal val prog: Program, internal val genericClasses: Map
             val exc = emitT("load ptr, ptr @rt_exc")
             val lm = label("catch.match"); val ln = label("catch.next")
             var hit = isInstance(exc, ct.name)
-            // `catch (e: Throwable)` does not stop a non-local return.
-            if (ct.name == "Throwable" && NON_LOCAL in classes) hit = emitT("and i1 $hit, ${emitT("xor i1 ${isInstance(exc, NON_LOCAL)}, true")}")
+            // `catch (e: Throwable)` does not stop a non-local return or the end of an abandoned generator.
+            if (ct.name == "Throwable") for (x in listOf(NON_LOCAL, ABANDONED)) if (x in classes)
+                hit = emitT("and i1 $hit, ${emitT("xor i1 ${isInstance(exc, x)}, true")}")
             condBr(hit, lm, ln)
             startBlock(lm)
             emit("store ptr null, ptr @rt_exc")
@@ -2174,6 +2179,13 @@ class NativeBackend(internal val prog: Program, internal val genericClasses: Map
         // No clause matched (or a catch clause threw): run `finally` with the exception set aside, then keep unwinding.
         e.fin?.let { f ->
             startBlock(finLabel!!)
+            // Kotlin does not run the `finally` blocks of a generator that is never resumed again.
+            if (inCoroutine && !e.cleanup && ABANDONED in classes) {
+                val skip = label("fin.skip"); val run = label("fin.run")
+                condBr(isInstance(emitT("load ptr, ptr @rt_exc"), ABANDONED), skip, run)
+                startBlock(skip); unwind()
+                startBlock(run)
+            }
             // Held in a scope local: a finally block that returns, jumps or throws drops the exception (finally7).
             val held = declare("\$fexc${tmpN++}", Ty.Cls("Throwable"), false, true)
             emit("store ptr ${emitT("load ptr, ptr @rt_exc")}, ptr ${held.slot}")
@@ -3034,7 +3046,12 @@ class NativeBackend(internal val prog: Program, internal val genericClasses: Map
     internal fun loopVarType(iter: E): Ty? {
         val r = (if (iter is BinE && iter.op == BinOp.STEP) iter.l else iter) as? BinE
         if (r == null || r.op !in setOf(BinOp.RANGE, BinOp.UNTIL, BinOp.DOWN_TO))
-            return when (val t = probeType(iter)) { is Ty.Arr -> t.elem; Ty.Str -> Ty.Char; is Ty.ListTy -> t.elem; else -> null }
+            return when (val t = probeType(iter)) { is Ty.Arr -> t.elem; Ty.Str -> Ty.Char; is Ty.ListTy -> t.elem
+                is Ty.Cls, is Ty.Iface -> {
+                    fun call(r: E, n: String) = CallE(MemberE(r, n, false, line = iter.line), emptyList(), emptyList(), null, line = iter.line)
+                    probeType(call(call(iter, "iterator"), "next")) ?: probeType(call(iter, "next"))
+                }
+                else -> null }
         val lo = probeType(r.l) ?: return null; val hi = probeType(r.r) ?: return null
         val wide = setOf(Ty.I64, Ty.U64)
         return when {
@@ -3109,24 +3126,33 @@ class NativeBackend(internal val prog: Program, internal val genericClasses: Map
     }
 
     internal fun genNamedCall(n: String, e00: CallE): Val {
+        // `iterator { yield(x) }` where `this` has its own `iterator()`.
+        val builder = n == "iterator" && e00.lambda != null && funDecls[n]?.name in compilationContext.libFuns
         // A member of the implicit receiver wins over a top-level function with context parameters.
-        if (lookup(n) == null && extRecvHas(n, true)) return method(genExpr(NameE("\$this_ext", line = line)), n, e00)
+        if (!builder && lookup(n) == null && extRecvHas(n, true)) return method(genExpr(NameE("\$this_ext", line = line)), n, e00)
         // Another member extension applicable to the extension receiver: `fun T.a() = b()` calls `this.b()` (`fun T.b()`).
         if (lookup(n) == null) lookup("\$this_ext")?.let { l -> if (hasMext(n, l.t)) return method(genExpr(NameE("\$this_ext", line = line)), n, e00) }
-        if (lookup(n) == null && n in funDecls && n !in LiftedLocals.names && e00 !in ctxFilled) lookup("this")?.let { l ->
+        if (!builder && lookup(n) == null && n in funDecls && n !in LiftedLocals.names && e00 !in ctxFilled) lookup("this")?.let { l ->
             val rt = l.t
-            if (rt is Ty.Cls && n in classes.getValue(rt.name).methods) return method(genExpr(NameE("this", line = line)), n, e00)
+            if (rt is Ty.Cls && n in classes.getValue(rt.name).methods || rt is Ty.Iface && hasMember(rt, n)) return method(genExpr(NameE("this", line = line)), n, e00)
         }
         val e0 = if (lookup(n) == null) withCtx(funDecls[n]?.params, e00) ?: e00 else e00
         if (n in classDecls && lookup(n) == null) secondaryFor(n, e0)?.let { return genNamedCall(it, e0) }
         owner?.let { o -> val i = o.index(n); if (i >= 0 && n !in o.methods && fnSig(o.fields[i].second) != null) return invokeFn(property(Val("%this", Ty.Cls(o.name)), n), e0) }
-        owner?.let { o -> if (n in o.methods) return callMethod(Val("%this", Ty.Cls(o.name)), o, n, e0) }
+        owner?.let { o -> if (n in o.methods && !builder) return callMethod(Val("%this", Ty.Cls(o.name)), o, n, e0) }
         // `compareBy<T> { }` names only the element type; further selectors are `thenBy`.
         if ((n == "compareBy" || n == "compareByDescending") && funDecls[n]?.name in compilationContext.libFuns) {
             if (e0.typeArgs.size == 1) return withExpected(e0, resolve(TypeRef("Comparator", e0.typeArgs, false))) { genNamedCall(n, CallE(e0.callee, emptyList(), e0.args, e0.lambda, line = line)) }
             if (n == "compareBy" && e0.args.size > 1)
                 return e0.args.drop(1).fold(genNamedCall(n, CallE(e0.callee, e0.typeArgs, e0.args.take(1), null, line = line))) { c, a ->
                     method(c, "thenBy", CallE(MemberE(e0.callee, "thenBy", false, line = line), emptyList(), listOf(a), null, line = line)) }
+        }
+        // `generateSequence { next }` and `generateSequence({ seed }) { next }`: the library has a function for each overload.
+        if (n == "generateSequence" && funDecls[n]?.name in compilationContext.libFuns) {
+            val first = e0.args.firstOrNull().let { if (it is NamedE) it.e else it }
+            if (allArgs(e0).size == 1) return genNamedCall("kxGenerate", e0)
+            if (first is LambdaE || first != null && probeType(first)?.let { fnSig(it) } != null)
+                return genNamedCall(if (probe { genNamedCall("kxGenerateFromSome", e0).t } != null) "kxGenerateFromSome" else "kxGenerateFrom", e0)
         }
         // `maxOf(a, b, c)`: the library has the form with two arguments.
         if ((n == "maxOf" || n == "minOf") && e0.args.size > 2 && e0.args.none { it is NamedE } && funDecls[n]?.let { it.name in compilationContext.libFuns && it.params.size == 2 } == true)
@@ -3379,7 +3405,7 @@ class NativeBackend(internal val prog: Program, internal val genericClasses: Map
                 e.args.forEachIndexed { i, x -> emit("store ${et.llvm} ${coerce(genExpr(x), et).v}, ptr ${emitT("getelementptr ${et.llvm}, ptr $data, i64 $i")}") }
                 return Val(a, Ty.Arr(et), true)
             }
-            "ArrayList", "mutableListOf", "arrayListOf", "listOf", "arrayOf", "sequenceOf" -> {
+            "ArrayList", "mutableListOf", "arrayListOf", "listOf", "arrayOf" -> {
                 // `ArrayList<T>(capacity)`: the capacity is only a hint (evaluated for its effects, then dropped).
                 if (n != "ArrayList" && e.args.any(::isSpread)) return genExpr(spreadBlock(e.args, e.typeArgs, line) { NameE(it, line = line) })
                 val capOnly = n == "ArrayList" && e.args.size == 1 && e.args[0] !is NamedE && e.typeArgs.isNotEmpty() && probeType(e.args[0])?.isInt == true
@@ -4169,7 +4195,7 @@ class NativeBackend(internal val prog: Program, internal val genericClasses: Map
 
     /** Top-level extension functions (`ext$Recv$name`) by name. */
     internal val extFuns: Map<String, List<FunD>> by lazy { prog.funs.filter { it.name.startsWith("ext$") }.groupBy { it.name.removePrefix("ext$").substringAfter("$") } }
-    internal val LISTY = setOf("List", "MutableList", "ArrayList", "Array", "Collection", "MutableCollection", "Iterable", "Sequence")
+    internal val LISTY = setOf("List", "MutableList", "ArrayList", "Array", "Collection", "MutableCollection", "Iterable")
 
     /** Does extension receiver type [recv] (with the extension's type parameters [tps]) accept a value of type [t]? */
     internal fun extMatches(t: Ty, recv: TypeRef, tps: List<String>): Boolean {

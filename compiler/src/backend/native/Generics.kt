@@ -360,7 +360,7 @@ class Subst(val env: Map<String, TypeRef>, val rw: ((E) -> E?)? = null, val srw:
         is AsE -> AsE(e(x.e), ty(x.type).let { t -> if (x.type.name in env && x.type.args.isEmpty() && !x.type.nullable && t.name !in VALUE_TYPE_NAMES && !t.name.startsWith("\$")) TypeRef(t.name, t.args, true) else t }, x.safe)
         is IfE -> IfE(e(x.cond), block(x.th), blockN(x.el))
         is LambdaE -> LambdaE(block(x.body))
-        is TryE -> TryE(block(x.body), x.catches.map { Catch(it.name, ty(it.type), block(it.body)) }, blockN(x.fin))
+        is TryE -> TryE(block(x.body), x.catches.map { Catch(it.name, ty(it.type), block(it.body)) }, blockN(x.fin), cleanup = x.cleanup)
         is WhenE -> WhenE(x.subj?.let { e(it) }, x.branches.map { (c, b) -> WhenBranch(c?.map { e(it) }, block(b)) })
     }.also { if (it !== x) it.line = x.line }
 }

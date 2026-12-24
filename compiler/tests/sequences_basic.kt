@@ -5,5 +5,5 @@ fun main() {
     println(firsts(s))
     for ((i, x) in (1..3).asSequence().withIndex()) print("$i$x ")
     println()
-    println(listOf(1, 2).asSequence().size)
+    println(listOf(1, 2).asSequence().toList().size)
 }

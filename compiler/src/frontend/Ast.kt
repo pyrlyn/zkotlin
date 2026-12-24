@@ -83,7 +83,8 @@ class LambdaE(val body: Block, line: Int = 0) : E(line)
 /** `catch (name: type) { body }` clause of a [TryE]. */
 class Catch(val name: String, val type: TypeRef, val body: Block)
 /** `try { body } catch (...) { ... } finally { ... }` (an expression). */
-class TryE(val body: Block, val catches: List<Catch>, val fin: Block?, line: Int = 0) : E(line)
+/** [cleanup]: `fin` is the compiler's own and also runs when a generator is abandoned (see SEQUENCE_BUILDER). */
+class TryE(val body: Block, val catches: List<Catch>, val fin: Block?, line: Int = 0, val cleanup: Boolean = false) : E(line)
 /** `conds == null` is the else branch. */
 /** One `when` branch: its conditions (null for `else`) and its body. */
 data class WhenBranch(val conds: List<E>?, val body: Block)
