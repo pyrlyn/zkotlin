@@ -2308,7 +2308,6 @@ class NativeBackend(internal val prog: Program, internal val genericClasses: Map
         if (!exhaustive || t == Ty.Unit || res.any { it.first.t != t && !(it.first.v == "null" && t.llvm == "ptr") && !((t is Ty.Iface || t is Ty.Cls) && (it.first.t is Ty.Cls || it.first.t is Ty.Iface) && fits(it.first.t, t)) }) {
             val owned = res.filter { (v, _) -> v.t.isRef && v.owned }
             if (owned.isNotEmpty()) {
-                if (!exhaustive) fail("if/when branches yield references of different types; assign the result or make the types match")
                 // The value is discarded: each owned branch result is released in the join block (null from the other branches).
                 val phis = owned.map { (v, l) -> Val(emitT("phi ptr " + res.joinToString(", ") { (_, l2) -> "[ ${if (l2 == l) v.v else "null"}, %$l2 ]" }), v.t) }
                 for (pv in phis) {
