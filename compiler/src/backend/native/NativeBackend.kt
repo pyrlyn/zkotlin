@@ -2005,12 +2005,12 @@ class NativeBackend(internal val prog: Program, internal val genericClasses: Map
                 if (e.op == UnOp.NOT_NULL) return genNonNull(v)
                 if (v.t is Ty.Cls || v.t is Ty.Iface) return method(v, when (e.op) { UnOp.NEG -> "unaryMinus"; UnOp.PLUS -> "unaryPlus"; else -> "not" }, opCall("", null))
                 when (e.op) {
-                    UnOp.NOT -> Val(emitT("xor i1 ${coerce(v, Ty.I1).v}, true"), Ty.I1)
+                    UnOp.NOT -> if (v.t == Ty.Str || v.t is Ty.ListTy || v.t is Ty.MapTy) method(v, "not", opCall("", null)) else Val(emitT("xor i1 ${coerce(v, Ty.I1).v}, true"), Ty.I1)
                     UnOp.PLUS -> if (v.t.isNum) coerce(v, if (v.t == Ty.I8) Ty.I32 else v.t) else method(v, "unaryPlus", opCall("", null))
                     UnOp.NEG -> when {
                         v.t.isFp -> Val(emitT("fneg ${v.t.llvm} ${v.v}"), v.t)
                         v.t.isInt -> { val w = coerce(v, if (v.t == Ty.I8) Ty.I32 else v.t); Val(emitT("sub ${w.t.llvm} 0, ${w.v}"), w.t) }
-                        else -> fail("unary minus on ${v.t}")
+                        else -> method(v, "unaryMinus", opCall("", null))
                     }
                     else -> fail("unknown unary ${e.op}")
                 }
@@ -4448,17 +4448,19 @@ class NativeBackend(internal val prog: Program, internal val genericClasses: Map
      * those for operands without a built-in operator, which always wins (`2.0 * vector`, `"ab" * 3`).
      */
     internal fun operatorExtensions(t: Ty, n: String, arg: E): List<FunD> {
-        if (!t.isNum && t != Ty.Char && t != Ty.I1 && t != Ty.Str || t == Ty.Str && n == "plus" || n !in OPERATOR_NAMES) return emptyList()
         val fs = extFuns[n]?.filter { f -> f.params.size == 2 && !f.params[0].type.nullable && extMatches(t, f.params[0].type, f.typeParams) }.orEmpty()
-        if (fs.isEmpty()) return fs
+        return if (fs.isEmpty() || isBuiltInOperator(t, n, arg)) emptyList() else fs
+    }
+
+    private fun isBuiltInOperator(t: Ty, n: String, arg: E): Boolean {
+        if (!t.isNum && t != Ty.Char && t != Ty.I1 && t != Ty.Str || t == Ty.Str && n == "plus" || n !in OPERATOR_NAMES) return true
         val a = probeType(arg)
-        val builtIn = a == null || a is Ty.NBox || when {
+        return a == null || a is Ty.NBox || when {
             t.isNum -> a.isNum
             n == "compareTo" -> a == t
             t == Ty.Char -> n == "plus" && a.isInt || n == "minus" && (a.isInt || a == Ty.Char)
             else -> false
         }
-        return if (builtIn) emptyList() else fs
     }
 
     /** Does extension receiver type [recv] (with the extension's type parameters [tps]) accept a value of type [t]? */
@@ -5357,7 +5359,7 @@ class NativeBackend(internal val prog: Program, internal val genericClasses: Map
         if (a.t is Ty.MapTy) OP_FUNS[e.op]?.let { return method(a, it, opCall(it, e.r)) }
         if (a.t is Ty.Arr && e.op == BinOp.PLUS) return method(a, "plus", opCall("plus", e.r))
         if (a.t is Ty.ListTy && (e.op == BinOp.PLUS || e.op == BinOp.MINUS)) return OP_FUNS.getValue(e.op).let { method(a, it, opCall(it, e.r)) }
-        (OP_FUNS[e.op] ?: "compareTo".takeIf { e.op in ORDER_OPS })?.takeIf { operatorExtensions(a.t, it, e.r).isNotEmpty() }?.let { n ->
+        (OP_FUNS[e.op] ?: "compareTo".takeIf { e.op in ORDER_OPS })?.takeIf { operatorExtensions(a.t, it, e.r).isNotEmpty() || hasMext(it, a.t) && !isBuiltInOperator(a.t, it, e.r) }?.let { n ->
             val v = method(a, n, opCall(n, e.r))
             return if (n == "compareTo") compare(e.op, v, Val("0", Ty.I32)) else v
         }
