@@ -1100,6 +1100,14 @@ val FLOW_USE = Regex("""\bkotlinx\.coroutines\.flow\b""")
 val KOTLINX_FLOW = """
 fun <T> emptyFlow(): Flow<T> = Flow<T> { }
 fun <T> channelFlow(block: suspend ProducerScope<T>.() -> Unit): Flow<T> = Flow<T> { out -> coroutineScope { produce<T>(block = block).consumeEach { out.emit(it) } } }
+fun <T> ReceiveChannel<T>.consumeAsFlow(): Flow<T> {
+    val ch = this; var used = false
+    return Flow<T> { out ->
+        if (used) throw IllegalStateException("ReceiveChannel.consumeAsFlow can be collected just once")
+        used = true
+        ch.consumeEach { out.emit(it) }
+    }
+}
 suspend fun <T> FlowCollector<T>.emitAll(flow: Flow<T>) { flow.collect { emit(it) } }
 fun <T> Flow<T>.launchIn(scope: CoroutineScope): Job { val src = this; return scope.launch { src.collect { } } }
 // Handles what the flow above it throws: not what the collector below throws, nor the cancellation of the job itself.
