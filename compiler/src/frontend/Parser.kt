@@ -2978,7 +2978,13 @@ class Parser(toks: List<Tok>) {
         return if (delegs.isEmpty()) b else delegLocals(b, delegs)
     }
 
-    private fun controlBody(): Block { skipNLOnly(); return if (isOp("{")) block() else Block(listOf(stmt())) }
+    private fun controlBody(): Block {
+        skipNLOnly()
+        if (isOp("{")) return block()
+        // What the statement declares first belongs into the body: `for (i in a) m[i, 0] += 1` declares the index.
+        val outerDecls = pendingDecls; pendingDecls = ArrayList()
+        return try { val st = stmt(); Block(pendingDecls + st) } finally { pendingDecls = outerDecls }
+    }
 
     private fun destructVar(d: String, n: String, i: Int, isVar: Boolean, line: Int): S =
         VarS(n, isVar, null, CallE(MemberE(NameE(d, line = line), "component${i + 1}", false, line = line), emptyList(), emptyList(), null, line = line), line = line)
