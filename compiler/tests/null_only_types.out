@@ -1,0 +1,35 @@
+(null, null)
+(2, s2)
+3
+true
+true
+true
+(4, 2)
+(3, null)
+3
+true
+5
+1.5
+1
+7
+[(1, null), (2, b), (3, null)]
+[null, 1, null]
+b
+[(1, (null, 1)), (2, (x, null))]
+1
+[(1, null, a), (null, 2.5, b)]
+3.0
+[1, -1]
+2
+n
+{a=null}
+null
+true
+1
+{a=null}
+3
+{p=(1, null), q=(2, 4)}
+5
+{k=[1], z=null, w=[2, 3]}
+2
+null

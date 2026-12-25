@@ -2841,6 +2841,7 @@ class NativeBackend(internal val prog: Program, internal val genericClasses: Map
         }
         if (callee is NameE && callee.n in ENUM_FUNS && e.typeArgs.size == 1 && callee.n !in funDecls && lookup(callee.n) == null) return genEnumFun(callee.n, e)
         serializationCall(e)?.let { return it }
+        expectedPair(e)?.let { return it }
         if (qn != null && qn in NANOS) return Val(emitT("call i64 @rt_nanos()"), Ty.I64)
         if (callee is NameE && callee.n == "staticCFunction" && lookup(callee.n) == null && callee.n !in funDecls) return genStaticCFunction(e)
         if (qn != null && (qn == "kotlin.math.sqrt" || qn == "kotlin.math.abs")) return genNamedCall(qn, e)
@@ -3279,6 +3280,9 @@ class NativeBackend(internal val prog: Program, internal val genericClasses: Map
                 // `"b" to listOf()`: the other pairs tell the type.
                 fun join(xs: List<E>, what: String): Ty {
                     val known = xs.mapNotNull { x -> probeType(x)?.let { x to it } }.ifEmpty { fail("cannot infer the $what type of $n") }
+                    if (known.all { isPairCall(it.first) }) joinPairs(known.map { it.second })?.let { return it }
+                    // Only nulls: nothing is known about the values that other maps of this type may hold.
+                    if (known.all { it.first is NullL }) return if ("Any" in ifaces) Ty.Iface("Any") else throw NeedAny()
                     return joinTypes(known.map { it.first }, known.map { it.second })
                 }
                 val t = (if (e.typeArgs.size == 2) mapTy(resolve(e.typeArgs[0]), resolve(e.typeArgs[1])) else exp
@@ -5149,7 +5153,8 @@ class NativeBackend(internal val prog: Program, internal val genericClasses: Map
         // If the right side throws, an owned left one gets released on the way out.
         val holder = if (excMode && a.owned && a.t.isRef && !isQuiet(e.r)) { scopes.add(Scope()); declare("\$tmp${tmpN++}", a.t, false, true) } else null
         if (holder != null) emit("store ptr ${a.v}, ptr ${holder.slot}")
-        val b = genExpr(e.r)
+        // `p == Pair(null, null)`: the new pair takes the type arguments of `p`, or its class would be another one.
+        val b = if ((e.op == BinOp.EQ || e.op == BinOp.NE) && isPairCall(e.r)) withExpected(e.r, a.t) { genExpr(e.r) } else genExpr(e.r)
         if (holder != null) { emit("store ptr null, ptr ${holder.slot}"); releaseScope(scopes.last()); scopes.removeAt(scopes.size - 1) }
         val nullableEq = (e.op == BinOp.EQ || e.op == BinOp.NE) && (a.t is Ty.NBox || b.t is Ty.NBox)
         if ((a.t == Ty.Char || b.t == Ty.Char) && !nullableEq) return charOp(e.op, a, b)

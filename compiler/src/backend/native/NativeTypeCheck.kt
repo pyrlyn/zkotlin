@@ -153,6 +153,7 @@ internal fun NativeBackend.genAs(e0: AsE): Val {
         fail("unchecked cast from ${v.t} to $target is not supported")
     // `x as Int?` with `x: Int?`: the value itself, also when it is null.
     if (v.t is Ty.NBox && v.t.inner == target && e.type.nullable) return v
+    if (v.v == "null" && target.llvm != "ptr" && (e.type.nullable || e.safe)) return Val("null", resolve(TypeRef(e.type.name, e.type.args, true)))
     // `null as Int` (also `null as T` in an instance with T = Int): always a NullPointerException, as in Kotlin.
     if (v.v == "null" && target.llvm != "ptr") {
         if (excMode) throwNew("NullPointerException", Val("null", Ty.Str))

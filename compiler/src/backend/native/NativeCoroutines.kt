@@ -86,10 +86,10 @@ internal fun NativeBackend.isSuspendConversion(a: Ty, b: Ty): Boolean = a is Ty.
  */
 internal fun NativeBackend.commonType(branches: List<Block>): Ty? {
     val tails = branches.mapNotNull { tailOf(it) }
-    fun generic(x: E) = x is CallE && (x.callee as? NameE)?.n?.let { it in genericFuns || it in genericClasses } == true
+    fun generic(x: E) = isPairCall(x) || x is CallE && (x.callee as? NameE)?.n?.let { it in genericFuns || it in genericClasses } == true
     if (tails.size < 2 || tails.none { generic(it) }) return null
     val ts = branches.map { b -> try { if (b.stmts.size == 1) tailOf(b)?.let { probeType(it) } else probeBlock(b) } catch (c: CompileError) { null } }
-    if (ts.none { it == null }) return null
+    if (ts.none { it == null }) return if (tails.size == ts.size && tails.all { isPairCall(it) }) joinPairs(ts.filterNotNull()) else null
     val known = ts.filterNotNull().filter { (it is Ty.Cls || it is Ty.Iface || it is Ty.ListTy || it is Ty.MapTy) && fnSig(it) == null }.distinct()  // function types: left to the old path (kt35914)
     return known.singleOrNull()
 }
