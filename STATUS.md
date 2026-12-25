@@ -117,7 +117,7 @@ Kernel time ns (in-process clock), peak RSS (`/usr/bin/time -l`), CPU % = (user+
   classes (Int/Long/Double/Boolean/String, nested @Serializable, sealed hierarchies, enums, `List<T>`, `Map<K, V>`, nullable) with `X.serializer()`,
   `Json.encodeToString/decodeFromString` with or without a serializer, serializers written by hand
   (`@Serializable(with = ...)`, `encodeStructure`/`decodeStructure`), `@Transient`, `@Required`, `@EncodeDefault`, `@JsonNames`,
-  the settings of `Json { ... }`, `parseToJsonElement` and the `JsonElement` tree with its builders.
+  the settings of `Json { ... }`, open hierarchies through `SerializersModule { polymorphic(...) }`, `parseToJsonElement` and the `JsonElement` tree with its builders.
 - Not yet: user generics, function types and general lambdas, inheritance from classes (open/abstract/sealed), objects and
   companions, enums, inline/value classes, extension and operator functions, default/named arguments, exceptions,
   labeled jumps. `compiler/tests/upstream/report.md` ranks the missing features by upstream test count.

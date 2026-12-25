@@ -1,0 +1,28 @@
+{"name":"x"}
+{"name":"x","count":3,"t":["a","b","z"],"secret":4,"next":1}
+Counter(x, 3, <x>, [a, b, z], none, 4, 1, X, 1)
+Counter(y, 10, <y>, [a, b], none, null, 1, Y, 11)
+{"name":"d","count":0,"label":"<d>","t":["a","b"],"secret":null,"next":1}
+{"c":"late"}
+1 B C
+Field 'c' is required for type with serial name 'OnlyBody', but it was missing at path: $
+{"a":1,"r":5,"e":6}
+Field 'r' is required for type with serial name 'Need', but it was missing at path: $
+{"id":7,"note":"changed","extra":"e"}
+8 nn x
+{"id":5}
+{"id":30,"seen":true,"x":3}
+1 false 2 b 2b
+{"id":30,"seen":true,"x":3,"y":"a // b","both":"3a // b"}
+{"b":5}
+{"a":9,"b":5,"c":0,"d":{"k":1}}
+4 1 6 {k=4} small
+{"a":1,"b":5,"c":6,"d":{"k":1},"e":"big"}
+{"type":"pair","l":{"type":"leaf","mark":7,"v":1},"r":{"type":"leaf","v":2}}
+null 7 2
+{"k":1}
+1
+{"n":4,"sq":16}
+9
+Field 'sq' is required for type with serial name 'Init', but it was missing at path: $
+only a type

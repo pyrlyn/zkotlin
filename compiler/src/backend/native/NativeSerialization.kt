@@ -5,12 +5,20 @@ private val SERIALIZER_ARG = setOf("encodeToString", "encodeToJsonElement", "dec
 
 private val SERIALIZER_FUNS = setOf("serializer", "kxSerializerOf")
 
+/** In generated code: the serializer of the type of the argument, which is not evaluated. */
+private const val SERIALIZER_FOR = "kxSerializerFor"
+
 /**
  * `serializer<T>()`, or a call of `Json` that leaves the serializer out. The serializer comes from the type argument,
  * the type of the encoded value or the expected type. Null: [e] is something else.
  */
 internal fun NativeBackend.serializationCall(e: CallE): Val? {
     val callee = e.callee
+    if (callee is NameE && callee.n == SERIALIZER_FOR) {
+        val x = e.args.single()
+        val t = declaredRef(probeType(x) ?: fail("cannot infer the type to serialize"), x !is StrL)
+        return coerce(genExpr(serializerOf(t)), resolve(TypeRef("KSerializer", listOf(t), false)))
+    }
     if (callee is NameE) {
         if (callee.n !in SERIALIZER_FUNS || e.typeArgs.size != 1 || e.args.isNotEmpty() || callee.n in funDecls || "KSerializer" !in genericIfaces) return null
         val t = e.typeArgs.single()
