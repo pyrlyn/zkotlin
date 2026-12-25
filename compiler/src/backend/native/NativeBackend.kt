@@ -3371,6 +3371,14 @@ class NativeBackend(internal val prog: Program, internal val genericClasses: Map
                 return e0.args.drop(1).fold(genNamedCall(n, CallE(e0.callee, e0.typeArgs, e0.args.take(1), null, line = line))) { c, a ->
                     method(c, "thenBy", CallE(MemberE(e0.callee, "thenBy", false, line = line), emptyList(), listOf(a), null, line = line)) }
         }
+        // `compareValuesBy(a, b, { it.x }, { it.y })`: the library has the form with one selector.
+        if (n == "compareValuesBy" && e0.args.size > 3 && funDecls[n]?.name in compilationContext.libFuns)
+            return withTemps(e0.args.take(2).map { genExpr(it) }) { (a, b) ->
+                fun by(selectors: List<E>): E = CallE(e0.callee, emptyList(), listOf(a, b) + selectors, null, line = line)
+                withTemps(listOf(genExpr(by(e0.args.subList(2, 3))))) { (first) ->
+                    genExpr(IfE(BinE(BinOp.NE, first, IntL(0, false)), Block(listOf(ExprS(first))), Block(listOf(ExprS(by(e0.args.drop(3)))))))
+                }
+            }
         // `generateSequence { next }` and `generateSequence({ seed }) { next }`: the library has a function for each overload.
         if (n == "generateSequence" && funDecls[n]?.name in compilationContext.libFuns) {
             val first = e0.args.firstOrNull().let { if (it is NamedE) it.e else it }
