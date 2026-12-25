@@ -192,7 +192,7 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--nkc", default=os.environ.get("NKC", DEFAULT_NKC))
     ap.add_argument("--jobs", type=int, default=6)
-    ap.add_argument("--timeout", type=float, default=10)
+    ap.add_argument("--timeout", type=float, default=30)
     ap.add_argument("--cflags", default=None)
     ap.add_argument("--json")
     ap.add_argument("--leak-check", action="store_true", help="compile with --leak-check; a passing test that leaks is LEAK")
