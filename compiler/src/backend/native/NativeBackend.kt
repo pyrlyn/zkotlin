@@ -3931,7 +3931,18 @@ class NativeBackend(internal val prog: Program, internal val genericClasses: Map
                 if (isFn && pt.args.dropLast(1).any { !isBound(it) }) usageInfer(a.body, pt, f.typeParams, env)
                 val lps = if (isFn) pt.args.dropLast(1).map { res(it) }.takeIf { l -> l.all { it != null } }?.map { it!! } else null
                 val lrt = if (isFn) res(pt.args.last())?.let { if (it == Ty.UnitV) Ty.Unit else it } else null
+                // The library's functions take a list from the lambda; Kotlin's `flatMap` any collection.
+                val toList = if (lrt == null && isFn && pt.args.last().name == "ArrayList" && f.name in compilationContext.libFuns) Snapshot() else null
                 rawN[i] = genLambda(a, lps, lrt, ptn == "\$FnR", susp = ptn != pt.name)
+                val made = fnSig(rawN[i]!!.t)?.ret
+                if (toList != null && (made is Ty.Arr || copiesToList(made))) {
+                    toList.restore()
+                    val listBody = compilationContext.listBodies.getOrPut(a.body) {
+                        val v = (a.body.stmts.last() as ExprS).e
+                        Block(a.body.stmts.dropLast(1) + ExprS(CallE(MemberE(v, "toList", false, line = v.line), emptyList(), emptyList(), null, line = v.line), line = v.line), a.body.params, a.body.paramTypes)
+                    }
+                    rawN[i] = genLambda(LambdaE(listBody, line = a.line), lps, null, ptn == "\$FnR", susp = ptn != pt.name)
+                }
                 track(rawN[i]!!)
                 unify(pt, rawN[i]!!.t, f.typeParams, env)
             }
