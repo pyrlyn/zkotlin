@@ -714,10 +714,10 @@ class ArrayDeque<T>() {
 }
 fun <T> kxDequeOf(elements: ArrayList<T>): ArrayDeque<T> { val d = ArrayDeque<T>(); d.addAll(elements); return d }
 fun <T> ArrayDeque<T>.kxChange(to: ArrayList<T>): Boolean { if (to.size == size) return false; clear(); addAll(to); return true }
-fun <T> ArrayDeque<T>.removeAll(predicate: (T) -> Boolean): Boolean { val r = toList(); r.removeAll(predicate); return kxChange(r) }
-fun <T> ArrayDeque<T>.retainAll(predicate: (T) -> Boolean): Boolean { val r = toList(); r.retainAll(predicate); return kxChange(r) }
-fun <T> ArrayDeque<T>.kxAll_removeAll(elements: ArrayList<T>): Boolean { val r = toList(); r.kxAll_removeAll(elements); return kxChange(r) }
-fun <T> ArrayDeque<T>.kxAll_retainAll(elements: ArrayList<T>): Boolean { val r = toList(); r.kxAll_retainAll(elements); return kxChange(r) }
+fun <T> ArrayDeque<T>.removeAll(predicate: (T) -> Boolean): Boolean { val r = ArrayList<T>(); for (x in toList()) if (!predicate(x)) r.add(x); return kxChange(r) }
+fun <T> ArrayDeque<T>.retainAll(predicate: (T) -> Boolean): Boolean { val r = ArrayList<T>(); for (x in toList()) if (predicate(x)) r.add(x); return kxChange(r) }
+fun <T> ArrayDeque<T>.kxAll_removeAll(elements: ArrayList<T>): Boolean { val r = ArrayList<T>(); for (x in toList()) if (elements.indexOf(x) < 0) r.add(x); return kxChange(r) }
+fun <T> ArrayDeque<T>.kxAll_retainAll(elements: ArrayList<T>): Boolean { val r = ArrayList<T>(); for (x in toList()) if (elements.indexOf(x) >= 0) r.add(x); return kxChange(r) }
 """
 private val DEQUE_USE = Regex("""\bArrayDeque\b""")
 
