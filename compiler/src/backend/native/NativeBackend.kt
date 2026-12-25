@@ -3321,7 +3321,10 @@ class NativeBackend(internal val prog: Program, internal val genericClasses: Map
 
     /** Whether [n] is a declaration of the program or of the part of the library compiled with it, or a common function of the language. */
     private fun isDeclared(n: String) = n in sigs || n in funDecls || n in genericFuns || n in classes || n in classDecls || n in genericClasses || n in globalVars ||
-        "\$get\$$n" in sigs || n in prog.companions || n in CONSTS || n.startsWith("\$") || n in FREE_FUNS
+        "\$get\$$n" in sigs || n in prog.companions || n in CONSTS || n.startsWith("\$") || n in FREE_FUNS && n !in memberNames
+
+    /** The names of the methods that the program's classes and interfaces declare: `check(x)` may be one of them. */
+    private val memberNames by lazy { (prog.classes.flatMap { it.methods } + prog.ifaces.flatMap { it.methods }).mapTo(HashSet()) { it.name } }
 
     /** The names of the variables and parameters declared in [b]. */
     private fun boundNames(b: Block): Set<String> {
@@ -3376,7 +3379,9 @@ class NativeBackend(internal val prog: Program, internal val genericClasses: Map
             val self = isRecvFn(o.fields[i].second) && fnSig(o.fields[i].second)!!.params.size == allArgs(e0).size + 1
             return invokeFn(property(Val("%this", Ty.Cls(o.name)), n), if (self) CallE(e0.callee, e0.typeArgs, listOf(NameE("this", line = line)) + e0.args, e0.lambda, line = e0.line) else e0)
         } }
-        owner?.let { o -> if (!builder && methodName(Ty.Cls(o.name), n, e0) in o.methods) return callMethod(Val("%this", Ty.Cls(o.name)), o, n, e0) }
+        /** `check(true)` in a class with a method `check(s: String)` means the built-in one. */
+        fun memberTakes(self: E): Boolean = probeType(CallE(MemberE(self, n, false, line = line), e0.typeArgs, e0.args, e0.lambda, line = line)) != null
+        owner?.let { o -> if (!builder && methodName(Ty.Cls(o.name), n, e0) in o.methods && (n !in FREE_FUNS || n in funDecls || memberTakes(NameE("\$self", line = line)))) return callMethod(Val("%this", Ty.Cls(o.name)), o, n, e0) }
         // `compareBy<T> { }` names only the element type; further selectors are `thenBy`.
         if ((n == "compareBy" || n == "compareByDescending") && funDecls[n]?.name in compilationContext.libFuns) {
             if (e0.typeArgs.size == 1) return withExpected(e0, resolve(TypeRef("Comparator", e0.typeArgs, false))) { genNamedCall(n, CallE(e0.callee, emptyList(), e0.args, e0.lambda, line = line)) }
@@ -3403,6 +3408,13 @@ class NativeBackend(internal val prog: Program, internal val genericClasses: Map
         if ((n == "maxOf" || n == "minOf") && e0.args.size > 2 && e0.args.none { it is NamedE } && funDecls[n]?.let { it.name in compilationContext.libFuns && it.params.size == 2 } == true)
             return genNamedCall(n, CallE(e0.callee, e0.typeArgs, listOf(CallE(e0.callee, e0.typeArgs, e0.args.dropLast(1), null, line = line), e0.args.last()), null, line = line))
         val e = (funDecls[n]?.params ?: classDecls[n]?.ctorParams?.takeIf { n !in PRELUDE_EXCEPTIONS || e0.args.any { a -> a is NamedE } })?.let { normalize(it, e0, typeParams = funDecls[n]?.typeParams ?: classDecls[n]?.typeParams.orEmpty()) } ?: e0
+        // So does a method of a receiver around the code, if it takes these arguments.
+        if (n in FREE_FUNS && n in memberNames && n !in sigs)
+            for (r in receivers() + listOfNotNull(lookup("this")?.let { Receiver(NameE("this", line = line), it.t, it) })) {
+                if (!hasMember(r.t, n) || !memberTakes(r.e)) continue
+                usedReceivers?.add(r.holder)
+                return method(genExpr(r.e), n, e0)
+            }
         // User-declared functions and classes shadow the built-in ones (e.g. a user `fun check`).
         if (n !in sigs && n !in classes) when (n) {
             "kxExcName" -> return exceptionName(e.args.single())
