@@ -2045,9 +2045,9 @@ class NativeBackend(internal val prog: Program, internal val genericClasses: Map
                     else -> fail("unknown unary ${e.op}")
                 }
             }
-            is IfE -> commonType(listOfNotNull(e.th, e.el).takeIf { e.el != null && expected.none { x -> x.first === tailOf(e.th) } } ?: emptyList())
+            is IfE -> commonType(listOfNotNull(e.th, e.el).takeIf { e.el != null && expected.none { x -> x.first === tailOf(e.th) } } ?: emptyList()) { smartCasts(e.cond, it == 0) }
                 ?.let { t -> withExpected(e, t) { genIf(e) } } ?: genIf(e)
-            is WhenE -> if (returnLocal(e).let { it != null && it !in returnTypes }) genByReturnLocal(e) else commonType(e.branches.map { it.body }.takeIf { l -> l.none { x -> expected.any { it.first === tailOf(x) } } } ?: emptyList())
+            is WhenE -> if (returnLocal(e).let { it != null && it !in returnTypes }) genByReturnLocal(e) else commonType(e.branches.map { it.body }.takeIf { l -> l.none { x -> expected.any { it.first === tailOf(x) } } } ?: emptyList()) { branchCasts(e, it) }
                 ?.let { t -> withExpected(e, t) { genWhen(e) } } ?: genWhen(e)
             is TryE -> genTry(e, true)
         }
@@ -2426,6 +2426,13 @@ class NativeBackend(internal val prog: Program, internal val genericClasses: Map
 
     private fun withIntersections(supers: List<String>): List<String> =
         supers + prog.ifaces.filter { i -> i.name.startsWith(INTERSECTION) && supers.containsAll(i.supers) }.map { it.name }
+
+    /** What the condition of the branch [i] of [e] says about the subject, if that is a variable, and about others. */
+    private fun branchCasts(e: WhenE, i: Int): List<Pair<String, TypeRef>> {
+        val c = e.branches[i].conds?.singleOrNull()?.let(::unguarded) ?: return emptyList()
+        if (e.subj == null) return smartCasts(c, true)
+        return if (e.subj is NameE && c is IsE && isSubjCond(c)) smartCasts(IsE(e.subj, c.type, c.neg), true) else emptyList()
+    }
 
     internal fun genWhen(e: WhenE): Val {
         val subj = e.subj?.let { genExpr(it) }
