@@ -3291,6 +3291,21 @@ class NativeBackend(internal val prog: Program, internal val genericClasses: Map
     internal val secondaryCache = HashMap<CallE, String>()
 
     /** The secondary-constructor factory `C$sec$k` a constructor call resolves to, or null for the primary constructor. */
+    private fun fits(args: List<Ty?>, ps: List<Param>, exact: Boolean) = args.indices.all { i ->
+        val pt = resolveOrNull(ps[i].type); val at = args[i]
+        at == null || pt == null || at == pt || at == Ty.Nothing || (!exact && (statically(at, pt) || at.isInt && pt.isInt && pt.rank >= at.rank || (at.v0isNull() && pt.llvm == "ptr")))
+    }
+
+    /** The companion object of the class [n] if `n(…)` means its `invoke`: it has one, and no constructor takes the arguments of [e]. */
+    private fun companionCalled(n: String, e: CallE): String? {
+        val comp = prog.companions[n]?.first?.takeIf { c -> hasMemberNamed(Ty.Cls(c), "invoke") } ?: return null
+        val args = allArgs(e)
+        val ctors = listOfNotNull((classDecls[n] ?: genericClasses[n])?.ctorParams?.takeIf { it.firstOrNull()?.name != IMPLICIT_PRIMARY }) + funDecls.filterKeys { it.startsWith("$n\$sec\$") }.values.map { it.params }
+        if (args.any { it is NamedE } || ctors.any { ps -> ps.any { it.vararg } }) return null
+        val sized = ctors.filter { ps -> args.size in ps.count { it.default == null }..ps.size }
+        return comp.takeIf { sized.isEmpty() || args.map { probeType(it) }.let { ats -> sized.none { fits(ats, it, false) } } }
+    }
+
     internal fun secondaryFor(n: String, e: CallE): String? {
         val facs = funDecls.keys.filter { it.startsWith("$n\$sec\$") }
         if (facs.isEmpty() || e.args.any { it is NamedE }) return null
@@ -3300,11 +3315,7 @@ class NativeBackend(internal val prog: Program, internal val genericClasses: Map
             .filter { (_, ps) -> args.size in ps.count { it.default == null }..ps.size }
         val pick = if (cands.size <= 1) cands.firstOrNull()?.first ?: n else {
             val ats = args.map { probeType(it) }
-            fun fits(ps: List<Param>, exact: Boolean) = ats.indices.all { i ->
-                val pt = resolveOrNull(ps[i].type); val at = ats[i]
-                at == null || pt == null || at == pt || at == Ty.Nothing || (!exact && (statically(at, pt) || at.isInt && pt.isInt && pt.rank >= at.rank || (at.v0isNull() && pt.llvm == "ptr")))
-            }
-            cands.firstOrNull { fits(it.second, true) }?.first ?: cands.firstOrNull { fits(it.second, false) }?.first ?: n
+            cands.firstOrNull { fits(ats, it.second, true) }?.first ?: cands.firstOrNull { fits(ats, it.second, false) }?.first ?: n
         }
         secondaryCache[e] = if (pick == n) "" else pick
         return if (pick == n) null else pick
@@ -3406,6 +3417,9 @@ class NativeBackend(internal val prog: Program, internal val genericClasses: Map
             val rt = l.t
             if ((rt is Ty.Cls || rt is Ty.Iface) && hasMember(rt, methodName(rt, n, e00)) && (rt !is Ty.Cls || classes.getValue(rt.name).index(n) < 0 || hasMethod(rt, n))) return method(genExpr(NameE("this", line = line)), n, e00)
         }
+        // `Registry()` for an `object Registry` with an `operator fun invoke()`: only its `$init$` function creates it.
+        if (n in classDecls && lookup(n) == null && "\$init\$$n" in funDecls && !curFunKey.startsWith("null.\$init\$$n.")) return method(genExpr(e00.callee), "invoke", e00)
+        if (n in prog.companions && lookup(n) == null) companionCalled(n, e00)?.let { return method(genNamedCall("\$get\$$it", CallE(NameE("\$get\$$it", line = line), emptyList(), emptyList(), null, line = line)), "invoke", e00) }
         val e0 = if (lookup(n) == null) withCtx(funDecls[n]?.params, e00) ?: e00 else e00
         if (n in classDecls && lookup(n) == null) secondaryFor(n, e0)?.let { return genNamedCall(it, e0) }
         owner?.let { o -> val i = o.index(n); if (i >= 0 && methodName(Ty.Cls(o.name), n, e0) !in o.methods && callable(o.fields[i].second)) {

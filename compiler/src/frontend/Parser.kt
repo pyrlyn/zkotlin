@@ -922,6 +922,7 @@ class Parser(toks: List<Tok>) {
             classes[i] = ClassD(c.name, c.fields, c.supers, c.methods, c.line, c.ctorParams, listOf<Any>(trigger) + c.inits, c.superArgs, c.typeParams, c.enumEntries, c.isValue, c.superTypeArgs)
         }
         inlineConsts(funs, classes, globals)
+        callCompanions(funs, classes, globals)
         // Objects are created lazily on first access: `$o$N` holds the instance, `$get$N()` creates it once.
         // `$i$N` guards re-entry: constructing a class from inside its own companion's init must not recurse.
         val objGlobals = objects.flatMap { n -> listOf(VarS("\$o\$$n", true, TypeRef(n, emptyList(), true), NullL()), VarS("\$i\$$n", true, TypeRef("Boolean", emptyList(), false), BoolL(false))) }
@@ -1428,6 +1429,38 @@ class Parser(toks: List<Tok>) {
             val inits = c.inits.map { if (it is FieldD) fields.first { f -> f.name == it.name } else sub.block(it as Block) }
             classes[i] = ClassD(c.name, fields, c.supers, c.methods.map { keepRecv(sub.fn(it), it) }, c.line, c.ctorParams, inits, c.superArgs?.map { sub.e(it) }, c.typeParams,
                 c.enumEntries?.map { (n, a) -> n to a.map { sub.e(it) } }, c.isValue, c.superTypeArgs)
+        }
+    }
+
+    /** Classes whose primary constructor is private. */
+    private val privateConstructors = HashSet<String>()
+
+    /**
+     * `C(x)` as `C.invoke(x)` of the companion object where `C` has no constructor that could be meant: `C` is an
+     * interface, or its constructor is private and the call is outside of `C`.
+     */
+    private fun callCompanions(funs: MutableList<FunD>, classes: MutableList<ClassD>, globals: MutableList<VarS>) {
+        val called = companionOf.filter { (c, comp) -> (c in privateConstructors || classes.none { it.name == c }) && classes.any { o -> o.name == comp.first && o.methods.any { it.name == "invoke" } } }
+        if (called.isEmpty()) return
+        fun calls(names: Map<String, String>): Subst {
+            lateinit var sub: Subst
+            sub = Subst(emptyMap(), rw = { x ->
+                val comp = ((x as? CallE)?.callee as? NameE)?.let { names[it.n] }
+                // `F { }` of a functional interface makes an `F` of the lambda.
+                if (comp == null || x.args.isEmpty() && x.lambda != null) null
+                else CallE(MemberE(CallE(NameE("\$get\$$comp", line = x.line), emptyList(), emptyList(), null, line = x.line), "invoke", false, line = x.line),
+                    x.typeArgs.map { sub.ty(it) }, x.args.map { sub.e(it) }, sub.blockN(x.lambda), line = x.line)
+            })
+            return sub
+        }
+        val all = called.mapValues { it.value.first }
+        val outside = calls(all)
+        for (i in funs.indices) funs[i] = keepRecv(outside.fn(funs[i]), funs[i])
+        for (i in globals.indices) globals[i] = outside.s(globals[i]) as VarS
+        for (i in classes.indices) {
+            val c = classes[i]
+            fun within(n: String) = c.name == all[n] || generateSequence(c.name) { nestedIn[it] }.any { it == n }
+            classes[i] = copyClass(calls(all.filterKeys { !within(it) }), c, c.name)
         }
     }
 
@@ -2680,7 +2713,8 @@ class Parser(toks: List<Tok>) {
         val line = next().line
         val name = ident()
         val typeParams = typeParams()
-        // `class C private constructor(...)`: the visibility of the primary constructor is not checked.
+        // `class C private constructor(...)`: calls from outside of `C` mean its companion's `invoke` ([callCompanions]).
+        if (isId("private") && t[p + 1].k == K.ID && t[p + 1].s == "constructor") privateConstructors.add(name)
         if (peek().k == K.ID && peek().s in setOf("private", "public", "internal", "protected") && t[p + 1].k == K.ID && t[p + 1].s == "constructor") p++
         if (isId("constructor") && t[p + 1].k == K.OP && t[p + 1].s == "(") p++
         val fields = ArrayList<FieldD>(); val ctorParams = ArrayList<Param>(); val inits = ArrayList<Any>()
