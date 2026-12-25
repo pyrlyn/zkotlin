@@ -636,6 +636,8 @@ internal fun NativeBackend.method(r: Val, n0: String, e0: CallE): Val {
                 val m = a.ref!!
                 if (m in classes.getValue(tn).methods && !m.startsWith("\$prop\$")) CallE(MemberE(it0, m, false), emptyList(), emptyList(), null) else MemberE(it0, m, false)
             }
+            // `xs.forEach(sb::append)`: a direct call picks the overload by the element type.
+            a is UnE && a.op == UnOp.REF && tn != null && tn != "it" && lookup(tn)?.t == Ty.SB -> CallE(MemberE(a.e, a.ref!!, false, line = line), emptyList(), listOf(it0), null)
             else -> CallE(a, emptyList(), listOf(it0), null)
         }.also { it.line = line }
         return method(r, n, CallE(e0.callee, e0.typeArgs, emptyList(), Block(listOf(ExprS(call, line = line))), line = e0.line))

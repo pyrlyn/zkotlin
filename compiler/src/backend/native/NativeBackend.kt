@@ -2802,6 +2802,16 @@ class NativeBackend(internal val prog: Program, internal val genericClasses: Map
         startBlock(lr)
         val b0 = genExpr(r)
         if (!term && (b0.t is Ty.NBox || b0.v == "null")) fail("nullable right side of ?: on ${a.t} is not supported")
+        // `n ?: "none"` with `n: Int?`: the sides have different types, the result has a common supertype.
+        if (!term && b0.t != inner && (try { probe { coerce(b0, inner).t } } catch (_: CompileError) { null }) == null) {
+            val rv = consume(b0); val rEnd = cur
+            br(le); startBlock(ln)
+            val lv = unbox(Val(a.v, a.t, false), inner)
+            releaseIfOwned(a)
+            val lEnd = cur
+            br(le); startBlock(le)
+            return merge(listOf(lv to lEnd, rv to rEnd), true)
+        }
         val b = if (term) null else coerce(b0, inner)
         val rhsEnd = cur
         if (b != null) br(le)
@@ -3973,7 +3983,9 @@ class NativeBackend(internal val prog: Program, internal val genericClasses: Map
                     if ((a as UnE).ref!! !in Overloads.map || !bound(pt)) {
                         if (baseFn(pt.name) == "\$Fn" && pt.args.dropLast(1).all { bound(it) }) {
                             val sv = tenv; tenv = sv + env
-                            refExpected = try { FunSig("invoke", pt.args.dropLast(1).map { resolve(it) }, Ty.Unit) } finally { tenv = sv }
+                            // The result is not known yet unless it is Unit.
+                            val ret = pt.args.last().let { if (it.name == "Unit" && !it.nullable) Ty.Unit else Ty.Nothing }
+                            refExpected = try { FunSig("invoke", pt.args.dropLast(1).map { resolve(it) }, ret) } finally { tenv = sv }
                         }
                         rawN[i] = try { genExpr(a) } finally { refExpected = null }
                         track(rawN[i]!!)
@@ -4934,12 +4946,14 @@ class NativeBackend(internal val prog: Program, internal val genericClasses: Map
         }
         fun lam(params: List<TypeRef>, body: (List<E>) -> E): Val {
             if (params.size > 22) fail("references with more than 22 parameters are not supported")
+            // `xs.forEach(set::add)`: the result is dropped where the function type returns Unit.
+            val drops = exp?.ret == Ty.Unit
             val le = RefLambdas.map.getOrPut(node to params.toString()) {
                 val names = params.indices.map { "rp\$$it" }
                 val call = body(names.map { NameE(it, line = line) })
                 LambdaE(Block(listOf(ExprS(call, line = line)), names, params), line = line)
             }
-            return genExpr(le)
+            return if (drops) genLambda(le, null, Ty.Unit) else genExpr(le)
         }
         fun callOn(r: E, name: String, args: List<E>, isProp: Boolean): E =
             if (name == "get" && args.size == 1 && builtinGet) IndexE(r, args[0], line = line)
