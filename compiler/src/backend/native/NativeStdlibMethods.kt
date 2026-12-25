@@ -597,6 +597,11 @@ internal fun NativeBackend.method(r: Val, n0: String, e0: CallE): Val {
         }
     }
     if (n == "count" && argc == 0 && t is Ty.ListTy) return property(r, "size")
+    // The operators of primitive arrays called by name: `bytes?.set(0, 1)`.
+    if (t is Ty.Arr && (n == "get" && argc == 1 || n == "set" && argc == 2) && e0.args.size == argc && e0.args.none { it is NamedE }) return withTemps(listOf(r)) { (x) ->
+        val element = IndexE(x, e0.args[0], line = line)
+        if (n == "get") genExpr(element) else { genStmt(AssignS(element, "=", e0.args[1], line = line)); Val("", Ty.Unit) }
+    }
     dataMethod(r, n, e0)?.let { return it }
     // `forEach` of a map, a string, a primitive array or a range whose receiver is already evaluated (see scopeFn).
     if (n == "forEach" && eachLoop(t) && e0.lambda != null && e0.args.isEmpty() && e0.lambda.params.size <= 1)

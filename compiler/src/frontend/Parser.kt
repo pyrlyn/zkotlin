@@ -150,7 +150,8 @@ class Parser(toks: List<Tok>) {
     /** `set(v) { ... }` / `set(v) = expr` after a computed property's getter: the setter `$set$n(v)`. */
     private fun setterNoField(n: String, ty: TypeRef): FunD? {
         val save = p
-        while (t[p].k == K.NL) p++
+        skipNL()
+        if (peek().k == K.ID && peek().s in setOf("private", "protected", "internal", "public") && t[p + 1].k == K.ID && t[p + 1].s == "set") p++
         if (!(isId("set") && t[p + 1].k == K.OP && t[p + 1].s == "(")) { p = save; return null }
         val line = next().line
         expectOp("("); val pn = ident(); if (isOp(":")) { next(); type() }; expectOp(")")
