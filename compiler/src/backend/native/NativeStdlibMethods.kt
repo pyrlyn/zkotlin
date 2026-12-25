@@ -577,7 +577,7 @@ internal fun NativeBackend.method(r: Val, n0: String, e0: CallE): Val {
         return method(r, "kxa${argc}_$n", e0)
     }
     // `first { }`, `any { }`, `joinToString { }`: the library's overload with a predicate or transform (Prelude.COLLECTION_FUNS).
-    if ((t is Ty.ListTy || t is Ty.Cls || t == Ty.Str && n in TRIMS) && extFuns["kxp_$n"]?.any { extMatches(t, it.params[0].type, it.typeParams) } == true && !hasMember(t, n) && (e0.lambda != null || e0.args.lastOrNull()?.let { a -> (if (a is NamedE) a.e else a).let { it is LambdaE || it is UnE && it.op == UnOp.REF || probeType(it)?.let { x -> fnSig(x) } != null } } == true) &&
+    if ((t is Ty.ListTy || t is Ty.Cls || t == Ty.Str && (n in TRIMS || n == "chunked" || n == "windowed")) && extFuns["kxp_$n"]?.any { extMatches(t, it.params[0].type, it.typeParams) } == true && !hasMember(t, n) && (e0.lambda != null || e0.args.lastOrNull()?.let { a -> (if (a is NamedE) a.e else a).let { it is LambdaE || it is UnE && it.op == UnOp.REF || probeType(it)?.let { x -> fnSig(x) } != null } } == true) &&
         extFuns[n].orEmpty().all { it.name in compilationContext.libFuns })
         return method(r, "kxp_$n", CallE(e0.callee, e0.typeArgs, e0.args, e0.lambda, line = line))
     // The library's String functions take strings: a Char argument (`s.indexOf(',')`) is passed as a string.

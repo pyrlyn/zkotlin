@@ -58,6 +58,21 @@ fun String.trimMargin(marginPrefix: String = "|"): String { if (marginPrefix.isB
 fun String.prependIndent(indent: String = "    "): String { val r = ArrayList<String>(); for (x in lines()) r.add(if (!x.isBlank()) indent + x else if (x.length < indent.length) indent else x); return r.joinToString("\n") }
 fun String.toByteArray(): ByteArray = this.encodeToByteArray()
 fun String.kxFrom_startsWith(prefix: String, startIndex: Int, ignoreCase: Boolean = false): Boolean = if (startIndex < 0 || startIndex > length) false else if (ignoreCase) this.substring(startIndex).lowercase().startsWith(prefix.lowercase()) else kxMatchAt(prefix, startIndex)
+fun String.filterIndexed(predicate: (Int, Char) -> Boolean): String { val sb = StringBuilder(); var i = 0; for (c in this) { if (predicate(i, c)) sb.append(c); i++ }; return sb.toString() }
+fun String.filterTo(destination: StringBuilder, predicate: (Char) -> Boolean): StringBuilder { for (c in this) if (predicate(c)) destination.append(c); return destination }
+fun String.takeLastWhile(predicate: (Char) -> Boolean): String { var i = length; while (i > 0 && predicate(this[i - 1])) i--; return substring(i, length) }
+fun String.dropLastWhile(predicate: (Char) -> Boolean): String { var i = length; while (i > 0 && predicate(this[i - 1])) i--; return substring(0, i) }
+fun String.slice(indices: ArrayList<Int>): String { val sb = StringBuilder(); for (i in indices) sb.append(this[i]); return sb.toString() }
+fun String.onEach(action: (Char) -> Unit): String { for (c in this) action(c); return this }
+fun String.onEachIndexed(action: (Int, Char) -> Unit): String { var i = 0; for (c in this) { action(i, c); i++ }; return this }
+fun String.subSequence(startIndex: Int, endIndex: Int): String = substring(startIndex, endIndex)
+fun String.windowed(size: Int, step: Int = 1, partialWindows: Boolean = false): ArrayList<String> { if (size <= 0 || step <= 0) throw IllegalArgumentException("size " + size + " and step " + step + " must be greater than zero."); val r = ArrayList<String>(); var i = 0; while (i < length) { if (i + size <= length) r.add(substring(i, i + size)) else if (partialWindows) r.add(substring(i, length)); i += step }; return r }
+fun <R> String.kxp_windowed(size: Int, step: Int = 1, partialWindows: Boolean = false, transform: (String) -> R): ArrayList<R> { val r = ArrayList<R>(); for (w in this.windowed(size, step, partialWindows)) r.add(transform(w)); return r }
+fun <R> String.kxp_chunked(size: Int, transform: (String) -> R): ArrayList<R> { val r = ArrayList<R>(); for (w in this.chunked(size)) r.add(transform(w)); return r }
+fun String.windowedSequence(size: Int, step: Int = 1, partialWindows: Boolean = false): Sequence<String> = this.windowed(size, step, partialWindows).asSequence()
+fun String.chunkedSequence(size: Int): Sequence<String> = this.chunked(size).asSequence()
+fun <T> ArrayList<T>.onEachIndexed(action: (Int, T) -> Unit): ArrayList<T> { var i = 0; for (x in this) { action(i, x); i++ }; return this }
+fun <T> ArrayList<T>.asIterable(): ArrayList<T> = this
 fun String.kxRange_substring(range: IntRange): String = substring(range.first, range.last + 1)
 fun String.kxRange_slice(range: IntRange): String = if (range.isEmpty()) "" else substring(range.first, range.last + 1)
 fun String.kxRange_removeRange(range: IntRange): String = kxReplaceRange(range.first, range.last + 1, "")
@@ -94,7 +109,7 @@ private val MORE_FUNS_BY_NAME: Map<String, List<String>> = MORE_FUNS.lines().fil
 val MORE_LIST_FUN_NAMES: Set<String> = MORE_FUNS.lines().filter { "ArrayList<T>." in it }.map { declaredName(it) }.toSet() - "replaceAll" + PRIMITIVES.map { "to${it}Array" }
 
 /** Those that take a whole sequence, whose elements are put into a list first. */
-val SEQUENCE_ENDS: Set<String> = MORE_LIST_FUN_NAMES - setOf("asReversed", "mapIndexedNotNull", "flatMapIndexed", "elementAt", "elementAtOrNull", "firstNotNullOf", "firstNotNullOfOrNull", "contentDeepToString", "contentDeepEquals", "contentDeepHashCode", "contentHashCode", "asList", "single", "singleOrNull")
+val SEQUENCE_ENDS: Set<String> = MORE_LIST_FUN_NAMES - setOf("asReversed", "asIterable", "onEachIndexed", "mapIndexedNotNull", "flatMapIndexed", "elementAt", "elementAtOrNull", "firstNotNullOf", "firstNotNullOfOrNull", "contentDeepToString", "contentDeepEquals", "contentDeepHashCode", "contentHashCode", "asList", "single", "singleOrNull")
 
 /** The functions that the program [text] mentions, with those that they call themselves. */
 fun moreFuns(text: String): String {
