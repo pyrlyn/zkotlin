@@ -3640,25 +3640,30 @@ class NativeBackend(internal val prog: Program, internal val genericClasses: Map
                 val all = given.map { it.second }
                 val env = LinkedHashMap<String, Ty>()
                 val sb = body.length; val sa = allocas.length; val sc = cur; val st = term; val moves = Moves()
+                val ex = expected.lastOrNull { it.first === e }?.second
+                val one = LinkedHashMap<String, Ty>()
+                if (ex != null) unify(TypeRef(n, cd.typeParams.map { TypeRef(it, emptyList(), false) }, false), ex, cd.typeParams, one)
+                fun expectedArg(pt: TypeRef): Ty? = if (cd.typeParams.any { it !in one }) null else probe { val sv = tenv; tenv = sv + one; try { resolve(pt) } finally { tenv = sv } }
                 // Lambdas last: `Box(5) { it + 1 }` takes the lambda's parameter types from the other arguments.
                 val tys = arrayOfNulls<Ty>(all.size)
                 for (i in all.indices.sortedBy { all[it] is LambdaE }) {
                     val (pt, a) = given[i]
-                    tys[i] = (if (a is LambdaE) lambdaFor(a, pt, cd.typeParams, env) else genExpr(a)).t
+                    // `Pair(1, emptyList())`: an argument without a type of its own has the expected one.
+                    tys[i] = if (a is LambdaE) lambdaFor(a, pt, cd.typeParams, env).t else expectedArg(pt)?.let { probeType(a) ?: it } ?: genExpr(a).t
                     unify(pt, tys[i]!!, cd.typeParams, env)
                 }
                 body.setLength(sb); allocas.setLength(sa); cur = sc; term = st; moves.restore()
                 // `block(Controller())` / `val c: Controller<String> = Controller()`: the rest from the expected type.
-                expected.lastOrNull { it.first === e }?.second?.let { ex ->
-                    val one = LinkedHashMap<String, Ty>()
-                    unify(TypeRef(n, cd.typeParams.map { TypeRef(it, emptyList(), false) }, false), ex, cd.typeParams, one)
+                if (ex != null) {
                     // `val b: Box<Int?> = Box(1)`: the expected arguments replace the inferred ones if the values fit them.
                     val wider = cd.typeParams.all { it in one } && cd.typeParams.any { it in env && env[it] != one[it] } && given.indices.all { i ->
-                        val pt = probe { val sv = tenv; tenv = sv + one; try { resolve(given[i].first) } finally { tenv = sv } }
+                        val pt = expectedArg(given[i].first)
                         val at = if (pt == null || tys[i] == pt) pt else probe { argFor(all[i], pt).t }
                         pt != null && at != null && (at == pt || at == Ty.RawPtr && pt.llvm == "ptr" || pt == Ty.NBox(at) || all[i] is IntL && pt.isInt || elemUpcast(at, pt) || fits(at, pt))
                     }
                     for ((k, v) in one) if (wider || k !in env) env[k] = v
+                    // `val o: Opt<Int> = Leaf()`: from a supertype.
+                    if (cd.typeParams.any { it !in env }) inferTypeArgs(TypeRef(n, emptyList(), false), ex).args.forEachIndexed { i, a -> env.getOrPut(cd.typeParams[i]) { resolve(a) } }
                 }
                 // `when { ... -> build { setTypeVariable(x) }; else -> Buildee() }`: the sibling builder's type.
                 cd.typeParams.map { tp -> tyRef(env[tp] ?: fail("cannot infer type parameter $tp of $n; pass it explicitly")) }
