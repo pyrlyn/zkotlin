@@ -1628,6 +1628,13 @@ class Parser(toks: List<Tok>) {
         return out
     }
 
+    /** Local names of [f] that are only declared with `val`: `xs += 1` on one of them changes the list, not the variable. */
+    private fun valNames(f: FunD): Set<String> {
+        val vals = HashSet<String>(); val vars = HashSet<String>()
+        Subst(emptyMap(), srw = { x -> if (x is VarS) (if (x.isVar) vars else vals).add(x.name); null }).fn(f)
+        return vals - vars
+    }
+
     /** Names a class declares itself (properties, constructor parameters, methods and their locals). */
     private fun ownNames(c: ClassD): Set<String> =
         c.fields.map { it.name }.toSet() + c.ctorParams.map { it.name } + c.methods.flatMap { listOf(it.name.removePrefix("\$prop\$")) + localsOf(it) } + c.name
@@ -1727,14 +1734,15 @@ class Parser(toks: List<Tok>) {
                 Subst(emptyMap(), srw = { x -> if (x is LocalDeclS) decls.add(x.d); null }).fn(f)
                 if (decls.isEmpty()) return f
                 val outer = if (owner != null) localsOf(f) + OUTER_SELF else localsOf(f)
-                val assigned = assignedNames(f)
+                val vals = valNames(f)
+                val assigned = assignedNames(f) - vals
                 // A local `var` captured by a local class and assigned anywhere is shared through a `$Ref` cell:
                 // `var x = e` -> `val x = $Ref(e)`, uses `x` -> `x.v`; the class then captures the cell by value.
                 val refVars = HashMap<String, TypeRef>()
                 for (d in decls) if (d is ClassD && d.enumEntries == null && d.superClass == null && d.methods.none { it.name == "\$equals" }) {
                     // (With a superclass, its constructor may call an override before the captured cell is stored.)
                     val used = HashSet<String>(); localDeclNames(d, used)
-                    val assignedIn = HashSet<String>(); d.methods.forEach { assignedNames(it, assignedIn) }
+                    val assignedIn = HashSet<String>(); d.methods.forEach { assignedNames(it, assignedIn) }; assignedIn -= vals
                     for (c in used - ownNames(d)) if (c in outer && c !in f.params.map { it.name } && (c in assigned || c in assignedIn)) {
                         val t = localType(f, c) ?: continue
                         refVars[c] = t
@@ -1822,7 +1830,8 @@ class Parser(toks: List<Tok>) {
                             val capd = caps.filter { it in outer }.sorted()
                             if (capd.any { it in assigned }) throw CompileError("line ${d.line}: local functions that capture local variables cannot be generic, recursive or have vararg parameters here (captured var '${capd.first { it in assigned }}')")
                             if (f.typeParams.isNotEmpty() && mentionsTypeParams(d, f.typeParams)) throw CompileError("line ${d.line}: capturing local functions using the enclosing function's type parameters are not supported")
-                            capFun[d.name] = capd.map { c -> c to (localType(f, c) ?: throw CompileError("line ${d.line}: cannot infer the type of captured '$c'")) }
+                            // Only the backend knows the type of `val c = compute()`: a type parameter that every call infers from the value.
+                            capFun[d.name] = capd.map { c -> c to (localType(f, c) ?: TypeRef("$CAPTURED$c", emptyList(), false)) }
                             rename[d.name] = fresh(d.name, ownerNames)
                         } else {
                             if (d.name in usedNames(d)) throw CompileError("line ${d.line}: recursive local functions that capture local variables are not supported")
@@ -1842,7 +1851,7 @@ class Parser(toks: List<Tok>) {
                             // construction passes the current values. Captured `var`s, data classes, objects,
                             // interfaces and superclasses of other local classes are not supported.
                             // Assignments inside the class's own methods count too (a captured `var` must be shared, not copied).
-                            val assignedIn = HashSet<String>(); if (d is ClassD) d.methods.forEach { assignedNames(it, assignedIn) }
+                            val assignedIn = HashSet<String>(); if (d is ClassD) d.methods.forEach { assignedNames(it, assignedIn) }; assignedIn -= vals
                             if (d !is ClassD || capd.any { it in assigned || it in assignedIn } || d.methods.any { it.name == "\$equals" } || d.enumEntries != null) no()
                             if (decls.any { o -> o is ClassD && o !== d && d.name in o.supers }) no()
                             // A member inherited from a superclass would shadow the captured value: not supported.
@@ -1899,7 +1908,9 @@ class Parser(toks: List<Tok>) {
                 sub = Subst(types, rw = { x ->
                     when {
                         x is CallE && x.callee is NameE && x.callee.n in capFun ->
-                            CallE(NameE(rename.getValue(x.callee.n), line = x.callee.line), x.typeArgs.map { sub.ty(it) },
+                            CallE(NameE(rename.getValue(x.callee.n), line = x.callee.line), x.typeArgs.also { ts ->
+                                if (ts.isNotEmpty()) capFun.getValue(x.callee.n).firstOrNull { it.second.name.startsWith(CAPTURED) }?.let { (c, _) -> throw CompileError("line ${x.line}: cannot infer the type of captured '$c'") }
+                            }.map { sub.ty(it) },
                                 capFun.getValue(x.callee.n).map { (c, _) -> NameE(c, line = x.line) } + x.args.map { sub.e(it) },
                                 x.lambda?.let { sub.block(it) }, line = x.line)
                         x is UnE && x.op == UnOp.REF && x.e is NullL && x.ref!! in capFun ->
@@ -1964,7 +1975,7 @@ class Parser(toks: List<Tok>) {
                     is FunD -> if (d !in asLambda) {
                         val g = copyFun(sub.fn(d), d, rename.getValue(d.name)).let { g0 ->
                             genFunTps[d.name]?.let { tps -> FunD(g0.name, g0.params, g0.ret, g0.body, g0.exprBody, g0.line, tps, g0.recv, isSuspend = g0.isSuspend) } ?: g0 }.let { g1 ->
-                            capFun[d.name]?.let { cs -> FunD(g1.name, cs.map { (c, t) -> Param(c, t) } + g1.params, g1.ret, g1.body, g1.exprBody, g1.line, g1.typeParams, g1.recv, isSuspend = g1.isSuspend) } ?: g1 }
+                            capFun[d.name]?.let { cs -> FunD(g1.name, cs.map { (c, t) -> Param(c, t) } + g1.params, g1.ret, g1.body, g1.exprBody, g1.line, g1.typeParams + cs.map { it.second.name }.filter { it.startsWith(CAPTURED) }, g1.recv, isSuspend = g1.isSuspend) } ?: g1 }
                         // In a method, a local extension is a member extension of the class (its body may use `this@C`).
                         if (owner != null) newMethods.add(lift(if (g.recv != null) asMemberExt(g) else g, owner, newMethods)) else funs.add(lift(g, null, newMethods))
                     }
@@ -2084,6 +2095,9 @@ class Parser(toks: List<Tok>) {
         return ClassD(c.name, c.fields.map { fields.getValue(it) }, c.supers, c.methods, c.line, c.ctorParams,
             c.inits.map { if (it is FieldD) fields[it] ?: it else if (it is Block) closures(it) else it }, c.superArgs, c.typeParams, c.enumEntries, c.isValue, c.superTypeArgs)
     }
+
+    /** Prefix of the type parameter that stands for the type of a captured variable in a lifted function. */
+    private val CAPTURED = "\$cap\$"
 
     /** A capturing local function the closure lowering cannot express: recursive, generic or with a vararg parameter. */
     private fun needsCapLift(d: FunD, outer: Set<String>): Boolean {
