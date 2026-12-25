@@ -628,6 +628,15 @@ public final class KxRt {
 
     // ------------------------------------------------------------------ helpers for LLVM intrinsics and casts
 
+    // llvm.is.fpclass: bits 0-1 are NaN, 2-5 -infinity, negative normal, negative subnormal and -0, 6-9 the same mirrored.
+    public static boolean isfpclass(double x, int mask) { return isfpclass(x, Double.MIN_NORMAL, mask); }
+    public static boolean isfpclass(float x, int mask) { return isfpclass((double) x, Float.MIN_NORMAL, mask); }
+    private static boolean isfpclass(double x, double minNormal, int mask) {
+        if (Double.isNaN(x)) return (mask & 3) != 0;
+        double a = Math.abs(x);
+        int size = a == 0 ? 0 : a < minNormal ? 1 : a <= Double.MAX_VALUE ? 2 : 3;
+        return (mask >> (Double.doubleToRawLongBits(x) < 0 ? 5 - size : 6 + size) & 1) != 0;
+    }
     public static double minnum(double a, double b) { return Double.isNaN(a) ? b : Double.isNaN(b) ? a : Math.min(a, b); }
     public static double maxnum(double a, double b) { return Double.isNaN(a) ? b : Double.isNaN(b) ? a : Math.max(a, b); }
     public static float minnum(float a, float b) { return Float.isNaN(a) ? b : Float.isNaN(b) ? a : Math.min(a, b); }

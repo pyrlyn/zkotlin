@@ -72,6 +72,12 @@ function _d2i32(d) { return d !== d ? 0 : d >= 2147483647 ? 2147483647 : d <= -2
 function _d2u32(d) { return !(d > 0) ? 0 : d >= 4294967295 ? -1 : d >>> 0 | 0; }
 function _round(x) { return x < 0 ? -Math.round(-x) : Math.round(x); }
 function _rint(x) { const r = Math.round(x); return Math.abs(x % 1) === 0.5 ? 2 * Math.round(x / 2) : r; }
+// llvm.is.fpclass: bits 0-1 are NaN, 2-5 -infinity, negative normal, negative subnormal and -0, 6-9 the same mirrored.
+function _isfpclass(x, mask, minNormal) {
+  if (x !== x) return (mask & 3) !== 0;
+  const a = Math.abs(x), size = a === 0 ? 0 : a < minNormal ? 1 : a < Infinity ? 2 : 3;
+  return (mask >> (x < 0 || Object.is(x, -0) ? 5 - size : 6 + size) & 1) !== 0;
+}
 function _copysign(a, b) { return (b < 0 || Object.is(b, -0)) ? -Math.abs(a) : Math.abs(a); }
 
 // ---- 64-bit integers as (low, high) int32 pairs ---------------------------------------------------------------

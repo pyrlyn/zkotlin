@@ -1087,6 +1087,7 @@ class JvmBackend(private val ir: String, private val className: String, private 
                     if (base.endsWith("num")) c.static(KXRT, n + "num", if (kind(t) == 'F') "(FF)F" else "(DD)D")
                     else c.static("java/lang/Math", n, if (kind(t) == 'F') "(FF)F" else "(DD)D")
                 }
+                "is.fpclass" -> { val f = kind(ops[0].t) == 'F'; push(ops[0]); push(ops[1]); c.static(KXRT, "isfpclass", if (f) "(FI)Z" else "(DI)Z") }
                 "fma", "fmuladd" -> { push(ops[0]); push(ops[1]); push(ops[2]); c.static("java/lang/Math", "fma", if (kind(t) == 'F') "(FFF)F" else "(DDD)D") }
                 "powi" -> { push(ops[0]); if (kind(t) == 'F') c.op(Op.F2D, 1); push(ops[1]); c.op(Op.I2D, 1); c.static("java/lang/Math", "pow", "(DD)D"); if (kind(t) == 'F') c.op(Op.D2F, -1) }
                 "ctlz", "cttz", "ctpop" -> {
