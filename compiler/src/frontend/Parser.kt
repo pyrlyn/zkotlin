@@ -712,12 +712,15 @@ class Parser(toks: List<Tok>) {
         return extProperty0().map { g -> FunD(g.name, ctx + g.params, g.ret, g.body, g.exprBody, g.line, g.typeParams, g.recv, isSuspend = g.isSuspend) }
     }
 
+    /** The receiver type [name] of an extension, parsed together with the extension's name; it may be an alias. */
+    private fun receiverNamed(name: String): TypeRef = aliases[name] ?: TypeRef(name, emptyList(), false)
+
     private fun extProperty0(abstractOk: Boolean = false): List<FunD> {
         val isVar = next().s == "var"
         val tps = typeParams()
         val rt = type()
         val (recv, name) = if (isOp("?.")) { next(); TypeRef(rt.name, rt.args, true) to ident() } else if (isOp(".")) { next(); rt to ident() }
-            else if (rt.args.isEmpty() && rt.name.contains('.')) TypeRef(rt.name.substringBeforeLast('.'), emptyList(), false) to rt.name.substringAfterLast('.')
+            else if (rt.args.isEmpty() && rt.name.contains('.')) receiverNamed(rt.name.substringBeforeLast('.')) to rt.name.substringAfterLast('.')
             else fail("expected extension property")
         val ty = if (isOp(":")) { next(); type() } else null
         return extAccessors(name, ty, tps, recv, isVar, abstractOk)
@@ -2449,7 +2452,7 @@ class Parser(toks: List<Tok>) {
             val rt = type()
             if (isOp("?.")) { next(); recv = TypeRef(rt.name, rt.args, true); fname() }
             else if (isOp(".")) { next(); recv = rt; fname() }
-            else if (rt.args.isEmpty() && rt.name.contains('.')) { recv = TypeRef(rt.name.substringBeforeLast('.'), emptyList(), false); rt.name.substringAfterLast('.') }
+            else if (rt.args.isEmpty() && rt.name.contains('.')) { recv = receiverNamed(rt.name.substringBeforeLast('.')); rt.name.substringAfterLast('.') }
             else fail("expected '('")
         } else { p = save; ident() }
         curFun = name
