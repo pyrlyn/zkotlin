@@ -2843,7 +2843,7 @@ class NativeBackend(internal val prog: Program, internal val genericClasses: Map
         if (callee is NameE && callee.n in ENUM_FUNS && e.typeArgs.size == 1 && callee.n !in funDecls && lookup(callee.n) == null) return genEnumFun(callee.n, e)
         serializationCall(e)?.let { return it }
         expectedPair(e)?.let { return it }
-        viewCall(e)?.let { return genCall(it) }
+        (viewCall(e) ?: collectToNew(e))?.let { return genCall(it) }
         if (qn != null && qn in NANOS) return Val(emitT("call i64 @rt_nanos()"), Ty.I64)
         if (callee is NameE && callee.n == "staticCFunction" && lookup(callee.n) == null && callee.n !in funDecls) return genStaticCFunction(e)
         if (qn != null && (qn == "kotlin.math.sqrt" || qn == "kotlin.math.abs")) return genNamedCall(qn, e)
@@ -2924,6 +2924,8 @@ class NativeBackend(internal val prog: Program, internal val genericClasses: Map
     internal val ifaceDecls by lazy { prog.ifaces.associateBy { it.name } }
 
     /** Simple argument expressions that can be duplicated into default arguments. */
+    private val SIZES = setOf("size", "length", "lastIndex")
+
     internal fun simpleArg(a: E) = a is NameE || a is IntL || a is BoolL || a is CharL || a is DblL || a is NullL || (a is StrL && a.isConstant)
 
     /**
@@ -2954,6 +2956,8 @@ class NativeBackend(internal val prog: Program, internal val genericClasses: Map
         val elemT = params[vi].type.args.single()
         val named = e.args.filterIsInstance<NamedE>()
         val pos = e.args.filter { it !is NamedE }
+        // `vararg xs: T?` holds `Int?` for `T = Int`.
+        fun item(t: TypeRef) = if (elemT.nullable) TypeRef(t.name, t.args, true) else t
         fun pack(items: List<E>): E {
             if (items.size == 1 && items[0] is UnE && (items[0] as UnE).op == UnOp.SPREAD) {
                 // `*intArrayOf(...)` into a vararg (a list here): copied into a list, as Kotlin copies spread arrays.
@@ -2969,20 +2973,25 @@ class NativeBackend(internal val prog: Program, internal val genericClasses: Map
             if (!known && items.isEmpty()) {
                 val ti = typeParams.indexOf(elemT.name)
                 if (elemT.args.isEmpty() && ti >= 0 && e.typeArgs.size == typeParams.size)
-                    return CallE(NameE("arrayListOf", line = line), listOf(e.typeArgs[ti]), emptyList(), null, line = line)
+                    return CallE(NameE("arrayListOf", line = line), listOf(item(e.typeArgs[ti])), emptyList(), null, line = line)
                 // `val s: Set<Int> = setOf()`: the expected type names the element.
                 val f = (e.callee as? NameE)?.n?.let { genericFuns[it] }
                 if (f != null && elemT.args.isEmpty() && ti >= 0) LinkedHashMap<String, Ty>().also { bindExpectedRet(f, e, it) }[elemT.name]?.let {
-                    return CallE(NameE("arrayListOf", line = line), listOf(tyRef(it)), emptyList(), null, line = line)
+                    return CallE(NameE("arrayListOf", line = line), listOf(item(tyRef(it))), emptyList(), null, line = line)
                 }
                 // `Tagged("a")` of `class Tagged<T>(tag: T, vararg more: T)`: the other arguments name the element.
                 if (elemT.args.isEmpty() && ti >= 0) LinkedHashMap<String, Ty>().also { env ->
                     params.forEachIndexed { i, p ->
                         if (i != vi) (named.firstOrNull { it.name == p.name }?.e ?: pos.getOrNull(i))?.takeIf { it !is LambdaE }?.let { a -> probeType(a)?.let { unify(p.type, it, typeParams, env) } }
                     }
-                }[elemT.name]?.let { return CallE(NameE("arrayListOf", line = line), listOf(tyRef(it)), emptyList(), null, line = line) }
+                }[elemT.name]?.let { return CallE(NameE("arrayListOf", line = line), listOf(item(tyRef(it))), emptyList(), null, line = line) }
                 fail("empty generic vararg is not supported")
             }
+            // None of the items may be null.
+            if (!known && elemT.nullable && elemT.args.isEmpty() && elemT.name in typeParams)
+                (probeType(CallE(NameE("arrayListOf", line = line), emptyList(), items, null, line = line)) as? Ty.ListTy)?.let { l ->
+                    return CallE(NameE("arrayListOf", line = line), listOf(item(tyRef(l.elem))), items, null, line = line)
+                }
             return CallE(NameE("arrayListOf", line = line), if (known) listOf(elemT) else emptyList(), items, null, line = line)
         }
         val nv = named.firstOrNull { it.name == params[vi].name }
@@ -3028,6 +3037,8 @@ class NativeBackend(internal val prog: Program, internal val genericClasses: Map
                     }
                     x is NameE && recv != null && cls != null && (cls.index(x.n) >= 0 || "\$prop\$${x.n}" in cls.methods) -> MemberE(recv, x.n, false, line = line)
                     x is NameE && x.n == "this" && recv != null -> recv
+                    // The default of an extension's parameter: `endIndex: Int = size`.
+                    x is NameE && x.n in SIZES && x.n !in globalVars && params[0].name == "this" -> MemberE(sub.e(NameE("this", line = line)), x.n, false, line = line)
                     x is CallE && x.callee is NameE && recv != null && cls != null && hasMethod(Ty.Cls(cls.name), x.callee.n) ->
                         CallE(MemberE(recv, x.callee.n, false, line = line), x.typeArgs, x.args.map { sub.e(it) }, x.lambda?.let { sub.block(it) }, line = line)
                     else -> null
@@ -5144,6 +5155,7 @@ class NativeBackend(internal val prog: Program, internal val genericClasses: Map
             if (e.op in setOf(BinOp.LT, BinOp.GT, BinOp.LE, BinOp.GE)) return compare(e.op, method(a, "compareTo", opCall("compareTo", e.r)), Val("0", Ty.I32))
         }
         if (a.t is Ty.MapTy) OP_FUNS[e.op]?.let { return method(a, it, opCall(it, e.r)) }
+        if (a.t is Ty.Arr && e.op == BinOp.PLUS) return method(a, "plus", opCall("plus", e.r))
         if (a.t is Ty.ListTy && (e.op == BinOp.PLUS || e.op == BinOp.MINUS)) return OP_FUNS.getValue(e.op).let { method(a, it, opCall(it, e.r)) }
         // A nullable primitive has no built-in arithmetic, so an operator extension on it (`Int?.plus`) is the only candidate.
         if (a.t is Ty.NBox) OP_FUNS[e.op]?.let { n ->

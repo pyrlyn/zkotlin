@@ -21,7 +21,7 @@ internal fun NativeBackend.viewName(e: E): String? {
     if (e is MemberE) return if (!e.safe && e.n in MAP_VIEWS && mapArgs(probeType(e.recv)) != null) e.n else null
     if (e !is CallE) return null
     val c = e.callee
-    return if (c is MemberE && !c.safe && c.n == "subList" && probeType(c.recv) is Ty.ListTy) c.n else null
+    return if (c is MemberE && !c.safe && (c.n == "subList" || c.n == "asReversed") && probeType(c.recv) is Ty.ListTy) c.n else null
 }
 
 private fun NativeBackend.mapViewCall(e: CallE, n: String, view: MemberE): CallE? {
@@ -36,6 +36,7 @@ private fun NativeBackend.mapViewCall(e: CallE, n: String, view: MemberE): CallE
 
 private fun NativeBackend.subListCall(e: CallE, n: String, view: CallE): CallE? {
     val c = view.callee
+    if (c is MemberE && c.n == "asReversed" && viewName(view) != null) fail("'$n' of 'asReversed' is not supported; change the list itself")
     if (c !is MemberE || c.safe || c.n != "subList" || view.args.size != 2 || "kxChangePart" !in extFuns || probeType(c.recv) !is Ty.ListTy) return null
     // Kept between generation passes: lambda classes are found by the identity of their blocks.
     return compilationContext.subListCalls.getOrPut(e) {

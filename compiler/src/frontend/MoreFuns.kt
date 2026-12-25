@@ -1,0 +1,108 @@
+package zkotlin
+
+/**
+ * Less common functions of the standard library, one to a line: a program gets only those whose names it mentions (see
+ * [moreFuns]). What they need from the other parts of the library is found in their text like in the program's own.
+ */
+private const val MORE_FUNS = """
+fun <T> ArrayList<T>.reduceOrNull(operation: (T, T) -> T): T? = if (size == 0) null else reduce(operation)
+fun <T> ArrayList<T>.reduceIndexed(operation: (Int, T, T) -> T): T { if (size == 0) throw UnsupportedOperationException("Empty collection can't be reduced."); var acc = get(0); var i = 1; while (i < size) { acc = operation(i, acc, get(i)); i++ }; return acc }
+fun <T> ArrayList<T>.reduceRight(operation: (T, T) -> T): T { if (size == 0) throw UnsupportedOperationException("Empty list can't be reduced."); var i = size - 1; var acc = get(i); while (i > 0) { i--; acc = operation(get(i), acc) }; return acc }
+fun <T, R> ArrayList<T>.foldRightIndexed(initial: R, operation: (Int, T, R) -> R): R { var acc = initial; var i = size - 1; while (i >= 0) { acc = operation(i, get(i), acc); i-- }; return acc }
+fun <T> ArrayList<T>.elementAt(index: Int): T { if (index < 0 || index >= size) throw IndexOutOfBoundsException("Index " + index + " out of bounds for length " + size); return get(index) }
+fun <T> ArrayList<T>.elementAtOrNull(index: Int): T? = if (index >= 0 && index < size) get(index) else null
+fun <T> ArrayList<T>.kxp_single(predicate: (T) -> Boolean): T { var found = -1; var i = 0; for (x in this) { if (predicate(x)) { if (found >= 0) throw IllegalArgumentException("Collection contains more than one matching element."); found = i }; i++ }; if (found < 0) throw NoSuchElementException("Collection contains no element matching the predicate."); return get(found) }
+fun <T> ArrayList<T>.kxp_singleOrNull(predicate: (T) -> Boolean): T? { var found = -1; var i = 0; for (x in this) { if (predicate(x)) { if (found >= 0) return null; found = i }; i++ }; return if (found < 0) null else get(found) }
+fun <T> ArrayList<T>.asReversed(): ArrayList<T> = reversed()
+fun <T> ArrayList<T>.containsAll(elements: ArrayList<T>): Boolean { for (x in elements) if (indexOf(x) < 0) return false; return true }
+fun <T, R> ArrayList<T>.mapIndexedNotNull(transform: (Int, T) -> R?): ArrayList<R> { val r = ArrayList<R>(); var i = 0; for (x in this) { val y = transform(i, x); if (y != null) r.add(y); i++ }; return r }
+fun <T, R> ArrayList<T>.flatMapIndexed(transform: (Int, T) -> ArrayList<R>): ArrayList<R> { val r = ArrayList<R>(); var i = 0; for (x in this) { for (y in transform(i, x)) r.add(y); i++ }; return r }
+fun <T, R> ArrayList<T>.firstNotNullOfOrNull(transform: (T) -> R?): R? { for (x in this) { val y = transform(x); if (y != null) return y }; return null }
+fun <T, R> ArrayList<T>.firstNotNullOf(transform: (T) -> R?): R { for (x in this) { val y = transform(x); if (y != null) return y }; throw NoSuchElementException("No element of the collection was transformed to a non-null value.") }
+fun <T, C> ArrayList<T>.toCollection(destination: C): C { for (x in this) destination.add(x); return destination }
+fun <T, R, C> ArrayList<T>.mapTo(destination: C, transform: (T) -> R): C { for (x in this) destination.add(transform(x)); return destination }
+fun <T, R, C> ArrayList<T>.mapIndexedTo(destination: C, transform: (Int, T) -> R): C { var i = 0; for (x in this) { destination.add(transform(i, x)); i++ }; return destination }
+fun <T, R, C> ArrayList<T>.mapNotNullTo(destination: C, transform: (T) -> R?): C { for (x in this) { val y = transform(x); if (y != null) destination.add(y) }; return destination }
+fun <T, R, C> ArrayList<T>.flatMapTo(destination: C, transform: (T) -> ArrayList<R>): C { for (x in this) for (y in transform(x)) destination.add(y); return destination }
+fun <T, C> ArrayList<T>.filterTo(destination: C, predicate: (T) -> Boolean): C { for (x in this) if (predicate(x)) destination.add(x); return destination }
+fun <T, C> ArrayList<T>.filterNotTo(destination: C, predicate: (T) -> Boolean): C { for (x in this) if (!predicate(x)) destination.add(x); return destination }
+fun <T, K, V> ArrayList<T>.associateTo(destination: HashMap<K, V>, transform: (T) -> Pair<K, V>): HashMap<K, V> { for (x in this) { val p = transform(x); destination.put(p.first, p.second) }; return destination }
+fun <T, K> ArrayList<T>.associateByTo(destination: HashMap<K, T>, keySelector: (T) -> K): HashMap<K, T> { for (x in this) destination.put(keySelector(x), x); return destination }
+fun <T, V> ArrayList<T>.associateWithTo(destination: HashMap<T, V>, valueSelector: (T) -> V): HashMap<T, V> { for (x in this) destination.put(x, valueSelector(x)); return destination }
+fun <T, K> ArrayList<T>.groupByTo(destination: HashMap<K, ArrayList<T>>, keySelector: (T) -> K): HashMap<K, ArrayList<T>> { for (x in this) { val k = keySelector(x); if (!destination.containsKey(k)) destination.put(k, ArrayList<T>()); destination.getValue(k).add(x) }; return destination }
+fun <T> ArrayList<T>.contentDeepToString(): String { val sb = StringBuilder(); sb.append("["); var i = 0; for (x in this) { if (i > 0) sb.append(", "); sb.append(x.kxDeepText()); i++ }; sb.append("]"); return sb.toString() }
+fun <T> ArrayList<T>.asList(): ArrayList<T> = this
+fun <T> ArrayList<T>.contentHashCode(): Int = hashCode()
+fun <T> ArrayList<T>.replaceAll(operator: (T) -> T) { var i = 0; while (i < size) { this[i] = operator(get(i)); i++ } }
+fun <K, V> HashMap<K, V>.putIfAbsent(key: K, value: V): V? { val old = get(key); if (old == null) put(key, value); return old }
+fun <K, V> HashMap<K, V>.toSortedMap(): HashMap<K, V> { val m = HashMap<K, V>(); for (k in this.keys.sorted()) m.put(k, this.getValue(k)); return m }
+fun <T> listOfNotNull(vararg elements: T?): ArrayList<T> { val r = ArrayList<T>(); for (x in elements) if (x != null) r.add(x); return r }
+fun String?.toBoolean(): Boolean = this != null && this.equals("true", ignoreCase = true)
+fun String.toBooleanStrict(): Boolean = if (this == "true") true else if (this == "false") false else throw IllegalArgumentException("The string doesn't represent a boolean value: " + this)
+fun String.toBooleanStrictOrNull(): Boolean? = if (this == "true") true else if (this == "false") false else null
+fun String.replaceRange(startIndex: Int, endIndex: Int, replacement: String): String = kxReplaceRange(startIndex, endIndex, replacement)
+fun String.kxReplaceRange(startIndex: Int, endIndex: Int, replacement: String): String { if (endIndex < startIndex) throw IndexOutOfBoundsException("End index (" + endIndex + ") is less than start index (" + startIndex + ")."); return substring(0, startIndex) + replacement + substring(endIndex, length) }
+fun String.removeRange(startIndex: Int, endIndex: Int): String = kxReplaceRange(startIndex, endIndex, "")
+fun String.commonPrefixWith(other: String): String { var i = 0; while (i < length && i < other.length && this[i] == other[i]) i++; return substring(0, i) }
+fun String.commonSuffixWith(other: String): String { var i = 0; while (i < length && i < other.length && this[length - 1 - i] == other[other.length - 1 - i]) i++; return substring(length - i, length) }
+fun String.toShort(): Short { val n = this.toInt(); if (n < -32768 || n > 32767) throw NumberFormatException("Value out of range. Value:\"" + this + "\" Radix:10"); return n.toShort() }
+fun String.toByte(): Byte { val n = this.toInt(); if (n < -128 || n > 127) throw NumberFormatException("Value out of range. Value:\"" + this + "\" Radix:10"); return n.toByte() }
+fun String.partition(predicate: (Char) -> Boolean): Pair<String, String> { val a = StringBuilder(); val b = StringBuilder(); for (c in this) if (predicate(c)) a.append(c) else b.append(c); return Pair(a.toString(), b.toString()) }
+fun String.toByteArray(): ByteArray = this.encodeToByteArray()
+fun String.kxRange_substring(range: IntRange): String = substring(range.first, range.last + 1)
+fun String.kxRange_slice(range: IntRange): String = if (range.isEmpty()) "" else substring(range.first, range.last + 1)
+fun String.kxRange_removeRange(range: IntRange): String = kxReplaceRange(range.first, range.last + 1, "")
+fun String.kxRange_replaceRange(range: IntRange, replacement: String): String = kxReplaceRange(range.first, range.last + 1, replacement)
+"""
+
+/** Needed by `contentDeepToString`: the text of an element, which may be an array itself. */
+private fun deepText(): String = "fun <T> T.kxDeepText(): String = \"\" + this\nfun <T> ArrayList<T>.kxDeepText(): String = contentDeepToString()\n" +
+    PRIMITIVES.joinToString("") { "fun ${it}Array.kxDeepText(): String = contentToString()\n" }
+
+private val PRIMITIVES = listOf("Int", "Long", "Byte", "Double", "Float", "Char", "Boolean", "UInt", "ULong")
+
+private fun arrayOf(t: String): String = t.lowercase() + "ArrayOf"
+
+/** The functions of the arrays of [t], a primitive type. */
+private fun arrayFuns(t: String): String = """
+fun ${t}Array.fill(element: $t) { var i = 0; while (i < size) { this[i] = element; i++ } }
+fun ${t}Array.isEmpty(): Boolean = size == 0
+fun ${t}Array.isNotEmpty(): Boolean = size > 0
+operator fun ${t}Array.plus(element: $t): ${t}Array { val n = size; val a = this; return ${t}Array(n + 1) { if (it < n) a[it] else element } }
+fun ${t}Array.kxAll_plus(elements: ${t}Array): ${t}Array { val n = size; val a = this; return ${t}Array(n + elements.size) { if (it < n) a[it] else elements[it - n] } }
+"""
+
+private fun declaredName(line: String): String = line.replace(Regex("kx(Range|p|All)_"), "").substringBefore('(').takeLastWhile { it.isLetterOrDigit() || it == '_' }
+
+private val MORE_FUNS_BY_NAME: Map<String, List<String>> = MORE_FUNS.lines().filter { it.isNotEmpty() }.groupBy { declaredName(it) }
+
+/** Functions of lists that other collections reach through a copy of their elements (see [COLLECTION_FUN_NAMES]). */
+val MORE_LIST_FUN_NAMES: Set<String> = MORE_FUNS.lines().filter { "ArrayList<T>." in it }.map { declaredName(it) }.toSet() - "replaceAll" + PRIMITIVES.map { "to${it}Array" }
+
+/** Those that take a whole sequence, whose elements are put into a list first. */
+val SEQUENCE_ENDS: Set<String> = MORE_LIST_FUN_NAMES - setOf("asReversed", "mapIndexedNotNull", "flatMapIndexed", "elementAt", "elementAtOrNull", "firstNotNullOf", "firstNotNullOfOrNull", "contentDeepToString", "contentHashCode", "asList", "single", "singleOrNull")
+
+/** The functions that the program [text] mentions, with those that they call themselves. */
+fun moreFuns(text: String): String {
+    val words = Regex("""\w+""").findAll(text).map { it.value }.toSet()
+    val sb = StringBuilder()
+    val done = HashSet<String>()
+    fun add(name: String) {
+        if (!done.add(name)) return
+        for (line in MORE_FUNS_BY_NAME[name].orEmpty()) {
+            sb.append(line).append('\n')
+            for (w in Regex("""\w+""").findAll(line)) if (w.value in MORE_FUNS_BY_NAME) add(w.value)
+        }
+    }
+    for (name in MORE_FUNS_BY_NAME.keys) if (name in words) add(name)
+    if ("contentDeepToString" in words) sb.append(deepText())
+    for (t in PRIMITIVES) {
+        if ("${t}Array" in words || arrayOf(t) in words) {
+            sb.append(arrayFuns(t))
+            for (f in listOf("asList", "toTypedArray")) if (f in words) sb.append("fun ${t}Array.$f(): ArrayList<$t> = this.toList()\n")
+            if ("contentHashCode" in words) sb.append("fun ${t}Array.contentHashCode(): Int = this.toList().hashCode()\n")
+        }
+        if ("to${t}Array" in words) sb.append("fun ArrayList<$t>.to${t}Array(): ${t}Array { val a = this; val n = size; return ${t}Array(n) { a[it] } }\n")
+    }
+    return sb.toString()
+}

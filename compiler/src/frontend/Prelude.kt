@@ -517,8 +517,9 @@ fun <T> linkedSetOf(vararg xs: T): HashSet<T> { val s = HashSet<T>(); for (x in 
 fun <T> ArrayList<T>.toSet(): HashSet<T> { val s = HashSet<T>(); for (x in this) s.add(x); return s }
 fun <T> ArrayList<T>.toMutableSet(): HashSet<T> { val s = HashSet<T>(); for (x in this) s.add(x); return s }
 fun String.toSet(): HashSet<Char> = toList().toMutableSet()
+fun <T> ArrayList<T>.toHashSet(): HashSet<T> = toMutableSet()
 """
-private val SETS_USE = Regex("""\b(Set|MutableSet|HashSet|LinkedHashSet|emptySet|setOf|mutableSetOf|hashSetOf|linkedSetOf|toSet|toMutableSet|buildSet|union|intersect|subtract)\b""")
+private val SETS_USE = Regex("""\b(Set|MutableSet|HashSet|LinkedHashSet|emptySet|setOf|mutableSetOf|hashSetOf|linkedSetOf|toSet|toMutableSet|toHashSet|buildSet|union|intersect|subtract)\b""")
 /** `zip` of two lists into pairs (needs the pair prelude). */
 const val ZIP_EXT = """
 fun <T, R> ArrayList<T>.zip(o: ArrayList<R>): ArrayList<Pair<T, R>> { val r = ArrayList<Pair<T, R>>(); val n = if (size < o.size) size else o.size; var i = 0; while (i < n) { r.add(Pair(get(i), o.get(i))); i++ }; return r }
@@ -762,7 +763,7 @@ fun <T> ArrayList<T>.windowed(size: Int, step: Int = 1, partialWindows: Boolean 
     return r
 }
 fun <T> ArrayList<T>.partition(predicate: (T) -> Boolean): Pair<ArrayList<T>, ArrayList<T>> { val a = ArrayList<T>(); val b = ArrayList<T>(); for (x in this) if (predicate(x)) a.add(x) else b.add(x); return Pair(a, b) }
-fun <T> ArrayList<T>.distinct(): ArrayList<T> { val r = ArrayList<T>(); for (x in this) if (r.indexOf(x) < 0) r.add(x); return r }
+fun <T> ArrayList<T>.distinct(): ArrayList<T> { val r = ArrayList<T>(); val seen = HashMap<T, Boolean>(); for (x in this) if (!seen.containsKey(x)) { seen.put(x, true); r.add(x) }; return r }
 fun <T, K> ArrayList<T>.distinctBy(selector: (T) -> K): ArrayList<T> { val r = ArrayList<T>(); val ks = ArrayList<K>(); for (x in this) { val k = selector(x); if (ks.indexOf(k) < 0) { ks.add(k); r.add(x) } }; return r }
 fun <T, K> ArrayList<T>.groupBy(keySelector: (T) -> K): HashMap<K, ArrayList<T>> {
     val m = HashMap<K, ArrayList<T>>()
@@ -832,11 +833,12 @@ fun <K, V> HashMap<K, V>.filterValues(predicate: (V) -> Boolean): HashMap<K, V> 
 fun <K, V, R> HashMap<K, V>.mapValues(transform: (MapEntry__<K, V>) -> R): HashMap<K, R> { val m = HashMap<K, R>(); for ((k, v) in this) m.put(k, transform(MapEntry__(k, v))); return m }
 fun <K, V, R> HashMap<K, V>.mapKeys(transform: (MapEntry__<K, V>) -> R): HashMap<R, V> { val m = HashMap<R, V>(); for ((k, v) in this) m.put(transform(MapEntry__(k, v)), v); return m }
 """
+private val SET_COPIES = setOf("toSet", "toMutableSet", "toHashSet")
 /** Functions of lists that the backend implements itself or that are in [LIST_EXT]: also reached through `toList()`. */
 private val LIST_MEMBER_NAMES = setOf("map", "filter", "forEach", "forEachIndexed", "count", "sumOf", "sum", "indexOfFirst", "indexOfLast", "first", "last", "firstOrNull", "lastOrNull", "sorted", "sortedDescending", "sortedBy", "sortedByDescending", "reversed")
 val COLLECTION_FUN_NAMES: Set<String> = LIST_MEMBER_NAMES + Regex("""fun <[^>]*> ArrayList<.*?>\??\.(?:kxp_)?(\w+)\(""").findAll(COLLECTION_FUNS).map { it.groupValues[1] }.toSet() +
-    setOf("slice", "groupingBy", "union", "intersect", "subtract", "zip", "random", "randomOrNull", "shuffled")
-private val COLLECTION_FUNS_USE = Regex("""\.(${(COLLECTION_FUN_NAMES - "forEach" + listOf("filterIsInstance", "filterKeys", "filterValues", "mapValues", "mapKeys")).joinToString("|")})\s*[({<]|\.entries\b""")
+    setOf("slice", "groupingBy", "union", "intersect", "subtract", "zip", "random", "randomOrNull", "shuffled") + SET_COPIES + MORE_LIST_FUN_NAMES
+private val COLLECTION_FUNS_USE = Regex("""\.(${(COLLECTION_FUN_NAMES - "forEach" - SET_COPIES + listOf("filterIsInstance", "filterKeys", "filterValues", "mapValues", "mapKeys")).joinToString("|")})\s*[({<]|\.entries\b""")
 
 /** `Comparator`, `compareBy` and the list functions that take a comparator. `Comparator { a, b -> }` is a function here. */
 const val COMPARATORS = """
@@ -962,7 +964,7 @@ private val LAZY_USE = Regex("""\blazy(Of)?\b""")
 const val MAP_GET_VALUE = """
 fun <K, V> HashMap<K, V>.getValue(key: K): V {
     if (!containsKey(key)) throw NoSuchElementException("Key " + key + " is missing in the map.")
-    return get(key)!!
+    return get(key) as V
 }
 """
 private val MAP_GET_VALUE_USE = Regex("""\.getValue\(|\bby\b""")
@@ -1066,7 +1068,6 @@ fun <K, V> HashMap<K, V>.minus(key: K): HashMap<K, V> { val m = HashMap<K, V>();
 fun <K, V> HashMap<K, V>.plusAssign(pair: Pair<K, V>) { put(pair.first, pair.second) }
 fun <K, V> HashMap<K, V>.minusAssign(key: K) { remove(key) }
 fun <K, V> HashMap<K, V>.toMap(): HashMap<K, V> { val m = HashMap<K, V>(); m.putAll(this); return m }
-fun <K, V> HashMap<K, V>.toSortedMap(): HashMap<K, V> { val m = HashMap<K, V>(); for (k in keys.toList().sorted()) m.put(k, get(k)!!); return m }
 fun <K, V> HashMap<K, V>.toMutableMap(): HashMap<K, V> { val m = HashMap<K, V>(); m.putAll(this); return m }
 """
 private val MAP_FUNS_USE = Regex("""\bmapOf\b|\bbuildMap\b|\bemptyMap\b|\b\w+[mM]apOf\b|\b(Hash|LinkedHash|Mutable)?Map\s*[<(]|\bMap\.Entry\b|\bMutableEntry\b|\.(groupBy|associate\w*|to(Mutable)?Map|mapValues|mapKeys)\s*[({]""")
@@ -1643,7 +1644,7 @@ private val STRING_FORMAT_USE = Regex("""\.format\(""")
 /** UTF-8 bytes of strings (strings are UTF-8 internally: a byte-wise copy; decoding goes through a C string). */
 const val BYTES = """
 fun String.encodeToByteArray(): ByteArray { val n = kxStrBytes(this); val b = ByteArray(n); var i = 0; while (i < n) { b[i] = kxStrByte(this, i); i++ }; return b }
-fun ByteArray.decodeToString(startIndex: Int = 0, endIndex: Int = size): String {
+fun ByteArray.decodeToString(startIndex: Int = 0, endIndex: Int = this.size): String {
     val t = ByteArray(endIndex - startIndex + 1)
     var i = startIndex
     while (i < endIndex) { t[i - startIndex] = this[i]; i++ }
@@ -1946,6 +1947,8 @@ private val EXTRA_PARTS = listOf(
     Regex("""\.runCatching\b""") to RUN_CATCHING_EXT,
     Regex("""\b(m|M|hashM|linkedM|mutableM)apOf\(\s*(\*|\w+\s*[,)]|Pair\()""") to MAP_OF_PAIRS,
     Regex("""\bkotlin\.math\b""") to MATH,
+    Regex("""\bString\(""") to "fun String(chars: CharArray): String { val sb = StringBuilder(); for (c in chars) sb.append(c); return sb.toString() }\n",
+    Regex("""\bChar\(""") to "fun Char(code: Int): Char = code.toChar()\n",
     SYNC_USE to KOTLINX_SYNC,
     CLOSEABLE_USE to CLOSEABLE,
     SEQUENCES_USE to SEQUENCES + SEQUENCE_SOURCES,
@@ -1962,11 +1965,13 @@ private fun implicitCalls(text: String): String =
 
 fun withPrelude(text: String, p: Program): Program {
     // The serialization library uses other parts of the library itself.
-    val src = text + implicitCalls(text) + (if (SERIALIZATION_USE.containsMatchIn(text)) KOTLINX_SERIALIZATION else "")
+    val used = text + implicitCalls(text) + (if (SERIALIZATION_USE.containsMatchIn(text)) KOTLINX_SERIALIZATION else "")
+    val more = moreFuns(used)
+    val src = used + more
     val seq = SEQUENCES_USE.containsMatchIn(src)
     val arrayParts = ARRAY_PARTS_USE.containsMatchIn(src) && ARRAY_PARTS_NAMES.containsMatchIn(src)
     val random = RANDOM_USE.containsMatchIn(src) && !OWN_RANDOM.containsMatchIn(src)
-    val extra = EXTRA_PARTS.filter { it.first.containsMatchIn(src) }.joinToString("") { it.second } +
+    val extra = more + EXTRA_PARTS.filter { it.first.containsMatchIn(src) }.joinToString("") { it.second } +
         (if (seq && COMPARATORS_USE.containsMatchIn(src)) SEQUENCE_SORTED_WITH else "") +
         (if (arrayParts) ARRAY_PARTS else "") + (if (".sliceArray(" in src) ARRAY_SLICES else "")
     val builders = BUILDERS.filter { Regex("\\b${it.first}\\b").containsMatchIn(src) }

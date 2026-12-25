@@ -76,7 +76,7 @@ internal fun NativeBackend.sequenceMethod(r: Val, n: String, e: CallE): Val? {
     val last = e.lambda ?: e.args.lastOrNull()?.let { if (it is NamedE) it.e else it }
     val fnLast = last != null && (e.lambda != null || last is LambdaE || last is UnE && last.op == UnOp.REF || probeType(last as E)?.let { fnSig(it) } != null)
     return when {
-        n in SEQUENCE_AS_LIST -> call(call(r, "toList", plain("toList")), n)
+        n in SEQUENCE_AS_LIST || n in SEQUENCE_ENDS || (n == "single" || n == "singleOrNull") && last != null -> call(call(r, "toList", plain("toList")), n)
         "kxp_$n" in SEQUENCE_PREDICATES && fnLast -> call(r, "kxp_$n")
         n in SEQUENCE_OF_MAPPED -> SEQUENCE_OF_MAPPED.getValue(n).let { all -> call(call(call(r, "map"), "toList", plain("toList")), all, plain(all)) }
         // The function returns a sequence or a list: the first overload that compiles.

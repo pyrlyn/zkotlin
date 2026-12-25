@@ -300,6 +300,8 @@ internal fun NativeBackend.dataMethod(r: Val, n: String, e: CallE): Val? {
 internal fun NativeBackend.isLibCollection(t: Ty?): Boolean =
     t is Ty.Cls && instOrigin[t.name]?.first.let { (it == "HashSet" || it == "ArrayDeque") && it in compilationContext.libClasses }
 
+private val TUPLES = mapOf("Pair" to listOf("first", "second"), "Triple" to listOf("first", "second", "third"))
+
 /** Library collections other than lists that have `toList()`: sets, ranges, deques. */
 internal fun NativeBackend.copiesToList(t: Ty?) = t is Ty.Cls && (t.name in compilationContext.libClasses || instOrigin[t.name]?.first in compilationContext.libClasses) && hasMember(t, "toList")
 
@@ -518,6 +520,12 @@ internal fun NativeBackend.method(r: Val, n0: String, e0: CallE): Val {
     // `list + x`, `list.plus(x)`.
     if ((n == "plus" || n == "minus") && t is Ty.ListTy && e0.args.size == 1 && e0.args[0] !is NamedE && "kxListPlus" in extFuns &&
         extFuns[n]?.any { extMatches(t, it.params[0].type, it.typeParams) } != true) return listOperator(r, t, n, e0.args[0])
+    if (n == "plus" && t is Ty.Arr && e0.args.size == 1 && probeType(e0.args[0]) == t) return method(r, "kxAll_plus", e0)
+    // `pair.toList()`, `triple.toList()`: a list of the common type.
+    if (n == "toList" && t is Ty.Cls && instOrigin[t.name]?.first in TUPLES && e0.args.isEmpty() && !hasMember(t, n) && extFuns[n].orEmpty().none { it.name !in compilationContext.libFuns && extMatches(t, it.params[0].type, it.typeParams) })
+        return withTemps(listOf(r)) { (x) -> genExpr(CallE(NameE("arrayListOf", line = line), emptyList(), TUPLES.getValue(instOrigin.getValue(t.name).first).map { MemberE(x, it, false, line = line) }, null, line = line)) }
+    // `s.slice(range)`, `s.substring(range)`, `s.removeRange(range)` and `s.replaceRange(range, text)`.
+    if (t == Ty.Str && "kxRange_$n" in extFuns && e0.args.isNotEmpty() && e0.args[0] !is NamedE && (probeType(e0.args[0]) as? Ty.Cls)?.name == "IntRange") return method(r, "kxRange_$n", e0)
     // `set + collection`.
     if ((n == "plus" || n == "minus") && e0.args.size == 1 && t is Ty.Cls && hasMember(t, "kxAll_$n") &&
         probeType(e0.args[0])?.let { a -> (a is Ty.ListTy || a is Ty.Arr || copiesToList(a)) && a != instOrigin.getValue(t.name).second.singleOrNull()?.let { resolve(it) } } == true)
