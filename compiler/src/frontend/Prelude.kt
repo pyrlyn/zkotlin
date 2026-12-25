@@ -215,15 +215,15 @@ fun kt_stepUL(p: ULongProgression, n: Long): ULongProgression {
 }
 """
 
-/** Standard exception classes (`message`, plus `cause` on Throwable); a missing message argument is passed as null. */
+/** Standard exception classes; a missing message or cause is passed as null. */
 private val EXCEPTION_CLASSES = """
 open class Throwable(val message: String?, val cause: Throwable? = null)
-open class Exception(message: String?) : Throwable(message, null)
-open class Error(message: String?) : Throwable(message, null)
-open class RuntimeException(message: String?) : Exception(message)
-open class IllegalStateException(message: String?) : RuntimeException(message)
-open class IllegalArgumentException(message: String?) : RuntimeException(message)
-open class UnsupportedOperationException(message: String?) : RuntimeException(message)
+open class Exception(message: String?, cause: Throwable? = null) : Throwable(message, cause)
+open class Error(message: String?, cause: Throwable? = null) : Throwable(message, cause)
+open class RuntimeException(message: String?, cause: Throwable? = null) : Exception(message, cause)
+open class IllegalStateException(message: String?, cause: Throwable? = null) : RuntimeException(message, cause)
+open class IllegalArgumentException(message: String?, cause: Throwable? = null) : RuntimeException(message, cause)
+open class UnsupportedOperationException(message: String?, cause: Throwable? = null) : RuntimeException(message, cause)
 open class ArithmeticException(message: String?) : RuntimeException(message)
 open class IndexOutOfBoundsException(message: String?) : RuntimeException(message)
 open class ArrayIndexOutOfBoundsException(message: String?) : IndexOutOfBoundsException(message)
@@ -232,18 +232,25 @@ open class UninitializedPropertyAccessException(message: String?) : RuntimeExcep
 open class NullPointerException(message: String?) : RuntimeException(message)
 open class ClassCastException(message: String?) : RuntimeException(message)
 open class NumberFormatException(message: String?) : IllegalArgumentException(message)
-open class ConcurrentModificationException(message: String?) : RuntimeException(message)
-open class AssertionError(message: String?) : Error(message)
+open class ConcurrentModificationException(message: String?, cause: Throwable? = null) : RuntimeException(message, cause)
+open class AssertionError(message: String?, cause: Throwable? = null) : Error(message, cause)
 open class NotImplementedError(message: String?) : Error(message)
 """
 
 private val SUPPRESSED_USE = Regex("""\b(addSuppressed|suppressedExceptions|AutoCloseable)\b""")
 
-/** [EXCEPTION_CLASSES]; exceptions only have a place for suppressed ones in programs that use them. */
+/**
+ * [EXCEPTION_CLASSES]; exceptions only have a place for suppressed ones in programs that use them. `kxExcName` gives the
+ * name of the object's own class. The dotnet target keeps exceptions as records of the runtime, without methods.
+ */
 private fun exceptionClasses(src: String): String {
-    if (!SUPPRESSED_USE.containsMatchIn(src)) return EXCEPTION_CLASSES
     val head = "open class Throwable(val message: String?, val cause: Throwable? = null)"
-    return EXCEPTION_CLASSES.replace(head, head + """ {
+    val text = if (compilationContext.clrExceptions) "" else """
+    override fun toString(): String {
+        val m = message
+        return if (m == null) kxExcName(this) else kxExcName(this) + ": " + m
+    }"""
+    val suppressed = if (!SUPPRESSED_USE.containsMatchIn(src)) "" else """
     private var suppressed: ArrayList<Throwable>? = null
     val suppressedExceptions: List<Throwable> get() {
         val r = ArrayList<Throwable>()
@@ -256,8 +263,8 @@ private fun exceptionClasses(src: String): String {
         val s = suppressed ?: ArrayList<Throwable>()
         s.add(exception)
         suppressed = s
-    }
-}""")
+    }"""
+    return if (text.isEmpty() && suppressed.isEmpty()) EXCEPTION_CLASSES else EXCEPTION_CLASSES.replace(head, "$head {$text$suppressed\n}")
 }
 
 /** Exception class names declared by the prelude (constructors may omit the message). */
@@ -1956,7 +1963,7 @@ private val EXTRA_PARTS = listOf(
     Regex("""\.(mod|floorDiv|count(One|LeadingZero|TrailingZero)Bits|take(Highest|Lowest)OneBit|rotate(Left|Right))\(""") to NUMBER_FUNS,
 )
 
-private val IMPLICIT_RECEIVER = Regex("""\b(apply|run|with|build(String|List|Set|Map))\s*[({<]|\bfun\s+(<[^>]*>\s*)?\w+(<[^>\n]*>)?\??\.\w+\(""")
+private val IMPLICIT_RECEIVER = Regex("""\b(apply|run|with|build(String|List|Set|Map))\s*[({<]|\b(fun|val|var)\s+(<[^>]*>\s*)?\w+(<[^>\n]*>)?\??\.\w+""")
 private val IMPLICIT_CALL = Regex("""[{;(=\n]\s*(\w+)\s*([({<])""")
 
 /** Calls that may have an implicit receiver (`xs.apply { removeAll { it > 1 } }`), written with a dot as the parts of the library are looked for. */

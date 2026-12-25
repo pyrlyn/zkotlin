@@ -184,16 +184,21 @@ class Parser(toks: List<Tok>) {
         else FunD(fname, emptyList(), rt, block(), null, line, typeParams, recv)
     }
 
+    /** The setter [name]; without a declared type [ty] its parameter takes the type inferred for the [getter] (inferReturnTypes). */
+    private fun setter(name: String, param: String, ty: TypeRef?, getter: String, body: Block, line: Int): FunD =
+        if (ty != null) FunD(name, listOf(Param(param, ty)), TypeRef("Unit", emptyList(), false), body, null, line)
+        else FunD(name, listOf(Param(param, TypeRef(GETTER_TYPE, listOf(TypeRef(getter, emptyList(), false)), false))), null, null, WhenE(null, listOf(WhenBranch(null, body)), line = line), line)
+
     /**
      * Accessors after a body property with an initializer (`var x: T = v` + `get() = ...` / `set(v) { field = v }`):
      * the backing field becomes `$bf$x`, the getter `$prop$x`, the setter `$set$x(v)`; `field` names the backing field.
      */
     private fun accessors(n: String, ty: TypeRef?, f: FieldD, isVar: Boolean): Pair<FieldD, List<FunD>>? {
         val save = p
-        var get: FunD? = null; var set: FunD? = null
+        var get: FunD? = null; var set: FunD? = null; var bare = false
         while (true) {
             val at = p
-            while (t[p].k == K.NL) p++
+            skipNL()
             while (peek().k == K.ID && peek().s in setOf("private", "protected", "internal", "public") && t[p + 1].k == K.ID && t[p + 1].s in setOf("get", "set")) p++
             if (get == null && isId("get") && t[p + 1].k == K.OP && t[p + 1].s == "(") { get = getter("\$prop\$$n", ty, emptyList(), null); continue }
             if (set == null && isId("set") && t[p + 1].k == K.OP && t[p + 1].s == "(") {
@@ -201,24 +206,21 @@ class Parser(toks: List<Tok>) {
                 val pn = ident(); if (isOp(":")) { next(); type() }
                 expectOp(")")
                 val body = if (isOp("=")) { next(); skipNLOnly(); Block(listOf(ExprS(expr(), line = line))) } else block()
-                set = FunD("\$set\$$n", listOf(Param(pn, ty ?: fail("properties with a setter need an explicit type"))), TypeRef("Unit", emptyList(), false), body, null, line)
+                set = setter("\$set\$$n", pn, ty, "\$prop\$$n", body, line)
                 continue
             }
             // A bare `private set` (visibility only) keeps the default setter.
-            if (set == null && isId("set") && !(t[p + 1].k == K.OP && t[p + 1].s == "(")) { val line = next().line
-                set = FunD("\$set\$$n", listOf(Param("v\$", ty ?: fail("properties with a setter need an explicit type"))), TypeRef("Unit", emptyList(), false),
-                    Block(listOf(AssignS(NameE("field"), "=", NameE("v\$"), line = line))), null, line); continue }
+            if (set == null && !bare && isId("set") && !(t[p + 1].k == K.OP && t[p + 1].s == "(")) { next(); bare = true; continue }
             p = at; break
         }
-        if (get == null && set == null) { p = save; return null }
-        if (set != null && !isVar) fail("val cannot have a setter")
+        if (get == null && set == null) { if (!bare) p = save; return null }
+        if ((set != null || bare) && !isVar) fail("val cannot have a setter")
         val bfn = "\$bf\$$n"
         val sub = Subst(emptyMap(), rw = { x: E -> if (x is NameE && x.n == "field") NameE(bfn, line = x.line) else null },
             srw = { st: S -> if (st is AssignS && st.target is NameE && (st.target).n == "field") AssignS(NameE(bfn), st.op, sub0!!.e(st.value), line = st.line) else null })
         sub0 = sub
         val g = get?.let { sub.fn(it) } ?: FunD("\$prop\$$n", emptyList(), ty, null, NameE(bfn), f.init?.line ?: 0)
-        val st = set?.let { sub.fn(it) } ?: if (isVar) FunD("\$set\$$n", listOf(Param("v\$", ty ?: fail("properties with accessors need an explicit type"))), TypeRef("Unit", emptyList(), false),
-            Block(listOf(AssignS(NameE(bfn), "=", NameE("v\$")))), null, g.line) else null
+        val st = set?.let { sub.fn(it) } ?: if (isVar) setter("\$set\$$n", "v\$", ty, "\$prop\$$n", Block(listOf(AssignS(NameE(bfn), "=", NameE("v\$")))), g.line) else null
         val bf = FieldD(bfn, f.type, true, f.init, f.lateinit)
         return bf to listOfNotNull(g, st)
     }
@@ -235,7 +237,7 @@ class Parser(toks: List<Tok>) {
     private fun delegated(n: String, ty: TypeRef?, isVar: Boolean, thisRef: E, gname: String, sname: String, dn: String = "\$dg\$$n",
                           provideRef: E = thisRef): Pair<FieldD, List<FunD>> {
         val line = next().line; skipNLOnly()
-        val d = provided(typedLazy(dropLazyMode(expr()), ty), provideRef, n)
+        val d = provided(typedNotNull(typedLazy(dropLazyMode(expr()), ty), ty), provideRef, n)
         fun call(m: String, extra: List<E>) = CallE(MemberE(NameE(dn, line = line), m, false, line = line), listOfNotNull(ty), listOf(thisRef, propertyRef(n, line)) + extra, null, line = line)
         // `by lazy { }` (the prelude's Lazy): read its `value`.
         val g = FunD(gname, emptyList(), ty, null, if (isLazyCall(d)) MemberE(NameE(dn, line = line), "value", false, line = line) else call("getValue", emptyList()), line)
@@ -246,6 +248,9 @@ class Parser(toks: List<Tok>) {
         // Without a declared type the getter's type is inferred from `getValue`.
         return FieldD(dn, null, false, d) to listOfNotNull(g, s)
     }
+    /** `var x: Int by Delegates.notNull()`: only the property names the type. */
+    private fun typedNotNull(d: E, ty: TypeRef?): E = if (ty != null && d is CallE && d.typeArgs.isEmpty() && (d.callee as? MemberE)?.let { it.n == "notNull" && (it.recv as? NameE)?.n == "Delegates" } == true)
+        CallE(d.callee, listOf(ty), d.args, d.lambda, line = d.line) else d
     /**
      * A property delegate expression [d] of the property [n] as `d.$provideDelegate(thisRef, property)`: the backend calls `provideDelegate`
      * when the delegate's type has that operator and otherwise yields `d` itself.
@@ -277,6 +282,7 @@ class Parser(toks: List<Tok>) {
             pendingGlobal = VarS(df.name, false, null, df.init!!, line = acc[0].line)
             funs.addAll(acc); return true
         }
+        if (peek().k == K.ID && t[p + 1].k == K.OP && t[p + 1].s == "=" && pendingCtx == null) return topBackedProperty(funs, ident(), null, isVar, save)
         if (peek().k != K.ID || !(t[p + 1].k == K.OP && t[p + 1].s == ":")) { p = save; return false }
         val n = ident(); next(); val ty = type()
         if (isId("by")) {
@@ -290,7 +296,7 @@ class Parser(toks: List<Tok>) {
         var get: FunD? = null; var set: FunD? = null
         while (true) {
             val at = p
-            while (t[p].k == K.NL) p++
+            skipNL()
             if (get == null && isId("get") && t[p + 1].k == K.OP && t[p + 1].s == "(") { get = getter("\$get\$$n", ty, emptyList(), null); continue }
             if (set == null && isVar && isId("set") && t[p + 1].k == K.OP && t[p + 1].s == "(") {
                 val line = next().line; next()
@@ -314,13 +320,13 @@ class Parser(toks: List<Tok>) {
      * `private set`): a hidden global `$tbf$x` holds the backing field, the accessors become `$get$x` / `$tset$x`.
      * Without accessors the declaration is left to the plain global path.
      */
-    private fun topBackedProperty(funs: MutableList<FunD>, n: String, ty: TypeRef, isVar: Boolean, save: Int): Boolean {
+    private fun topBackedProperty(funs: MutableList<FunD>, n: String, ty: TypeRef?, isVar: Boolean, save: Int): Boolean {
         val line = next().line; skipNLOnly()
         val init = expr()
         var get: FunD? = null; var set: FunD? = null; var bare = false
         while (true) {
             val at = p
-            while (t[p].k == K.NL) p++
+            skipNL()
             while (peek().k == K.ID && peek().s in setOf("private", "protected", "internal", "public") && t[p + 1].k == K.ID && t[p + 1].s in setOf("get", "set")) p++
             if (get == null && isId("get") && t[p + 1].k == K.OP && t[p + 1].s == "(") { get = getter("\$get\$$n", ty, emptyList(), null); continue }
             if (set == null && isVar && isId("set") && t[p + 1].k == K.OP && t[p + 1].s == "(") {
@@ -328,7 +334,7 @@ class Parser(toks: List<Tok>) {
                 val pn = ident(); if (isOp(":")) { next(); type() }
                 expectOp(")")
                 val body = if (isOp("=")) { next(); skipNLOnly(); Block(listOf(ExprS(expr(), line = sl))) } else block()
-                set = FunD("\$tset\$$n", listOf(Param(pn, ty)), TypeRef("Unit", emptyList(), false), body, null, sl)
+                set = setter("\$tset\$$n", pn, ty, "\$get\$$n", body, sl)
                 continue
             }
             // A bare `private set` (visibility only) keeps the default setter.
@@ -341,8 +347,7 @@ class Parser(toks: List<Tok>) {
             srw = { st: S -> if (st is AssignS && st.target is NameE && (st.target).n == "field") AssignS(NameE(bfn), st.op, sub0!!.e(st.value), line = st.line) else null })
         sub0 = sub
         funs.add(get?.let { sub.fn(it) } ?: FunD("\$get\$$n", emptyList(), ty, null, NameE(bfn, line = line), line))
-        if (isVar) funs.add(set?.let { sub.fn(it) } ?: FunD("\$tset\$$n", listOf(Param("v\$", ty)), TypeRef("Unit", emptyList(), false),
-            Block(listOf(AssignS(NameE(bfn, line = line), "=", NameE("v\$", line = line), line = line))), null, line))
+        if (isVar) funs.add(set?.let { sub.fn(it) } ?: setter("\$tset\$$n", "v\$", ty, "\$get\$$n", Block(listOf(AssignS(NameE(bfn, line = line), "=", NameE("v\$", line = line), line = line))), line))
         pendingGlobal = VarS(bfn, true, ty, init, line = line)
         return true
     }
@@ -627,7 +632,7 @@ class Parser(toks: List<Tok>) {
         var get: FunD? = null; var set: FunD? = null
         while (true) {
             val at = p
-            while (t[p].k == K.NL) p++
+            skipNL()
             if (get == null && isId("get") && t[p + 1].k == K.OP && t[p + 1].s == "(") { get = getter("\$cget\$$n", ty, emptyList(), null); continue }
             if (set == null && isVar && isId("set") && t[p + 1].k == K.OP && t[p + 1].s == "(") {
                 val sl = next().line; next()
@@ -723,7 +728,7 @@ class Parser(toks: List<Tok>) {
         var get: FunD? = null; var set: FunD? = null
         while (true) {
             val at = p
-            while (t[p].k == K.NL) p++
+            skipNL()
             while (peek().k == K.ID && peek().s in setOf("private", "protected", "internal", "public", "inline") && t[p + 1].k == K.ID && t[p + 1].s in setOf("get", "set")) p++
             if (get == null && isId("get") && t[p + 1].k == K.OP && t[p + 1].s == "(") { get = getter("\$prop\$$name", ty, tps, recv)?.let { labelThis(it, name) }; continue }
             if (set == null && isVar && isId("set") && t[p + 1].k == K.OP && t[p + 1].s == "(") {
@@ -1446,6 +1451,9 @@ class Parser(toks: List<Tok>) {
             if ((used - ownNames(icd)).any { it in members }) fail("inner class $ic extending its outer class is not supported")
         }
         fun names(c: ClassD) = c.fields.map { it.name }.toSet() + c.methods.map { it.name.removePrefix("\$prop\$") }
+        // Inherited members count too, those of interfaces included.
+        fun allNames(n: String, seen: HashSet<String> = HashSet()): Set<String> = if (!seen.add(n)) emptySet() else byName[n]?.let { c -> names(c) + c.supers.flatMap { allNames(it, seen) } }
+            ?: ifaces.firstOrNull { it.name == n }?.let { i -> i.methods.map { it.name.removePrefix("\$prop\$") } + ifaceSupers[n].orEmpty().flatMap { allNames(it, seen) } }?.toSet() ?: emptySet()
         fun locals(f: FunD): Set<String> {
             val out = HashSet<String>(f.params.map { it.name })
             Subst(emptyMap(), srw = { x -> if (x is VarS) out.add(x.name); if (x is ForS) out.add(x.name); null }, rw = { x -> if (x is LambdaE) out.addAll(x.body.params); null }).fn(f)
@@ -1453,9 +1461,9 @@ class Parser(toks: List<Tok>) {
         }
         // ctx: class whose members are being rewritten (null for top-level functions).
         fun rewriter(ctx: String?, f: FunD?): Subst {
-            val own = ctx?.let { byName[it] }?.let { names(it) } ?: emptySet()
+            val own = ctx?.let { allNames(it) } ?: emptySet()
             val outerName = ctx?.let { innerOf[it] }
-            val outerNames = outerName?.let { byName[it] }?.let { names(it) }?.minus(own)?.minus(f?.let { locals(it) } ?: emptySet()) ?: emptySet()
+            val outerNames = outerName?.let { allNames(it) }?.minus(own)?.minus(f?.let { locals(it) } ?: emptySet()) ?: emptySet()
             fun outerRef(line: Int) = NameE("outer\$", line = line)
             lateinit var sub: Subst
             sub = Subst(qualified, rw = { x ->
@@ -3376,6 +3384,12 @@ class Parser(toks: List<Tok>) {
         return expr()
     }
 
+    /** `is A if x > 0 ->` and `else if x > 0 ->` of a `when` with a subject: `\$guard(condition, guard)`, see [guardOf]. */
+    private fun guarded(cond: E): E {
+        val l = next().line
+        return CallE(NameE(GUARD, line = l), emptyList(), listOf(cond, expr()), null, line = l)
+    }
+
     private fun whenExpr(): E {
         // `when (val x = e) { ... }`: `x` is a local of the `when` and its subject.
         var local: VarS? = null
@@ -3399,10 +3413,10 @@ class Parser(toks: List<Tok>) {
             while (true) {
                 skipNL()
                 if (isOp("}")) break
-                val conds: List<E>? = if (isId("else")) { next(); null } else {
+                val conds: List<E>? = if (isId("else")) { next(); if (subj != null && isId("if")) listOf(guarded(BoolL(true))) else null } else {
                     val cs = arrayListOf(whenCond(subj != null))
                     while (isOp(",")) { next(); skipNLOnly(); cs.add(whenCond(subj != null)) }
-                    cs
+                    if (subj != null && cs.size == 1 && isId("if")) listOf(guarded(cs[0])) else cs
                 }
                 expectOp("->")
                 bs.add(WhenBranch(conds, controlBody()))

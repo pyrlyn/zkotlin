@@ -1163,7 +1163,7 @@ class NativeBackend(internal val prog: Program, internal val genericClasses: Map
             val bd = classDecls.getValue(s)
             val given = c.superArgs!!
             // Left as written where complete: an exception's own defaults are filled in by `excArgs`.
-            val plain = bd.ctorParams.none { it.vararg } && given.none { it is NamedE } && bd.ctorParams.drop(given.size).none { it.default != null }
+            val plain = bd.ctorParams.none { it.vararg } && given.none { it is NamedE } && (s in PRELUDE_EXCEPTIONS || bd.ctorParams.drop(given.size).none { it.default != null })
             val args = excArgs(s, if (!plain) allArgs(normalize(bd.ctorParams, CallE(NameE(s, line = c.line), emptyList(), given, null, line = c.line))) else given)
             if (args.size != bd.ctorParams.size) fail("constructor $s expects ${bd.ctorParams.size} arguments")
             val vals = args.mapIndexed { i, a -> resolve(bd.ctorParams[i].type).let { t -> coerce(argFor(a, t), t) } }
@@ -2074,7 +2074,14 @@ class NativeBackend(internal val prog: Program, internal val genericClasses: Map
     }
 
     /** Exception constructors may omit the message (passed as null). */
-    internal fun excArgs(cls: String, args: List<E>): List<E> = if (cls in PRELUDE_EXCEPTIONS && args.isEmpty()) listOf(NullL()) else args
+    /** Arguments of the constructor of a library exception, the missing ones added; `Exception(cause)` has the text of its cause as message. */
+    internal fun excArgs(cls: String, args: List<E>): List<E> {
+        if (cls !in PRELUDE_EXCEPTIONS) return args
+        val n = classDecls[cls]?.ctorParams?.size ?: 1
+        val cause = args.singleOrNull()?.takeIf { n == 2 && it is NameE && "Throwable" in ((probeType(it) as? Ty.Cls)?.let { t -> classes.getValue(t.name).ancestors + t.name }.orEmpty()) }
+        if (cause != null) return listOf(CallE(MemberE(cause, "toString", false, line = cause.line), emptyList(), emptyList(), null, line = cause.line), cause)
+        return args + List(maxOf(n - args.size, 0)) { NullL() }
+    }
 
     internal fun emitDefaultRet() {
         emit(when (retTy.llvm) { "void" -> "ret void"; "ptr" -> "ret ptr null"; "double" -> "ret double 0.0"; "float" -> "ret float 0.0"; "i1" -> "ret i1 false"; else -> "ret ${retTy.llvm} 0" })
@@ -2249,7 +2256,7 @@ class NativeBackend(internal val prog: Program, internal val genericClasses: Map
         f.append("none:\n  ret void\nsome:\n  %mp = getelementptr i8, ptr %e, i64 ${8 + llvmTarget.ptrBytes}\n  %m = load ptr, ptr %mp\n  %vt = getelementptr i8, ptr %e, i64 8\n  %v = load ptr, ptr %vt\n")
         val subs = subclassesOf("Throwable")
         subs.forEachIndexed { i, x ->
-            val qn = EXCEPTIONS[x] ?: if (x in PRELUDE_EXCEPTIONS) "kotlin.$x" else x
+            val qn = exceptionName(x)
             f.append("  %c$i = icmp eq ptr %v, @vt.$x\n  br i1 %c$i, label %is$i, label %not$i\nis$i:\n  call void @rt_throw(ptr ${cstr(qn)}, ptr %m)\n  unreachable\nnot$i:\n")
         }
         f.append("  call void @rt_throw(ptr ${cstr("kotlin.Throwable")}, ptr %m)\n  unreachable\n}\n\n")
@@ -2372,7 +2379,7 @@ class NativeBackend(internal val prog: Program, internal val genericClasses: Map
     internal fun sealedExhaustive(e: WhenE, subj: Val?): Boolean {
         val tn = when (val t = subj?.t) { is Ty.Cls -> t.name; is Ty.Iface -> t.name; else -> return false }
         if (e.branches.any { it.conds == null } || classDecls[tn]?.enumEntries?.isNotEmpty() == true) return false
-        val conds = e.branches.flatMap { it.conds!! }
+        val conds = e.branches.flatMap { it.conds!! }.filter { guardOf(it) == null }
         val covered = conds.map { when {
             it is IsE && !it.neg && isSubjCond(it) -> it.type.name
             it is NameE && it.n in classes && isTopGetter(it) -> it.n
@@ -2393,11 +2400,11 @@ class NativeBackend(internal val prog: Program, internal val genericClasses: Map
         var hasElse = false
         // A subject of enum type whose branches name every entry is exhaustive: the last branch acts as `else`.
         val entries = (subj?.t as? Ty.Cls)?.let { t -> classDecls[t.name]?.enumEntries?.map { "${t.name}$${it.first}" } }
-        val exhaustive = (entries != null && e.branches.none { it.conds == null } &&
-            e.branches.flatMap { b -> b.conds!!.map { (it as? NameE)?.n } }.containsAll(entries)) ||
-            subj?.t == Ty.I1 && e.branches.none { it.conds == null } && e.branches.flatMap { b -> b.conds!!.map { (it as? BoolL)?.v } }.containsAll(listOf(true, false))
+        val covered = e.branches.none { it.conds == null } && (entries != null && e.branches.flatMap { b -> b.conds!!.map { (it as? NameE)?.n } }.containsAll(entries) ||
+            subj?.t == Ty.I1 && e.branches.flatMap { b -> b.conds!!.map { (it as? BoolL)?.v } }.containsAll(listOf(true, false)))
+        val exhaustive = covered && guardOf(e.branches.last().conds?.singleOrNull()) == null
         // Sealed hierarchies keep every `is` test (for the smart casts); falling through all of them cannot happen.
-        val sealedEx = !exhaustive && sealedExhaustive(e, subj)
+        val sealedEx = !exhaustive && (covered || sealedExhaustive(e, subj))
         for ((bi, br0) in e.branches.withIndex()) {
             val (conds0, blk) = br0
             val conds = if (exhaustive && bi == e.branches.size - 1) null else conds0
@@ -2409,21 +2416,32 @@ class NativeBackend(internal val prog: Program, internal val genericClasses: Map
             }
             val lt = label("when.then"); val ln = label("when.next")
             var c: String? = null
-            for (ce in conds) {
+            val guard = guardOf(conds.singleOrNull())
+            for (ce0 in conds) {
+                val ce = unguarded(ce0)
                 // After `!is Float ->` / `!is Double ->`, an `Any` subject is smart-cast: compare a literal with IEEE `==`.
                 val fpCast = if (subj != null && isAny(subj.t) && ce is DblL) e.branches.take(bi).any { b -> b.conds?.singleOrNull()?.let { it is IsE && it.neg && isSubjCond(it) && it.type.name == (if (ce.f32) "Float" else "Double") && !it.type.nullable } == true } else false
                 val x = if (fpCast) compare(BinOp.EQ, unbox(Val(subj!!.v, subj.t, false), if ((ce as DblL).f32) Ty.F32 else Ty.F64), genExpr(ce)).v
+                else if (ce !== ce0 && ce is BoolL) "true"
                 else if (subj != null && !isSubjCond(ce)) compare(BinOp.EQ, Val(subj.v, subj.t, false), genExpr(ce)).v else coerce(genExpr(ce), Ty.I1).v
                 c = if (c == null) x else emitT("or i1 $c, $x")
             }
             condBr(c!!, lt, ln)
             startBlock(lt)
-            val casts = conds.singleOrNull()?.let { ce ->
+            val casts = conds.singleOrNull()?.let(::unguarded)?.let { ce ->
                 if (subj != null && ce is IsE && isSubjCond(ce)) listOfNotNull((e.subj as? NameE)?.let { IsE(it, ce.type, ce.neg) }, IsE(NameE("\$subj"), ce.type, ce.neg)).flatMap { smartCasts(it, true) }
                 else if (subj == null) smartCasts(ce, true) else emptyList()
             } ?: emptyList()
             scopes.add(Scope()); applyCasts(casts)
-            val v = try { genBlockBody(blk, true) } finally { scopes.removeAt(scopes.size - 1) }
+            val v = try {
+                // The guard runs after the condition holds and sees the subject cast.
+                if (guard != null) {
+                    val lg = label("when.guard")
+                    condBr(coerce(genExpr(guard), Ty.I1).v, lg, ln)
+                    startBlock(lg); applyCasts(smartCasts(guard, true))
+                }
+                genBlockBody(blk, true)
+            } finally { scopes.removeAt(scopes.size - 1) }
             if (!term) { res.add(v to cur); br(le) }
             startBlock(ln)
         }
@@ -2881,8 +2899,8 @@ class NativeBackend(internal val prog: Program, internal val genericClasses: Map
             // `fn()` for `fn: R.() -> X` (or `context(C) R.() -> X`, whose context invokeFn fills) inside a scope with an
             // implicit receiver: `this` is the first argument.
             val k = recvCtxCount(ft)
-            if ((isRecvFn(ft) || k > 0) && fnSig(ft)!!.params.size == allArgs(e).size + k + 1 && lookup("this") != null) {
-                refuseValueVsExt(callee.n, lookup("this")?.t)
+            if ((isRecvFn(ft) || k > 0) && fnSig(ft)!!.params.size == allArgs(e).size + k + 1 && (lookup("this") != null || owner != null)) {
+                refuseValueVsExt(callee.n, lookup("this")?.t ?: Ty.Cls(owner!!.name))
                 return invokeFn(genExpr(callee), CallE(callee, e.typeArgs, listOf(NameE("this", line = line)) + e.args, e.lambda, line = e.line))
             }
             return invokeFn(genExpr(callee), e)
@@ -2892,8 +2910,12 @@ class NativeBackend(internal val prog: Program, internal val genericClasses: Map
         // `callee as? MemberE` next to it Kotlin/Native 2.4.21 takes the later `callee is MemberE` for true.)
         if (callee is MemberE) {
             val held = lookup(callee.n)?.t ?: capturedFnType(callee.n)
+                // `x.fn()` for a property `fn: R.() -> X` of the object itself.
+                ?: owner?.let { o -> o.fields.firstOrNull { it.first == callee.n }?.second }?.takeIf(::isRecvFn)
             val ft = held ?: (capturedFnType("\$outer") as? Ty.Cls)?.let { o -> classes[o.name]?.fields?.firstOrNull { it.first == callee.n }?.second }
-            if (ft != null && (isRecvFn(ft) || recvCtxCount(ft) > 0) && probeType(callee.recv)?.let { hasMemberNamed(it, callee.n) } != true) {
+            // The receiver may have that property too: with one argument missing it is not the one called.
+            val missing = held != null && isRecvFn(ft!!) && lookup(callee.n) == null && fnSig(ft)!!.params.size == allArgs(e).size + 1
+            if (ft != null && (isRecvFn(ft) || recvCtxCount(ft) > 0) && (missing || probeType(callee.recv)?.let { hasMemberNamed(it, callee.n) } != true)) {
                 refuseValueVsExt(callee.n, probeType(callee.recv))
                 val fn = if (held != null) NameE(callee.n, line = line) else MemberE(NameE("\$outer", line = line), callee.n, false, line = line)
                 fun call(recv: E) = invokeFn(genExpr(fn), CallE(NameE(callee.n), e.typeArgs, listOf(recv) + e.args, e.lambda, line = e.line))
@@ -3224,7 +3246,11 @@ class NativeBackend(internal val prog: Program, internal val genericClasses: Map
         }
         val e0 = if (lookup(n) == null) withCtx(funDecls[n]?.params, e00) ?: e00 else e00
         if (n in classDecls && lookup(n) == null) secondaryFor(n, e0)?.let { return genNamedCall(it, e0) }
-        owner?.let { o -> val i = o.index(n); if (i >= 0 && methodName(Ty.Cls(o.name), n, e0) !in o.methods && fnSig(o.fields[i].second) != null) return invokeFn(property(Val("%this", Ty.Cls(o.name)), n), e0) }
+        owner?.let { o -> val i = o.index(n); if (i >= 0 && methodName(Ty.Cls(o.name), n, e0) !in o.methods && fnSig(o.fields[i].second) != null) {
+            // `f()` for a property `f: R.() -> X`: `this` is the receiver.
+            val self = isRecvFn(o.fields[i].second) && fnSig(o.fields[i].second)!!.params.size == allArgs(e0).size + 1
+            return invokeFn(property(Val("%this", Ty.Cls(o.name)), n), if (self) CallE(e0.callee, e0.typeArgs, listOf(NameE("this", line = line)) + e0.args, e0.lambda, line = e0.line) else e0)
+        } }
         owner?.let { o -> if (!builder && methodName(Ty.Cls(o.name), n, e0) in o.methods) return callMethod(Val("%this", Ty.Cls(o.name)), o, n, e0) }
         // `compareBy<T> { }` names only the element type; further selectors are `thenBy`.
         if ((n == "compareBy" || n == "compareByDescending") && funDecls[n]?.name in compilationContext.libFuns) {
@@ -3243,9 +3269,10 @@ class NativeBackend(internal val prog: Program, internal val genericClasses: Map
         // `maxOf(a, b, c)`: the library has the form with two arguments.
         if ((n == "maxOf" || n == "minOf") && e0.args.size > 2 && e0.args.none { it is NamedE } && funDecls[n]?.let { it.name in compilationContext.libFuns && it.params.size == 2 } == true)
             return genNamedCall(n, CallE(e0.callee, e0.typeArgs, listOf(CallE(e0.callee, e0.typeArgs, e0.args.dropLast(1), null, line = line), e0.args.last()), null, line = line))
-        val e = (funDecls[n]?.params ?: classDecls[n]?.ctorParams)?.let { normalize(it, e0, typeParams = funDecls[n]?.typeParams ?: classDecls[n]?.typeParams.orEmpty()) } ?: e0
+        val e = (funDecls[n]?.params ?: classDecls[n]?.ctorParams?.takeIf { n !in PRELUDE_EXCEPTIONS || e0.args.any { a -> a is NamedE } })?.let { normalize(it, e0, typeParams = funDecls[n]?.typeParams ?: classDecls[n]?.typeParams.orEmpty()) } ?: e0
         // User-declared functions and classes shadow the built-in ones (e.g. a user `fun check`).
         if (n !in sigs && n !in classes) when (n) {
+            "kxExcName" -> return exceptionName(e.args.single())
             in ARC_BUILTINS -> return genArcBuiltin(n, e)
             in MATH_FUNS -> if (e.args.size == 1) return genExpr(e.args[0]).let { a -> mathCall(MATH_FUNS.getValue(n), if (a.t == Ty.F32) Ty.F32 else Ty.F64, a) }
             "atan2" -> if (e.args.size == 2) { val a = genExpr(e.args[0]); val b = genExpr(e.args[1]); return mathCall(n, if (a.t == Ty.F32 && b.t == Ty.F32) Ty.F32 else Ty.F64, a, b) }

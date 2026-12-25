@@ -344,6 +344,19 @@ internal fun NativeBackend.classLiteral(x: E): Val {
     return genExpr(CallE(NameE("KClass", line = line), emptyList(), listOf(str(n), str(q)), null, line = line))
 }
 
+/** Name of the exception class [n] as the JVM prints it. */
+internal fun NativeBackend.exceptionName(n: String): String = when {
+    n in compilationContext.libClasses || n in PRELUDE_EXCEPTIONS -> EXCEPTIONS[n] ?: (if (n == "Throwable") "java.lang.$n" else "kotlin.$n")
+    else -> classNames(n)?.second?.replace('.', '$') ?: n
+}
+
+/** Name of the class of the exception [x], found with `is` checks; subclasses are checked first. */
+internal fun NativeBackend.exceptionName(x: E): Val {
+    val all = instanceClasses("Throwable", false).filter { it in classes && it != "Throwable" }.sortedByDescending { classes.getValue(it).ancestors.size }
+    fun name(n: String) = Block(listOf(ExprS(strL(exceptionName(n)).also { it.line = line }, line = line)))
+    return genExpr(WhenE(null, all.map { c -> WhenBranch(listOf(IsE(x, TypeRef(c, emptyList(), false), false, line = line)), name(c)) } + WhenBranch(null, name("Throwable")), line = line))
+}
+
 /** The `KClass` of [v], whose static type may be a supertype of its class: subclasses are checked first. */
 private fun NativeBackend.classOfValue(v: Val): Val {
     val all = instanceClasses((v.t as? Ty.Cls)?.name ?: (v.t as Ty.Iface).name, false).filter { it in classes }.sortedByDescending { classes.getValue(it).ancestors.size }

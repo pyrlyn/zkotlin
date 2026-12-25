@@ -56,7 +56,10 @@ internal val EXCEPTIONS = listOf("AssertionError", "Error", "Exception", "Runtim
     "IllegalArgumentException", "UnsupportedOperationException", "ArithmeticException", "IndexOutOfBoundsException",
     "NullPointerException", "ClassCastException", "NumberFormatException", "ConcurrentModificationException",
     "UninitializedPropertyAccessException")
-    .associateWith { "java.lang.$it" } + mapOf("NoSuchElementException" to "java.util.NoSuchElementException")
+    .associateWith { "java.lang.$it" } + mapOf("NoSuchElementException" to "java.util.NoSuchElementException", "ArrayIndexOutOfBoundsException" to "java.lang.ArrayIndexOutOfBoundsException",
+        "CancellationException" to "java.util.concurrent.CancellationException", "TimeoutCancellationException" to "kotlinx.coroutines.TimeoutCancellationException",
+        "ClosedReceiveChannelException" to "kotlinx.coroutines.channels.ClosedReceiveChannelException",
+        "SerializationException" to "kotlinx.serialization.SerializationException", "MissingFieldException" to "kotlinx.serialization.MissingFieldException")
 /** Binary operators that call an `operator fun` on class/interface operands. */
 /** `intArrayOf` -> `IntArray`: the constructor of the array a primitive `...ArrayOf` builds. */
 internal val ARRAY_OF_CTOR = listOf("Int", "Long", "Double", "Float", "Byte", "Boolean", "Char", "UInt", "ULong", "Short", "UByte", "UShort")
