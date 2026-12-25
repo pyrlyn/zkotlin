@@ -4655,7 +4655,7 @@ class NativeBackend(internal val prog: Program, internal val genericClasses: Map
         if (n in Overloads.map && lookup(n) == null) {
             val c = Overloads.map.getValue(n).filter { o -> o.params.size == s.params.size && o.params.withIndex().all { (i, q) -> (try { resolve(q.type) } catch (x: CompileError) { null }) == s.params[i] } }
             n = c.singleOrNull()?.name ?: fail("cannot choose an overload of ::$n for ${t}")
-            val le = RefLambdas.map.getOrPut(a) {
+            val le = RefLambdas.map.getOrPut(a to s.params.toString()) {
                 val names = s.params.indices.map { "rp\$$it" }
                 val call = CallE(NameE(n, line = line), emptyList(), names.map { NameE(it, line = line) }, null, line = line)
                 LambdaE(Block(listOf(ExprS(call, line = line)), names, s.params.map { tyRef(it) }), line = line)
@@ -4666,7 +4666,7 @@ class NativeBackend(internal val prog: Program, internal val genericClasses: Map
         val exact = f.params.size == s.params.size && f.params.none { it.vararg } && (f.ret?.let { resolveRet(it) } ?: return null).let { it == s.ret || s.ret != Ty.Unit }
         if (exact) return null
         if (s.params.size > f.params.size && f.params.none { it.vararg }) return null
-        val le = RefLambdas.map.getOrPut(a) {
+        val le = RefLambdas.map.getOrPut(a to s.params.toString()) {
             val names = s.params.indices.map { "rp\$$it" }
             val call = CallE(NameE(n, line = line), emptyList(), names.map { NameE(it, line = line) }, null, line = line)
             LambdaE(Block(listOf(ExprS(call, line = line)), names, s.params.map { tyRef(it) }), line = line)
@@ -4792,7 +4792,7 @@ class NativeBackend(internal val prog: Program, internal val genericClasses: Map
         // The synthesized lambda is cached per reference node so repeated (dry-run) generation reuses one closure class.
         var builtinGet = false
         fun setLam(params: List<TypeRef>, target: (List<E>) -> E): Val {
-            val le = RefLambdas.setters.getOrPut(node) {
+            val le = RefLambdas.setters.getOrPut(node to params.toString()) {
                 val names = params.indices.map { "rp\$$it" }
                 val xs = names.map { NameE(it, line = line) }
                 LambdaE(Block(listOf(AssignS(target(xs.dropLast(1)), "=", xs.last(), line = line)), names, params), line = line)
@@ -4801,7 +4801,7 @@ class NativeBackend(internal val prog: Program, internal val genericClasses: Map
         }
         fun lam(params: List<TypeRef>, body: (List<E>) -> E): Val {
             if (params.size > 22) fail("references with more than 22 parameters are not supported")
-            val le = RefLambdas.map.getOrPut(node) {
+            val le = RefLambdas.map.getOrPut(node to params.toString()) {
                 val names = params.indices.map { "rp\$$it" }
                 val call = body(names.map { NameE(it, line = line) })
                 LambdaE(Block(listOf(ExprS(call, line = line)), names, params), line = line)

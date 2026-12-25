@@ -14,8 +14,11 @@ class CompilationContext {
     val overloads = HashMap<String, List<FunD>>()
     /** Source names of the methods that have overloads (renameMethodOverloads). */
     val methodOverloads = HashSet<String>()
-    val refLambdas = HashMap<UnE, LambdaE>()
-    val refSetters = HashMap<UnE, LambdaE>()
+    /** By reference and parameter types, which differ between the instances of a generic function. */
+    val refLambdas = HashMap<Pair<UnE, String>, LambdaE>()
+    val refSetters = HashMap<Pair<UnE, String>, LambdaE>()
+    /** Body of a lambda with a set or an array as its value -> the body that makes a list of it. */
+    val listBodies = HashMap<Block, Block>()
     val recvCaps = HashMap<Block, Block>()
     val thisCaps = HashMap<Block, Block>()
     val suspConvLambdas = HashMap<String, LambdaE>()
