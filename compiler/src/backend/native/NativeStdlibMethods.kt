@@ -216,6 +216,7 @@ internal fun NativeBackend.dataMethod(r: Val, n: String, e: CallE): Val? {
             }
             "equals" -> return compare(BinOp.EQ, r, genExpr(e.args.single()))
             "hashCode" -> {
+                needRangeEquality(t)
                 // A value class hashes like its property, any other class by identity.
                 val only = classDecls[t.name]?.takeIf { it.isValue }?.fields?.singleOrNull()
                 if (only != null) return withTemps(listOf(r)) { (x) ->
@@ -831,34 +832,47 @@ internal fun NativeBackend.listLambda(r: Val, t: Ty.ListTy, n: String, lam: Bloc
 
 private val TRIMS = setOf("trim", "trimStart", "trimEnd")
 
-/** Element kind (I, L, C) of a range built from [a] and [b]. */
+/** Element kind (I, L, C, or O for a range that is not iterated) of a range built from [a] and [b]. */
 internal fun NativeBackend.rangeKind(a: Ty, b: Ty): String = when {
     a == Ty.Char && b == Ty.Char -> "C"
     a.isUnsigned || b.isUnsigned -> if (a == Ty.U64 || b == Ty.U64 || a == Ty.I64 || b == Ty.I64) "UL" else "U"
     a == Ty.I64 || b == Ty.I64 -> "L"
     a.isInt && b.isInt -> "I"
+    a == b && (a.isFp || a == Ty.Str) -> "O"
     else -> fail("cannot build a range of $a and $b")
 }
 
 internal fun NativeBackend.progKind(t: Ty): String? = (t as? Ty.Cls)?.let { PROGRESSIONS[it.name] }
 
+/** The library's ranges declare `equals` and `hashCode` in a program with `Any` only. */
+internal fun NativeBackend.needRangeEquality(t: Ty) {
+    val name = when (t) { is Ty.Cls -> t.name; is Ty.Iface -> t.name; else -> return }.substringBefore('$')
+    if ("Any" !in ifaces && (name in PROGRESSIONS || name == "KxClosedRange" || name == "ClosedRange")) throw NeedAny()
+}
+
 /** `a..b`, `a until b`, `a downTo b`, `p step n` as values: progression objects from the prelude. */
 internal fun NativeBackend.rangeValue(e: BinE): Val {
     val a = genExpr(e.l)
     // `C(0)..C(2)` on a class: its `operator fun rangeTo` (member or extension), not a prelude progression.
-    if (e.op == BinOp.RANGE && (a.t is Ty.Cls || a.t is Ty.Iface) && progKind(a.t) == null) return method(a, "rangeTo", opCall("rangeTo", e.r))
+    val isObject = a.t is Ty.Cls || a.t is Ty.Iface
+    if (e.op == BinOp.RANGE && isObject && progKind(a.t) == null && hasRangeTo(a.t)) return method(a, "rangeTo", opCall("rangeTo", e.r))
     val b = genExpr(e.r)
-    val k = if (e.op == BinOp.STEP) progKind(a.t) ?: fail("step on ${a.t}") else rangeKind(a.t, b.t)
+    val k = if (e.op == BinOp.STEP) progKind(a.t) ?: fail("step on ${a.t}") else if (isObject && a.t == b.t) "O" else rangeKind(a.t, b.t)
+    if (k == "O" && e.op != BinOp.RANGE) fail("'${if (e.op == BinOp.UNTIL) "until" else "downTo"}' on ${a.t} is not supported")
     val fn = "kt_" + when (e.op) { BinOp.RANGE -> "rangeTo"; BinOp.UNTIL -> "until"; BinOp.DOWN_TO -> "downTo"; BinOp.STEP -> "step"; else -> error("internal: range operator ${e.op}") } + k
     return withTemps(listOf(a, b)) { (x, y) -> genNamedCall(fn, CallE(NameE(fn), emptyList(), listOf(x, y), null)) }
 }
 
+private fun NativeBackend.hasRangeTo(t: Ty): Boolean =
+    hasMember(t, "rangeTo") || extFuns["rangeTo"].orEmpty().any { extMatches(t, it.params[0].type, it.typeParams) }
+
 /** `x in r`: range literals compare against their bounds directly; other values call `contains`. */
 internal fun NativeBackend.inRange(xe: E, re: E): Val {
-    if (re is BinE && re.op in setOf(BinOp.RANGE, BinOp.UNTIL, BinOp.DOWN_TO)) {
+    if (re is BinE && re.op in setOf(BinOp.RANGE, BinOp.UNTIL, BinOp.DOWN_TO) && probeType(re.l).let { it != Ty.Str && it !is Ty.Cls && it !is Ty.Iface }) {
         val x = genExpr(xe); val lo = genExpr(re.l); val hi = genExpr(re.r)
         val k = rangeKind(lo.t, hi.t)
-        val t0 = when (k) { "C" -> Ty.I32; "L" -> Ty.I64; "U" -> Ty.U32; "UL" -> Ty.U64; else -> if (x.t == Ty.I64) Ty.I64 else Ty.I32 }
+        if (k == "O" && (x.t != lo.t || re.op != BinOp.RANGE)) fail("'in' of ${x.t} and a range of ${lo.t} is not supported")
+        val t0 = when (k) { "O" -> x.t; "C" -> Ty.I32; "L" -> Ty.I64; "U" -> Ty.U32; "UL" -> Ty.U64; else -> if (x.t == Ty.I64) Ty.I64 else Ty.I32 }
         // A wider value is compared in its own type (`x: ULong in UInt.MIN_VALUE..UInt.MAX_VALUE`).
         val t = if (k != "C" && x.t.isInt && x.t.rank > t0.rank && x.t.isUnsigned == t0.isUnsigned) x.t else t0
         val c = { v: Val -> if (v.t == Ty.Char) Val(v.v, Ty.I32) else coerce(v, t) }

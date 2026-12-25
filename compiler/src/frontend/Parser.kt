@@ -2807,7 +2807,8 @@ class Parser(toks: List<Tok>) {
         // The entry of a map used as a value (see mapLoop).
         for (n in listOf("Map.Entry", "MutableMap.MutableEntry"))
             genericAliases[n] = listOf("K", "V") to TypeRef("MapEntry__", listOf("K", "V").map { TypeRef(it, emptyList(), false) }, false)
-        genericAliases["MutableIterator"] = listOf("T") to TypeRef("Iterator", listOf(TypeRef("T", emptyList(), false)), false)
+        for ((alias, type) in listOf("MutableIterator" to "Iterator", "ClosedFloatingPointRange" to "ClosedRange"))
+            genericAliases[alias] = listOf("T") to TypeRef(type, listOf(TypeRef("T", emptyList(), false)), false)
         val save = p
         var depth = 0
         while (peek().k != K.EOF) {

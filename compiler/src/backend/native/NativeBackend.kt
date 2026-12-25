@@ -5751,6 +5751,7 @@ class NativeBackend(internal val prog: Program, internal val genericClasses: Map
     }
 
     internal fun compare(op: BinOp, a0: Val, b0: Val): Val {
+        if (op == BinOp.EQ || op == BinOp.NE) needRangeEquality(a0.t)
         // Operands typed by a supertype compare with the equality of their dynamic types.
         fun dynamic(v: Val, other: Val) = if ((op == BinOp.EQ || op == BinOp.NE) && v.v != "null" && other.v != "null" && overriddenBelow(v.t, "equals")) Val(v.v, Ty.Iface("Any"), v.owned) else v
         val a = dynamic(a0, b0); val b = dynamic(b0, a0)

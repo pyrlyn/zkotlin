@@ -8,7 +8,7 @@ val LIBRARY_TYPE_NAMES = PRELUDE_EXCEPTIONS + setOf(
     "Int", "Long", "Short", "Byte", "Char", "Boolean", "Double", "Float", "UInt", "ULong", "UShort", "UByte", "String", "Unit", "Any", "Nothing", "Number",
     "Array", "List", "MutableList", "ArrayList", "Set", "MutableSet", "HashSet", "LinkedHashSet", "Map", "MutableMap", "HashMap", "LinkedHashMap",
     "Collection", "Iterable", "Iterator", "Sequence", "ArrayDeque", "Pair", "Triple", "Result", "Lazy", "Comparable", "Comparator", "CharSequence",
-    "StringBuilder", "Regex", "MatchResult", "Random", "IntRange", "LongRange", "CharRange", "IndexedValue", "Entry",
+    "StringBuilder", "Regex", "MatchResult", "Random", "IntRange", "LongRange", "CharRange", "ClosedRange", "IndexedValue", "Entry",
     "Job", "Deferred", "Channel", "Flow", "Mutex", "Semaphore",
 )
 
