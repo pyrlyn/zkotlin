@@ -106,8 +106,22 @@ private fun NativeBackend.probeBlock(b: Block): Ty? {
 internal fun NativeBackend.tailOf(b: Block?): E? = (b?.stmts?.lastOrNull() as? ExprS)?.e
 
 /** Wraps [v] in a suspend lambda forwarding its arguments (the value is held in a scope local). */
-internal fun NativeBackend.suspendConvert(v: Val, t: Ty.Iface): Val {
-    val sig = fnSig(v.t)!!
+internal fun NativeBackend.suspendConvert(v: Val, t: Ty.Iface): Val = wrapFunction(v, t, fnSig(v.t)!!, true)
+
+/** The function value [v] as one of the type [t] with the signature [sig]; null stays null. */
+internal fun NativeBackend.convertFunction(v: Val, t: Ty.Iface, sig: FunSig): Val = withTemps(listOf(v)) { (x) ->
+    val f = genExpr(x)
+    val from = cur; val some = label("fn.some"); val end = label("fn.end")
+    condBr(emitT("icmp eq ptr ${f.v}, null"), end, some)
+    startBlock(some)
+    val r = consume(wrapFunction(f, t, sig, isSuspFnName(t.name)))
+    val someEnd = cur
+    br(end); startBlock(end)
+    Val(emitT("phi ptr [ null, %$from ], [ ${r.v}, %$someEnd ]"), t, true)
+}
+
+/** A closure of the type [t] with the signature [sig] that calls the function value [v]. */
+private fun NativeBackend.wrapFunction(v: Val, t: Ty.Iface, sig: FunSig, susp: Boolean): Val {
     val tmp = "\$sconv${suspConvN++}"
     val l = declare(tmp, v.t, false, true)
     emit("store ptr ${consume(v).v}, ptr ${l.slot}")
@@ -115,7 +129,7 @@ internal fun NativeBackend.suspendConvert(v: Val, t: Ty.Iface): Val {
     val call = CallE(NameE(tmp, line = line), emptyList(), ps.map { NameE(it, line = line) }, null, line = line)
     // Cached per function and site: a restart of the function's generation must reuse the same lambda class.
     val lam = SuspConvLambdas.map.getOrPut("$curFunKey|$tmp|${v.t}|$t") { LambdaE(Block(listOf(ExprS(call, line = line)), ps, emptyList()), line = line) }
-    val r = genLambda(lam, sig.params, sig.ret, false, susp = true)
+    val r = genLambda(lam, sig.params, sig.ret, false, susp = susp)
     return if (r.t == t) r else Val(r.v, t, r.owned)
 }
 

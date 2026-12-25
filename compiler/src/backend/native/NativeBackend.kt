@@ -312,13 +312,18 @@ class NativeBackend(internal val prog: Program, internal val genericClasses: Map
         // Interface upcast: dispatch goes through global method slots, so the object is reused as is.
         if (v.t is Ty.Iface && t is Ty.Iface && ifaceDecls[v.t.name]?.supers?.contains(t.name) == true) return Val(v.v, t, v.owned)
         if (v.t is Ty.Cls && t is Ty.Cls && t.name in classes.getValue(v.t.name).ancestors) return Val(v.v, t, v.owned)
-        // A function value taking supertypes where subtypes are passed (`Buildee.() -> Unit` as `Anon.() -> Unit`):
-        // `invoke` dispatches by name and objects upcast as is, so the closure is reused.
+        // A function value taking supertypes where subtypes are passed (`Buildee.() -> Unit` as `Anon.() -> Unit`) or giving
+        // a subtype: `invoke` dispatches by name and objects upcast as is, so the closure is reused.
         val fs = fnSig(v.t); val ts = fnSig(t)
+        // `String::length` as `(String) -> Any`: the reference is an object that implements its function type.
+        if (fs == null && ts != null && v.t is Ty.Cls) classes.getValue(v.t.name).supers.firstOrNull { fnSig(Ty.Iface(it)) != null }?.let { return coerce(Val(v.v, Ty.Iface(it), v.owned), t) }
         if (fs != null && ts != null && isRecvFn(v.t) == isRecvFn(t) && isSuspFnName((v.t as Ty.Iface).name) == isSuspFnName((t as Ty.Iface).name) &&
-            fs.params.size == ts.params.size && fs.ret == ts.ret &&
-            fs.params.indices.all { i -> fs.params[i] == ts.params[i] || (ts.params[i].llvm == "ptr" && fs.params[i].llvm == "ptr" && fits(ts.params[i], fs.params[i])) })
-            return Val(v.v, t, v.owned)
+            fs.params.size == ts.params.size) {
+            if (elemUpcast(fs.ret, ts.ret) && fs.params.indices.all { elemUpcast(ts.params[it], fs.params[it]) }) return Val(v.v, t, v.owned)
+            // `() -> Int` as `() -> Any`: the values are stored differently, so another closure converts them.
+            fun converts(a: Ty, b: Ty) = elemUpcast(a, b) || b == Ty.NBox(a) || fits(a, b) && a != Ty.Unit
+            if (converts(fs.ret, ts.ret) && fs.params.indices.all { converts(ts.params[it], fs.params[it]) }) return convertFunction(v, t, ts)
+        }
         fail("type mismatch: expected $t, found ${v.t}")
     }
 
