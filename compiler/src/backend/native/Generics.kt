@@ -68,6 +68,7 @@ fun compileGenerics(p00: Program): String {
     fun fixSupers(c: ClassD): ClassD = if (c.superTypeArgs.keys.all { isFnSuper(it) }) c else
         ClassD(c.name, c.fields, c.supers.map { s -> if (isFnSuper(s)) s else c.superTypeArgs[s]?.let { ensure(s, it) } ?: s }, c.methods, c.line, c.ctorParams,
             c.inits, c.superArgs, c.typeParams, c.enumEntries, c.isValue, c.superTypeArgs.filterKeys { isFnSuper(it) })
+    val virtual = LinkedHashMap<String, NeedVirtual>(); val virtualFuns = HashMap<String, FunD>()
     /** Adds what one generation pass found missing; the pass is then redone with it. */
     fun addNeed(x: Exception, batch: Boolean = false) {
         when (x) {
@@ -92,6 +93,10 @@ fun compileGenerics(p00: Program): String {
                 origin[m] = x.name to x.args
                 inst[m] = instance(cd, x.args, m)
             }
+            is NeedVirtual -> {
+                if (virtual.size >= 1000) throw CompileError("too many instances of generic methods (recursive generic type?)")
+                if (virtual.put(x.type + "." + virtualInstance(x.method, x.args), x) != null) throw CompileError("internal: instance of ${x.type}.${x.method} requested twice")
+            }
             is NonLocalReturn -> {}
             is SuspendingLambda -> x.cls?.let { extraClasses.remove(it) }
             else -> throw x
@@ -110,14 +115,14 @@ fun compileGenerics(p00: Program): String {
             val sa = IfaceSuperArgs.map[d.name] ?: return@map d
             InterfaceD(d.name, d.methods, d.line, d.typeParams, d.supers.map { s -> sa[s]?.let { ensure(s, it) } ?: s })
         }
-        val prog = Program(withAnyDispatch(p0.funs, inst.values), cls, plainIfaces + ifaceInst.values + extraIfaces.values, p0.globals, p0.companions)
+        val prog = withVirtualInstances(Program(withAnyDispatch(p0.funs, inst.values), cls, plainIfaces + ifaceInst.values + extraIfaces.values, p0.globals, p0.companions), virtual.values, virtualFuns)
         try {
             return NativeBackend(prog, generic, origin, genericIfaces).generate()
         } catch (n: NeedBatch) {
             // Closure classes found while instances were missing may have been typed against placeholders: when
             // the batch has instances or interfaces, only those are added and the lambdas are rediscovered. A lambda
             // found to suspend is recorded only once, so its plain class goes now or the next pass fails on it.
-            val types = n.needs.filter { it is NeedInstance || it is NeedIface }
+            val types = n.needs.filter { it is NeedInstance || it is NeedIface || it is NeedVirtual }
             for (x in if (types.isEmpty()) n.needs else types + n.needs.filter { it is SuspendingLambda }) addNeed(x, batch = true)
         } catch (n: NeedClass) {
             addNeed(n)
@@ -125,8 +130,41 @@ fun compileGenerics(p00: Program): String {
             addNeed(n)
         } catch (n: NeedInstance) {
             addNeed(n)
+        } catch (n: NeedVirtual) {
+            addNeed(n)
         }
     }
+}
+
+/** Name of the method that the overridable generic method [method] has for the type arguments [args]. */
+fun virtualInstance(method: String, args: List<TypeRef>): String = mangle("$method\$\$v", args)
+
+/**
+ * [p] with a method for every use in [uses] of an overridable generic method (`fun <R> accept(v: Visitor<R>): R`), in all
+ * classes and interfaces that declare or override it. They are called through the vtable like any other method.
+ * [made] has the methods of earlier passes: a lambda in a new copy of one would be another lambda.
+ */
+private fun withVirtualInstances(p: Program, uses: Collection<NeedVirtual>, made: HashMap<String, FunD>): Program {
+    if (uses.isEmpty()) return p
+    val supers = p.classes.associate { it.name to it.supers } + p.ifaces.associate { it.name to it.supers }
+    val methods = p.classes.associate { it.name to it.methods } + p.ifaces.associate { it.name to it.methods }
+    fun closure(n: String, out: HashSet<String> = HashSet()): Set<String> { if (out.add(n)) supers[n]?.forEach { closure(it, out) }; return out }
+    val added = HashMap<String, ArrayList<FunD>>()
+    for (u in uses) {
+        fun declared(n: String) = methods[n].orEmpty().firstOrNull { it.name == u.method && it.typeParams.size == u.args.size }
+        val declaring = closure(u.type).filter { declared(it) != null }
+        for (n in methods.keys) {
+            val f = declared(n) ?: continue
+            val name = virtualInstance(u.method, u.args)
+            if (closure(n).none { it in declaring } || added[n].orEmpty().any { it.name == name }) continue
+            added.getOrPut(n) { ArrayList() }.add(made.getOrPut("$n.$name") {
+                val g = Subst(f.typeParams.zip(u.args).toMap()).fn(f)
+                FunD(name, g.params, g.ret, g.body, g.exprBody, g.line, recv = g.recv, isSuspend = g.isSuspend)
+            })
+        }
+    }
+    return Program(p.funs, p.classes.map { c -> added[c.name]?.let { ClassD(c.name, c.fields, c.supers, c.methods + it, c.line, c.ctorParams, c.inits, c.superArgs, c.typeParams, c.enumEntries, c.isValue, c.superTypeArgs) } ?: c },
+        p.ifaces.map { d -> added[d.name]?.let { InterfaceD(d.name, d.methods + it, d.line, d.typeParams, d.supers) } ?: d }, p.globals, p.companions)
 }
 
 /**

@@ -75,6 +75,8 @@ class NeedInstance(val name: String, val args: List<TypeRef>) : Exception()
 class NeedClass(val cd: ClassD) : Exception()
 /** Code needs a function-type interface `$Fn<params..., ret>`; [compileGenerics] adds it and retries. */
 class NeedIface(val d: InterfaceD) : Exception()
+/** Code calls the overridable generic method [method] of [type] with type arguments [args]; [compileGenerics] adds a method for them. */
+class NeedVirtual(val type: String, val method: String, val args: List<TypeRef>) : Exception()
 /**
  * Several of the above found in one generation pass: a lambda whose closure class is missing is recorded and replaced
  * by a placeholder value, so the pass goes on and collects the other missing classes instead of restarting per lambda.

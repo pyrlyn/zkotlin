@@ -432,7 +432,7 @@ class NativeBackend(internal val prog: Program, internal val genericClasses: Map
         val ir = try { generatePass() } catch (e: Exception) {
             // With placeholders in play a later error may be an artifact of them: the next pass decides.
             if (missing.isEmpty() || e is NeedBatch) throw e
-            throw NeedBatch(missing.values.toList() + listOfNotNull(e.takeIf { it is NeedClass || it is NeedInstance || it is NeedIface }))
+            throw NeedBatch(missing.values.toList() + listOfNotNull(e.takeIf { it is NeedClass || it is NeedInstance || it is NeedIface || it is NeedVirtual }))
         }
         if (missing.isNotEmpty()) throw NeedBatch(missing.values.toList())
         return ir
@@ -444,8 +444,8 @@ class NativeBackend(internal val prog: Program, internal val genericClasses: Map
         for (i in prog.ifaces) ifaces[i.name] = IfaceInfo(i.name, emptyMap())
         for (i in prog.ifaces) {
             line = i.line
-            ifaces[i.name] = IfaceInfo(i.name, i.methods.associate { m -> m.name to FunSig(m.name, m.params.map { resolve(it.type) }, m.ret?.let { resolveRet(it) } ?: Ty.Unit, (m.name == "invoke" && isSuspFnName(i.name)) || m.isSuspend) })
-            for (m in i.methods) if (m.name !in slots) slots.add(m.name)
+            ifaces[i.name] = IfaceInfo(i.name, i.methods.filter { it.typeParams.isEmpty() }.associate { m -> m.name to FunSig(m.name, m.params.map { resolve(it.type) }, m.ret?.let { resolveRet(it) } ?: Ty.Unit, (m.name == "invoke" && isSuspFnName(i.name)) || m.isSuspend) })
+            for (m in i.methods) if (m.typeParams.isEmpty() && m.name !in slots) slots.add(m.name)
         }
         for (c in classOrder) {
             line = c.line
@@ -470,14 +470,7 @@ class NativeBackend(internal val prog: Program, internal val genericClasses: Map
         for (c in classOrder) {
             for (m in c.methods) {
                 line = m.line
-                if (m.typeParams.isNotEmpty()) {
-                    // Instances of a generic method are called directly, never through a vtable: that is only right
-                    // while no other class of the hierarchy declares the method.
-                    val overridable = (m.body == null && m.exprBody == null) || classOrder.any { d -> d !== c && d.methods.any { it.name == m.name } &&
-                        (d.name in classes.getValue(c.name).ancestors || c.name in classes.getValue(d.name).ancestors) }
-                    if (overridable) fail("overriding generic method '${m.name}' is not supported")
-                    continue
-                }
+                if (m.typeParams.isNotEmpty()) continue
                 // The body of an override of a method returning a primitive can only have that type.
                 val inherited = c.superClass?.let { methodSigs["$it.${m.name}"]?.ret }?.takeIf { it.isNum || it == Ty.I1 || it == Ty.Char || it == Ty.Str }
                 if (m.ret == null && m.exprBody != null && inherited == null) { inferPending.add(m to c); continue }
@@ -736,7 +729,8 @@ class NativeBackend(internal val prog: Program, internal val genericClasses: Map
                 when {
                     m.endsWith(NARROW) -> c.impl[base]?.takeIf { "$it.$base" in methodSigs }?.let { "ptr @m.$it.$base" } ?: "ptr null"
                     "${c.name}.$m" in bridged -> "ptr @br.${c.name}.$m"
-                    else -> c.impl[m]?.let { "ptr @m.$it.$m" } ?: "ptr null"
+                    // A generic method has the name of a method of another interface: only its instances have code.
+                    else -> c.impl[m]?.takeIf { c.methods.getValue(m).typeParams.isEmpty() }?.let { "ptr @m.$it.$m" } ?: "ptr null"
                 }
             }
         globals.append("@vt.${c.name} = internal constant [${vt.size} x ptr] [${vt.joinToString(", ")}]\n")
@@ -2881,8 +2875,8 @@ class NativeBackend(internal val prog: Program, internal val genericClasses: Map
     internal fun superCall(n0: String, e: CallE): Val {
         val sci = superOf()
         val n = methodName(Ty.Cls(sci.name), n0, e)
-        if (sci.methods[n]?.typeParams?.isNotEmpty() == true) fail("super calls to generic methods are not supported")
         val impl = sci.impl[n] ?: fail("abstract method ${sci.name}.$n() cannot be called via super")
+        sci.methods[n]?.takeIf { it.typeParams.isNotEmpty() }?.let { return genGenericCall(it, e, classes.getValue(impl), genExpr(NameE("this", line = line))) }
         val sig = methodSigs["${sci.name}.$n"] ?: fail("unknown method ${sci.name}.$n()")
         val ps = methodParams(sci, n)
         val e2 = if (ps != null && (e.args.any { it is NamedE } || allArgs(e).size < ps.size || ps.any { it.vararg })) normalize(ps, e, NameE("this", line = line), sci) else e
@@ -3786,8 +3780,17 @@ class NativeBackend(internal val prog: Program, internal val genericClasses: Map
         return genLambda(a, ps, res(pt.args.last())?.let { if (it == Ty.UnitV) Ty.Unit else it }, kind == "\$FnR", susp = kind != pt.name)
     }
 
-    internal fun genGenericCall(f: FunD, e: CallE, cls: ClassInfo? = null, recv: Val? = null): Val {
-        suspendingCopy(f, e)?.let { return genGenericCall(it, e, cls, recv) }
+    /**
+     * Is the generic method [n] of [c] called through the vtable? Its instances are called directly while no other class
+     * or interface of the hierarchy declares it.
+     */
+    private fun overridable(c: ClassInfo, n: String): Boolean = c.impl[n] == null || classOrder.any { d ->
+        d.name != c.impl[n] && d.methods.any { it.name == n && it.typeParams.isNotEmpty() } && (d.name in c.ancestors || c.name in classes.getValue(d.name).ancestors) } ||
+        c.supers.any { s -> ifaceDecls[s]?.methods.orEmpty().any { it.name == n && it.typeParams.isNotEmpty() } }
+
+    /** Calls the generic function or method [f]; [virtual] is the type of [recv] if a subclass may override it. */
+    internal fun genGenericCall(f: FunD, e: CallE, cls: ClassInfo? = null, recv: Val? = null, virtual: Ty? = null): Val {
+        if (virtual == null) suspendingCopy(f, e)?.let { return genGenericCall(it, e, cls, recv) }
         if (f.params.size != allArgs(e).size) fail("${f.name} expects ${f.params.size} arguments")
         val env = LinkedHashMap<String, Ty>()
         if (e.typeArgs.isNotEmpty()) {
@@ -3880,6 +3883,14 @@ class NativeBackend(internal val prog: Program, internal val genericClasses: Map
         bindExpectedRet(f, e, env)
         for (tp in f.typeParams) if (tp !in env) fail("cannot infer type parameter $tp of ${f.name}; pass it explicitly")
         val bound = f.typeParams.associateWith { env.getValue(it) }
+        if (virtual != null) {
+            val args = f.typeParams.map { tyRef(bound.getValue(it)) }
+            val n = virtualInstance(f.name, args); val t = virtual.toString()
+            val ii = (virtual as? Ty.Iface)?.let { ifaces.getValue(it.name) }
+            val sig = (if (ii != null) ii.methods[n] else methodSigs["$t.$n"]) ?: throw NeedVirtual(t, f.name, args)
+            val vals = raw.mapIndexed { i, v -> coerce(v, sig.params[i]) }
+            return if (ii != null) callIface(recv!!, ii, n, sig, vals) else callMethod(recv!!, classes.getValue(t), n, sig, vals)
+        }
         val sym = "\"${if (cls != null) "m.${cls.name}." else "k."}${f.name}<${f.typeParams.joinToString(",") { bound.getValue(it).toString() }}>\""
         val inst = instances[sym] ?: run {
             val saved = tenv; tenv = bound
@@ -4506,7 +4517,8 @@ class NativeBackend(internal val prog: Program, internal val genericClasses: Map
 
     internal fun hasMember(t: Ty, n: String): Boolean = when (t) {
         is Ty.Cls -> classes.getValue(t.name).let { n in it.methods || it.index(n) >= 0 }
-        is Ty.Iface -> ifaces[t.name]?.methods?.containsKey(n) == true
+        // Generic methods are only in the declaration: [IfaceInfo] has their instances.
+        is Ty.Iface -> ifaces[t.name]?.methods?.containsKey(n) == true || ifaceDecls[t.name]?.methods?.any { it.name == n } == true
         else -> false
     }
 
@@ -5180,12 +5192,17 @@ class NativeBackend(internal val prog: Program, internal val genericClasses: Map
 
     internal fun callMethod0(r: Val, ci: ClassInfo, n: String, e: CallE): Val {
         ci.methods[n]?.takeIf { it.typeParams.isNotEmpty() }?.let { f ->
+            if (overridable(ci, n)) return genGenericCall(f, e, recv = r, virtual = Ty.Cls(ci.name))
             val impl = ci.impl[n] ?: fail("abstract method ${ci.name}.$n() cannot be called")
             return genGenericCall(f, e, classes.getValue(impl), r)
         }
         val sig = methodSigs["${ci.name}.$n"] ?: fail("unknown method ${ci.name}.$n()")
         if (ci.name !in poly) ci.impl[n]?.let { impl -> classDecls[impl]?.methods?.firstOrNull { it.name == n }?.let { suspendingCopy(it, e) }?.let { return genGenericCall(it, e, classes.getValue(impl), r) } }
-        val args = methodArgs(sig, e, r)
+        return callMethod(r, ci, n, sig, methodArgs(sig, e, r))
+    }
+
+    /** Calls the method [n] of [ci] with evaluated arguments. */
+    private fun callMethod(r: Val, ci: ClassInfo, n: String, sig: FunSig, args: List<Val>): Val {
         if (ci.name in poly) callNothingImpls(r, Ty.Cls(ci.name), n, sig, args)
         if (ci.name in poly && compilationContext.clrObjects) {
             val targets = subclassesOf(ci.name).mapNotNull { sub -> classes[sub]?.impl?.get(n)?.let { clrObjectId(sub) to "m.$it.$n" } }
@@ -5221,11 +5238,16 @@ class NativeBackend(internal val prog: Program, internal val genericClasses: Map
     internal fun callIface(r: Val, ii: IfaceInfo, n0: String, e0: CallE): Val {
         // A property reference (`A::x`, `a::x`) is a function value; `get(...)` on it reads the property like `invoke`.
         val n = if (n0 == "get" && ii.name.startsWith("\$Fn") && "get" !in ii.methods) "invoke" else methodName(Ty.Iface(ii.name), n0, e0)
-        val sig = ii.methods[n] ?: fail("unknown method ${ii.name}.$n()")
         val idecl = ifaceDecls[ii.name]?.methods?.firstOrNull { it.name == n }
         val e1 = withCtx(idecl?.params, e0) ?: e0
         val e = idecl?.let { normalize(it.params, e1, typeParams = it.typeParams) } ?: e1
-        val args = methodArgs(sig, e, r)
+        if (idecl != null && idecl.typeParams.isNotEmpty()) return genGenericCall(idecl, e, recv = r, virtual = Ty.Iface(ii.name))
+        val sig = ii.methods[n] ?: fail("unknown method ${ii.name}.$n()")
+        return callIface(r, ii, n, sig, methodArgs(sig, e, r))
+    }
+
+    /** Calls the method [n] of [ii] with evaluated arguments. */
+    private fun callIface(r: Val, ii: IfaceInfo, n: String, sig: FunSig, args: List<Val>): Val {
         callNothingImpls(r, Ty.Iface(ii.name), n, sig, args)
         if (compilationContext.clrObjects) {
             val targets = classes.values.mapNotNull { c ->

@@ -1351,7 +1351,7 @@ class Parser(toks: List<Tok>) {
             for ((s, recvName) in delegs) {
                 val iface = ifaces.firstOrNull { it.name == s } ?: fail("only interfaces can be delegated with 'by'")
                 val targs = c.superTypeArgs[s].orEmpty()
-                val tmap = iface.typeParams.zip(targs).toMap()
+                val tmap = HashMap(iface.typeParams.zip(targs).toMap())
                 fun st(t: TypeRef): TypeRef = tmap[t.name]?.let { r -> if (t.nullable && !r.nullable) TypeRef(r.name, r.args, true) else r }
                     ?: TypeRef(t.name, t.args.map { st(it) }, t.nullable)
                 if (iface.typeParams.isNotEmpty() && targs.size != iface.typeParams.size) fail("delegated generic interface needs type arguments")
@@ -1362,13 +1362,16 @@ class Parser(toks: List<Tok>) {
                     // inherited field.
                     if (c.methods.any { it.name == m.name && (it.body != null || it.exprBody != null) } || m.name in ownAdded || m.name in delegated) continue
                     add.removeAll { it.name == m.name }; delegated.add(m.name)
-                    if (m.typeParams.isNotEmpty()) fail("delegating generic interface methods is not supported")
+                    // The method's type parameters get names that are not the class's own.
+                    val tps = m.typeParams.map { "$it\$by" }
+                    m.typeParams.zip(tps).forEach { (o, n) -> tmap[o] = TypeRef(n, emptyList(), false) }
                     val ps = m.params.map { Param(it.name, st(it.type), it.default, it.vararg, it.ctx) }
                     if (m.params.any { it.vararg }) fail("delegating vararg methods is not supported")
                     val body: E = if (m.name.startsWith("\$prop\$") && m.params.isEmpty()) MemberE(recv, m.name.removePrefix("\$prop\$"), false)
-                        else CallE(MemberE(recv, m.name, false), emptyList(), ps.map { NameE(it.name) }, null)
+                        else CallE(MemberE(recv, m.name, false), tps.map { TypeRef(it, emptyList(), false) }, ps.map { NameE(it.name) }, null)
                     body.line = c.line
-                    add.add(FunD(m.name, ps, st(m.ret ?: TypeRef("Unit", emptyList(), false)), null, body, c.line, isSuspend = m.isSuspend))
+                    add.add(FunD(m.name, ps, st(m.ret ?: TypeRef("Unit", emptyList(), false)), null, body, c.line, tps, isSuspend = m.isSuspend))
+                    m.typeParams.forEach { o -> val i = iface.typeParams.indexOf(o); if (i >= 0) tmap[o] = targs[i] else tmap.remove(o) }
                 }
             }
             val chainSupers = ch.flatMap { it.supers }.distinct()
