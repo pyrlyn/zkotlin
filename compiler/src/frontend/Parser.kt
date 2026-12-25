@@ -13,6 +13,7 @@ private val NO_TRAILING = setOf("try", "do", "else", "finally", "init", "object"
 
 /** Types no other type is a subtype of: a value of one is never passed to a parameter of another. */
 private val FINAL_TYPES = setOf("Int", "Long", "Short", "Byte", "UInt", "ULong", "UShort", "UByte", "Double", "Float", "Boolean", "Char", "String", "IntRange", "LongRange", "CharRange")
+private val VISIBILITIES = setOf("private", "protected", "internal", "public")
 private val MEMBER_MODS = setOf("override", "open", "public", "private", "protected", "internal", "final", "abstract", "const", "operator", "infix", "sealed", "lateinit", "tailrec", "suspend")
 
 internal fun isOpTok(x: Tok, vararg ss: String) = x.k == K.OP && x.s in ss
@@ -151,7 +152,7 @@ class Parser(toks: List<Tok>) {
     private fun setterNoField(n: String, ty: TypeRef): FunD? {
         val save = p
         skipNL()
-        if (peek().k == K.ID && peek().s in setOf("private", "protected", "internal", "public") && t[p + 1].k == K.ID && t[p + 1].s == "set") p++
+        if (peek().k == K.ID && peek().s in VISIBILITIES && t[p + 1].k == K.ID && t[p + 1].s == "set") p++
         if (!(isId("set") && t[p + 1].k == K.OP && t[p + 1].s == "(")) { p = save; return null }
         val line = next().line
         expectOp("("); val pn = ident(); if (isOp(":")) { next(); type() }; expectOp(")")
@@ -195,7 +196,7 @@ class Parser(toks: List<Tok>) {
         while (true) {
             val at = p
             skipNL()
-            while (peek().k == K.ID && peek().s in setOf("private", "protected", "internal", "public") && t[p + 1].k == K.ID && t[p + 1].s in setOf("get", "set")) p++
+            while (peek().k == K.ID && peek().s in VISIBILITIES && t[p + 1].k == K.ID && t[p + 1].s in setOf("get", "set")) p++
             if (get == null && isId("get") && t[p + 1].k == K.OP && t[p + 1].s == "(") { get = getter("\$prop\$$n", ty, emptyList(), null); continue }
             if (set == null && isId("set") && t[p + 1].k == K.OP && t[p + 1].s == "(") {
                 val line = next().line; next()
@@ -222,6 +223,13 @@ class Parser(toks: List<Tok>) {
         return bf to listOfNotNull(g, st)
     }
     private var sub0: Subst? = null
+
+    /** `private set` after a delegated property: visibility only. */
+    private fun bareSetter() {
+        val at = p
+        skipNL()
+        if (peek().k == K.ID && peek().s in VISIBILITIES && t[p + 1].k == K.ID && t[p + 1].s == "set") p += 2 else p = at
+    }
 
     /**
      * Top-level computed property `val x: T get() = ...` / `var x: T get() ... set(v) ...` (no backing field, possibly
@@ -334,7 +342,7 @@ class Parser(toks: List<Tok>) {
         while (true) {
             val at = p
             skipNL()
-            while (peek().k == K.ID && peek().s in setOf("private", "protected", "internal", "public") && t[p + 1].k == K.ID && t[p + 1].s in setOf("get", "set")) p++
+            while (peek().k == K.ID && peek().s in VISIBILITIES && t[p + 1].k == K.ID && t[p + 1].s in setOf("get", "set")) p++
             if (get == null && isId("get") && t[p + 1].k == K.OP && t[p + 1].s == "(") { get = getter("\$get\$$n", ty, emptyList(), null); continue }
             if (set == null && isVar && isId("set") && t[p + 1].k == K.OP && t[p + 1].s == "(") {
                 val sl = next().line; next()
@@ -1075,6 +1083,12 @@ class Parser(toks: List<Tok>) {
     }
 
     private fun members(props: MutableList<FieldD>? = null, inits: MutableList<Any>? = null, open: Boolean = true): List<FunD> {
+        // `this@f` and `return@f` of the lambdas around a class do not mean its own code.
+        val around = lambdas; lambdas = ArrayList()
+        try { return membersInside(props, inits, open) } finally { lambdas = around }
+    }
+
+    private fun membersInside(props: MutableList<FieldD>?, inits: MutableList<Any>?, open: Boolean): List<FunD> {
         val ms = ArrayList<FunD>()
         if (open) expectOp("{")
         nested(0) {
@@ -1104,7 +1118,7 @@ class Parser(toks: List<Tok>) {
                     val isVar = next().s == "var"
                     val n = ident()
                     val ty = if (isOp(":")) { next(); type() } else null
-                    if (isId("by")) { val (df, acc) = delegated(n, ty, isVar, NameE("this"), "\$prop\$$n", "\$set\$$n"); props.add(df); inits.add(df); ms.addAll(acc); continue }
+                    if (isId("by")) { val (df, acc) = delegated(n, ty, isVar, NameE("this"), "\$prop\$$n", "\$set\$$n"); bareSetter(); props.add(df); inits.add(df); ms.addAll(acc); continue }
                     // A computed property (no backing field): a getter, and for `var` an optional setter on the next line.
                     getter("\$prop\$$n", ty, emptyList(), null)?.let { g ->
                         ms.add(g)
@@ -2464,6 +2478,14 @@ class Parser(toks: List<Tok>) {
         return if (i >= 0 && t[i].k == K.ID) t[i].s else null
     }
 
+    /** `this@l` where [l] labels a lambda around the current token: its `this`, for a lambda inside it a local that holds it. */
+    private fun lambdaThis(l: String): String? {
+        if (l in enclosing) return null
+        val lambda = lambdas.lastOrNull { it.label == l } ?: return null
+        if (lambda === lambdas.last()) return "this"
+        return lambda.receiver ?: "\$this\$$l${lambdas.indexOf(lambda)}".also { lambda.receiver = it }
+    }
+
     /** `l@ {` at the current token. */
     private fun labeledLambda(): Boolean = t[p].k == K.ID && t[p + 1].k == K.OP && t[p + 1].s == "@" && t[p + 2].k == K.OP && t[p + 2].s == "{"
 
@@ -2981,7 +3003,8 @@ class Parser(toks: List<Tok>) {
             ss
         } } finally { pendingDecls = outerDecls; localDelegs = outerDelegs; bodyLevel--; if (lambda) lambdaDepth--; if (returns != null) lambdas.removeAt(lambdas.size - 1) }
         expectOp("}")
-        val b = Block(if (returns?.used == true) returns.lower(stmts) else stmts, params, ptypes)
+        val receiver = returns?.receiver?.let { VarS(it, false, null, NameE("this", line = t[p - 1].line), line = t[p - 1].line) }
+        val b = Block(listOfNotNull(receiver) + if (returns?.used == true) returns.lower(stmts) else stmts, params, ptypes)
         return if (delegs.isEmpty()) b else delegLocals(b, delegs)
     }
 
@@ -3422,6 +3445,8 @@ class Parser(toks: List<Tok>) {
         val parser = Parser(Lexer(part.code, part.line).lex())
         parser.userInfix.addAll(userInfix)
         parser.depth[0] = 1
+        // What `this@C` and `return@f` mean there.
+        parser.curClass = curClass; parser.curFun = curFun; parser.lambdas = lambdas; parser.enclosing.addAll(enclosing)
         val expression = parser.expr()
         if (parser.peek().k != K.EOF) parser.fail("unexpected token in string template")
         return expression
@@ -3475,7 +3500,7 @@ class Parser(toks: List<Tok>) {
                     WhenE(null, listOf(WhenBranch(null, Block(listOf(j)))), line = tk.line)
                 }
                 // `this@C` in class C: the class instance even inside receiver lambdas (NativeBackend's `$self`).
-                "this" -> if (t[p].k == K.OP && t[p].s == "@" && t[p + 1].k == K.ID) { p++; val l = ident(); NameE(if (l == curClass) "\$self" else "this@$l") } else NameE("this")
+                "this" -> if (t[p].k == K.OP && t[p].s == "@" && t[p + 1].k == K.ID) { p++; val l = ident(); NameE(if (l == curClass) "\$self" else lambdaThis(l) ?: "this@$l") } else NameE("this")
                 // `super<I>.f()`: the supertype is part of the name (InterfaceSupers).
                 "super" -> if (isOp("<")) { next(); val s = type().name; expectOp(">"); NameE("super<$s") } else NameE("super")
                 else -> {

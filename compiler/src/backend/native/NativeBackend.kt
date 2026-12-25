@@ -4241,12 +4241,15 @@ class NativeBackend(internal val prog: Program, internal val genericClasses: Map
         /** Names read in the body (also `this.p`): extension properties used there. */
         val names = HashSet<String>()
         var stF: (S) -> Unit = {}
+        /** The locals that hold the receiver (`this@buildList` in a lambda inside the builder's). */
+        val receivers = hashSetOf("this")
+        fun isThis(e: E) = e is NameE && e.n in receivers
         fun ex(e: E?) {
             when (e) {
                 null -> {}
                 // Nested plain lambdas (`execute { yield(arg) }`) still see the builder's receiver.
                 is CallE -> { if (e.callee is NameE) calls.add(e.also { lamsOf[it] = lams })
-                    else if (e.callee is MemberE && !e.callee.safe && (e.callee.recv as? NameE)?.n == "this") calls.add(CallE(NameE(e.callee.n, line = e.line), e.typeArgs, e.args, null, line = e.line))
+                    else if (e.callee is MemberE && !e.callee.safe && isThis(e.callee.recv)) calls.add(CallE(NameE(e.callee.n, line = e.line), e.typeArgs, e.args, null, line = e.line).also { lamsOf[it] = lams })
                     if (e.callee !is NameE) ex(e.callee); e.args.forEach { ex(it) }
                     e.lambda?.let { b ->
                         val f = e.callee; val around = lams
@@ -4258,7 +4261,7 @@ class NativeBackend(internal val prog: Program, internal val genericClasses: Map
                 is NamedE -> ex(e.e)
                 is BinE -> { ex(e.l); ex(e.r) }
                 is UnE -> ex(e.e)
-                is MemberE -> { if ((e.recv as? NameE)?.n == "this") names.add(e.n); ex(e.recv) }
+                is MemberE -> { if (isThis(e.recv)) names.add(e.n); ex(e.recv) }
                 is NameE -> names.add(e.n)
                 is IfE -> { ex(e.cond); e.th.stmts.forEach { stF(it) }; e.el?.stmts?.forEach { stF(it) } }
                 is TryE -> { e.body.stmts.forEach { stF(it) }; e.catches.forEach { c -> c.body.stmts.forEach { stF(it) } }; e.fin?.stmts?.forEach { stF(it) } }
@@ -4276,6 +4279,7 @@ class NativeBackend(internal val prog: Program, internal val genericClasses: Map
             when (s) {
                 is ExprS -> ex(s.e)
                 is VarS -> {
+                    if (!s.isVar && isThis(s.init)) receivers.add(s.name)
                     locals[s.name] = s
                     typed.add(s.name to { s.type?.let { try { resolve(it) } catch (x: CompileError) { null } } ?: probeType(s.init) })
                     ex(s.init)
