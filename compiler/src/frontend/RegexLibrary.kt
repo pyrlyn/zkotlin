@@ -101,13 +101,13 @@ class KxNode(val op: Int, val a: Int, val b: Int, val mode: Int, val kids: Array
 class KxRegexParser(private val src: String, ignoreCase: Boolean, multiline: Boolean, dotAll: Boolean, comments: Boolean) {
     private var p = 0; private var fold = ignoreCase; private var lines = multiline; private var all = dotAll; private var spaced = comments
     var groups = 1; val names = HashMap<String, Int>(); val sets = ArrayList<KxCharSet>(); val code = ArrayList<Int>(); private var marks = 0
-    fun bad(message: String): IllegalArgumentException = IllegalArgumentException(message + " near index " + p + "\n" + src)
+    fun bad(message: String): String = message + " near index " + p + "\n" + src
     private fun leaf(op: Int, a: Int): KxNode = KxNode(op, a, 0, 0, ArrayList<KxNode>())
     private fun inner(op: Int, a: Int, b: Int, mode: Int, kid: KxNode): KxNode { val k = ArrayList<KxNode>(); k.add(kid); return KxNode(op, a, b, mode, k) }
     private fun more(): Boolean = p < src.length
     private fun at(s: String): Boolean { var k = 0; while (k < s.length) { if (p + k >= src.length || src[p + k] != s[k]) return false; k++ }; return true }
     private fun take(s: String): Boolean { if (!at(s)) return false; p += s.length; return true }
-    fun parse(): KxNode { val n = alternatives(); if (more()) throw bad("Unmatched closing ')'"); return n }
+    fun parse(): KxNode { val n = alternatives(); if (more()) throw IllegalArgumentException(bad("Unmatched closing ')'")); return n }
     private fun alternatives(): KxNode {
         val f = fold; val l = lines; val d = all; val x = spaced
         val alts = ArrayList<KxNode>(); alts.add(sequence())
@@ -141,8 +141,8 @@ class KxRegexParser(private val src: String, ignoreCase: Boolean, multiline: Boo
             else if (at("{")) {
                 p++; lo = number(); hi = lo
                 if (take(",")) hi = if (at("}")) -1 else number()
-                if (!take("}")) throw bad("Unclosed counted closure")
-                if (hi >= 0 && hi < lo) throw bad("Illegal repetition range")
+                if (!take("}")) throw IllegalArgumentException(bad("Unclosed counted closure"))
+                if (hi >= 0 && hi < lo) throw IllegalArgumentException(bad("Illegal repetition range"))
             } else return n
             val mode = if (take("?")) 1 else if (take("+")) 2 else 0
             n = inner(6, lo, hi, mode, n)
@@ -150,9 +150,9 @@ class KxRegexParser(private val src: String, ignoreCase: Boolean, multiline: Boo
         return n
     }
     private fun number(): Int {
-        if (!more() || src[p] < '0' || src[p] > '9') throw bad("Illegal repetition")
+        if (!more() || src[p] < '0' || src[p] > '9') throw IllegalArgumentException(bad("Illegal repetition"))
         var n = 0
-        while (more() && src[p] >= '0' && src[p] <= '9') { n = n * 10 + (src[p].code - 48); if (n > 100000) throw bad("Illegal repetition range"); p++ }
+        while (more() && src[p] >= '0' && src[p] <= '9') { n = n * 10 + (src[p].code - 48); if (n > 100000) throw IllegalArgumentException(bad("Illegal repetition range")); p++ }
         return n
     }
     private fun atom(): KxNode? {
@@ -161,8 +161,8 @@ class KxRegexParser(private val src: String, ignoreCase: Boolean, multiline: Boo
         if (take(".")) return leaf(if (all) 17 else 16, 0)
         if (take("^")) return leaf(if (lines) 9 else 8, 0)
         if (take("$")) return leaf(if (lines) 11 else 10, 0)
-        if (at("*") || at("+") || at("?")) throw bad("Dangling meta character '" + src[p] + "'")
-        if (at("{")) throw bad("Illegal repetition")
+        if (at("*") || at("+") || at("?")) throw IllegalArgumentException(bad("Dangling meta character '" + src[p] + "'"))
+        if (at("{")) throw IllegalArgumentException(bad("Illegal repetition"))
         if (take("\\")) return escaped()
         val c = kxCharAt(src, p, src.length); p += kxCharLen(src, p, src.length)
         return char(c)
@@ -174,31 +174,31 @@ class KxRegexParser(private val src: String, ignoreCase: Boolean, multiline: Boo
             val from = p
             while (more() && src[p] != '>') p++
             val name = src.substring(from, p)
-            if (!take(">") || name.isEmpty()) throw bad("named capturing group is missing trailing '>'")
-            if (name in names) throw bad("Named capturing group <" + name + "> is already defined")
+            if (!take(">") || name.isEmpty()) throw IllegalArgumentException(bad("named capturing group is missing trailing '>'"))
+            if (name in names) throw IllegalArgumentException(bad("Named capturing group <" + name + "> is already defined"))
             names[name] = groups
         } else if (take("?")) {
             var on = true; val f = fold; val l = lines; val d = all; val x = spaced
             while (more() && !at(")") && !at(":")) {
                 val c = src[p]; p++
                 if (c == '-') on = false else if (c == 'i') fold = on else if (c == 'm') lines = on else if (c == 's') all = on else if (c == 'x') spaced = on
-                else if (c != 'u' && c != 'd') throw bad("Unknown inline modifier")
+                else if (c != 'u' && c != 'd') throw IllegalArgumentException(bad("Unknown inline modifier"))
             }
             if (take(")")) return null
             p++
             val n = alternatives()
             fold = f; lines = l; all = d; spaced = x
-            if (!take(")")) throw bad("Unclosed group")
+            if (!take(")")) throw IllegalArgumentException(bad("Unclosed group"))
             return n
         }
         val index = groups
         if (kind < 0) groups++
         val body = alternatives()
-        if (!take(")")) throw bad("Unclosed group")
+        if (!take(")")) throw IllegalArgumentException(bad("Unclosed group"))
         return if (kind < 0) inner(7, index, 0, 0, body) else if (kind == 0) body else inner(13, 0, 0, kind, body)
     }
     private fun escaped(): KxNode {
-        if (!more()) throw bad("Unexpected internal error")
+        if (!more()) throw IllegalArgumentException(bad("Unexpected internal error"))
         val c = src[p]
         if (c >= '1' && c <= '9') {
             var n = c.code - 48; p++
@@ -209,7 +209,7 @@ class KxRegexParser(private val src: String, ignoreCase: Boolean, multiline: Boo
             val from = p
             while (more() && src[p] != '>') p++
             val name = src.substring(from, p); p++
-            return KxNode(12, names[name] ?: throw bad("named capturing group <" + name + "> does not exist"), if (fold) 1 else 0, 0, ArrayList<KxNode>())
+            return KxNode(12, names[name] ?: throw IllegalArgumentException(bad("named capturing group <" + name + "> does not exist")), if (fold) 1 else 0, 0, ArrayList<KxNode>())
         }
         if (take("b")) return leaf(14, 0)
         if (take("B")) return leaf(15, 0)
@@ -231,13 +231,13 @@ class KxRegexParser(private val src: String, ignoreCase: Boolean, multiline: Boo
         else if (c == 'p' || c == 'P') {
             val from = p + 1
             val end = src.indexOf("}", from)
-            if (from >= src.length || src[from] != '{' || end < 0) throw bad("Unknown character property")
+            if (from >= src.length || src[from] != '{' || end < 0) throw IllegalArgumentException(bad("Unknown character property"))
             val name = src.substring(from + 1, end)
             if (name == "Alpha") { s.add(97, 122); s.add(65, 90) } else if (name == "Digit") s.add(48, 57) else if (name == "Alnum") { s.add(97, 122); s.add(65, 90); s.add(48, 57) }
             else if (name == "Upper") s.add(65, 90) else if (name == "Lower") s.add(97, 122) else if (name == "Punct") { s.add(33, 47); s.add(58, 64); s.add(91, 96); s.add(123, 126) }
             else if (name == "Space") { s.add(9, 13); s.add(32, 32) } else if (name == "Blank") { s.add(9, 9); s.add(32, 32) } else if (name == "XDigit") { s.add(48, 57); s.add(65, 70); s.add(97, 102) }
             else if (name == "Graph") s.add(33, 126) else if (name == "Print") s.add(32, 126) else if (name == "Cntrl") { s.add(0, 31); s.add(127, 127) } else if (name == "ASCII") s.add(0, 127)
-            else throw bad("Character property {" + name + "} is not supported")
+            else throw IllegalArgumentException(bad("Character property {" + name + "} is not supported"))
             p = end
         } else return null
         p++
@@ -245,11 +245,11 @@ class KxRegexParser(private val src: String, ignoreCase: Boolean, multiline: Boo
     }
     private fun charEscape(): Int {
         val c = src[p]
-        if (c == 'x' || c == 'u') { val n = if (c == 'x') 2 else 4; p++; var v = 0; var k = 0; while (k < n) { val d = if (more()) "0123456789abcdef".indexOf(kxFold(src[p].code).toChar().toString()) else -1; if (d < 0) throw bad("Illegal hexadecimal escape sequence"); v = v * 16 + d; p++; k++ }; return v }
+        if (c == 'x' || c == 'u') { val n = if (c == 'x') 2 else 4; p++; var v = 0; var k = 0; while (k < n) { val d = if (more()) "0123456789abcdef".indexOf(kxFold(src[p].code).toChar().toString()) else -1; if (d < 0) throw IllegalArgumentException(bad("Illegal hexadecimal escape sequence")); v = v * 16 + d; p++; k++ }; return v }
         if (c == '0') { p++; var v = 0; var k = 0; while (more() && k < 3 && src[p] >= '0' && src[p] <= '7' && v * 8 + (src[p].code - 48) < 256) { v = v * 8 + (src[p].code - 48); p++; k++ }; return v }
         if (c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z') {
             p++
-            return if (c == 'n') 10 else if (c == 't') 9 else if (c == 'r') 13 else if (c == 'f') 12 else if (c == 'a') 7 else if (c == 'e') 27 else if (c == 'v') 11 else throw bad("Illegal/unsupported escape sequence")
+            return if (c == 'n') 10 else if (c == 't') 9 else if (c == 'r') 13 else if (c == 'f') 12 else if (c == 'a') 7 else if (c == 'e') 27 else if (c == 'v') 11 else throw IllegalArgumentException(bad("Illegal/unsupported escape sequence"))
         }
         val r = kxCharAt(src, p, src.length); p += kxCharLen(src, p, src.length)
         return r
@@ -258,14 +258,14 @@ class KxRegexParser(private val src: String, ignoreCase: Boolean, multiline: Boo
     private fun charClass(opened: Boolean): KxCharSet {
         val s = KxCharSet(opened && take("^")); var first = opened
         while (true) {
-            if (!more()) throw bad("Unclosed character class")
+            if (!more()) throw IllegalArgumentException(bad("Unclosed character class"))
             if (!first && take("]")) return s
             first = false
             if (take("[")) { s.parts.add(charClass(true)); continue }
             if (take("&&")) { s.also = charClass(false); return s }
             if (at("\\") && p + 1 < src.length) { p++; val e = classEscape(); if (e != null) { s.parts.add(e); continue }; p-- }
             val from = classChar()
-            if (at("-") && p + 1 < src.length && src[p + 1] != ']' && src[p + 1] != '[') { p++; val to = classChar(); if (to < from) throw bad("Illegal character range"); s.add(from, to) } else s.add(from, from)
+            if (at("-") && p + 1 < src.length && src[p + 1] != ']' && src[p + 1] != '[') { p++; val to = classChar(); if (to < from) throw IllegalArgumentException(bad("Illegal character range")); s.add(from, to) } else s.add(from, from)
         }
     }
     private fun classChar(): Int { if (take("\\")) return charEscape(); val c = kxCharAt(src, p, src.length); p += kxCharLen(src, p, src.length); return c }
@@ -277,7 +277,7 @@ class KxRegexParser(private val src: String, ignoreCase: Boolean, multiline: Boo
         if (n.op == 7) return mayBeEmpty(n.kids[0])
         return true
     }
-    fun emit(op: Int, a: Int, b: Int): Int { if (code.size > 1500000) throw bad("Pattern is too large"); code.add(op); code.add(a); code.add(b); return code.size - 3 }
+    fun emit(op: Int, a: Int, b: Int): Int { if (code.size > 1500000) throw IllegalArgumentException(bad("Pattern is too large")); code.add(op); code.add(a); code.add(b); return code.size - 3 }
     /** The preferred way first: into the body, or for a lazy repetition past it. */
     private fun split(lazy: Boolean): Int { val at = emit(20, 0, 0); if (lazy) code[at + 2] = code.size else code[at + 1] = code.size; return if (lazy) at + 1 else at + 2 }
     fun gen(n: KxNode) {

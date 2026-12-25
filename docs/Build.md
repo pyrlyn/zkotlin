@@ -78,10 +78,14 @@ formatting of zpit is checked with `zig fmt --check src build.zig` in `zpit/`.
 
 ## Continuous integration
 
-Two workflows, both triggered by pull requests and pushes to `main` that touch their paths.
+Two workflows, both triggered by pull requests and pushes to `main` that touch their paths. A pull
+request starts them once, when it is opened, reopened or marked ready for review; drafts and later
+pushes start nothing. Comment `/ci` or `run ci` on the pull request to run both for the last commit,
+whatever files it changes. A failed job stops the rest of its run.
 
 [`compiler.yml`](../.github/workflows/compiler.yml) (paths: `compiler/**`, `native/gc/**`,
-`bench/gc`, `bench/wasm/**`, the launchers, `mutation/**`):
+`bench/gc`, `bench/wasm/**`, the launchers, `mutation/**`) runs the Linux jobs first, then macOS and
+Windows:
 
 | Job | Runner | What it runs |
 | --- | --- | --- |
@@ -93,8 +97,8 @@ Two workflows, both triggered by pull requests and pushes to `main` that touch t
 | `mutation-jvm` | `ubuntu-26.04` | Selected Gradle tests of `mutation/jvm`. |
 | `dotnet-windows` | `windows-2025` | Executes the assemblies built by the `linux` job. |
 
-[`zpit.yml`](../.github/workflows/zpit.yml) (paths: `zpit/**`): Zig formatting check,
-`zig build test` and `zpit/ci.sh` on `ubuntu-26.04`.
+[`zpit.yml`](../.github/workflows/zpit.yml) (paths: `zpit/**`): Zig formatting check, then
+`zig build test` and `zpit/ci.sh`, on `ubuntu-26.04`.
 
 Changes under `docs/` alone match neither path filter and start no workflow. The notes in
 `compiler/docs` are under `compiler/**`, so changing them starts `compiler.yml`.

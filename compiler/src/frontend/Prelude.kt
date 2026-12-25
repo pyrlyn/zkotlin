@@ -283,6 +283,10 @@ private val EXC_USE = Regex("""\btry\b|\bassertFails|[:<,]\s*(Throwable|Exceptio
 /**
  * Merges the prelude into [p] when the source may use it. Exception classes are included for programs with
  * `try` (or `assertFailsWith`); their presence switches the backend to catchable exceptions.
+ *
+ * Library functions that only throw must not ask for them: a check after every call would more than double the code of
+ * programs that catch nothing. So they write `throw E(message)` with a standard exception, which the backend can
+ * also compile without the classes, and never hold an exception in a value.
  */
 /** `Result<T>`: a success value or a failure exception (a class, not an inline value class). */
 const val RESULT = """
@@ -1369,9 +1373,9 @@ fun kxParseRadix(s: String, radix: Int, min: Long, max: Long): Long {
     }
     kxParseOk = true; return if (neg) v else -v
 }
-fun kxNoNumber(s: String, radix: Int): NumberFormatException = NumberFormatException("Invalid number format: '" + s + "'" + (if (radix == 10) "" else " (radix " + radix + ")"))
-fun String.kxa1_toInt(radix: Int): Int { val v = kxParseRadix(this, radix, -2147483648L, 2147483647L); if (!kxParseOk) throw kxNoNumber(this, radix); return v.toInt() }
-fun String.kxa1_toLong(radix: Int): Long { val v = kxParseRadix(this, radix, -9223372036854775807L - 1L, 9223372036854775807L); if (!kxParseOk) throw kxNoNumber(this, radix); return v }
+fun kxNoNumber(s: String, radix: Int): String = "Invalid number format: '" + s + "'" + (if (radix == 10) "" else " (radix " + radix + ")")
+fun String.kxa1_toInt(radix: Int): Int { val v = kxParseRadix(this, radix, -2147483648L, 2147483647L); if (!kxParseOk) throw NumberFormatException(kxNoNumber(this, radix)); return v.toInt() }
+fun String.kxa1_toLong(radix: Int): Long { val v = kxParseRadix(this, radix, -9223372036854775807L - 1L, 9223372036854775807L); if (!kxParseOk) throw NumberFormatException(kxNoNumber(this, radix)); return v }
 fun <T> T.coerceAtLeast(minimumValue: T): T = if (this < minimumValue) minimumValue else this
 fun <T> T.coerceAtMost(maximumValue: T): T = if (this > maximumValue) maximumValue else this
 fun <T> T.coerceIn(minimumValue: T, maximumValue: T): T {
@@ -1784,7 +1788,7 @@ abstract class Random {
     open fun nextInt(): Int = nextBits(32)
     open fun nextInt(until: Int): Int = nextInt(0, until)
     open fun nextInt(from: Int, until: Int): Int {
-        if (until <= from) throw kxNoRandom("" + from, "" + until)
+        if (until <= from) throw IllegalArgumentException(kxNoRandom("" + from, "" + until))
         val n = until - from
         if (n > 0 || n == Int.MIN_VALUE) {
             if ((n and -n) == n) return from + nextBits(kxLog2(n))
@@ -1795,7 +1799,7 @@ abstract class Random {
     open fun nextLong(): Long = (nextInt().toLong() shl 32) + nextInt()
     open fun nextLong(until: Long): Long = nextLong(0L, until)
     open fun nextLong(from: Long, until: Long): Long {
-        if (until <= from) throw kxNoRandom("" + from, "" + until)
+        if (until <= from) throw IllegalArgumentException(kxNoRandom("" + from, "" + until))
         val n = until - from
         if (n > 0L) {
             if ((n and -n) == n) {
@@ -1813,7 +1817,7 @@ abstract class Random {
     open fun nextDouble(): Double { val high = nextBits(26).toLong() shl 27; return (high + nextBits(27)).toDouble() / (1L shl 53).toDouble() }
     open fun nextDouble(until: Double): Double = nextDouble(0.0, until)
     open fun nextDouble(from: Double, until: Double): Double {
-        if (!(until > from)) throw kxNoRandom("" + from, "" + until)
+        if (!(until > from)) throw IllegalArgumentException(kxNoRandom("" + from, "" + until))
         val size = until - from
         var r = 0.0
         if (size.isInfinite() && from.isFinite() && until.isFinite()) { val half = nextDouble() * (until / 2 - from / 2); r = from + half + half }
@@ -1852,7 +1856,7 @@ class KxXorWow(seed1: Int, seed2: Int) : Random() {
     override fun nextBits(bitCount: Int): Int = (nextInt() ushr (32 - bitCount)) and (-bitCount shr 31)
 }
 fun kxLog2(x: Int): Int { var n = 31; while (((x ushr n) and 1) == 0) n--; return n }
-fun kxNoRandom(from: String, until: String): IllegalArgumentException = IllegalArgumentException("Random range is empty: [" + from + ", " + until + ").")
+fun kxNoRandom(from: String, until: String): String = "Random range is empty: [" + from + ", " + until + ")."
 fun Random(seed: Int): Random = KxXorWow(seed, seed shr 31)
 fun Random(seed: Long): Random = KxXorWow(seed.toInt(), (seed shr 32).toInt())
 fun <T> ArrayList<T>.random(): T = kxa1_random(Random)
@@ -1982,7 +1986,7 @@ fun withPrelude(text: String, p: Program): Program {
         (if (seq && COMPARATORS_USE.containsMatchIn(src)) SEQUENCE_SORTED_WITH else "") +
         (if (arrayParts) ARRAY_PARTS else "") + (if (".sliceArray(" in src) ARRAY_SLICES else "")
     val builders = BUILDERS.filter { Regex("\\b${it.first}\\b").containsMatchIn(src) }
-    val idx = INDICES_USE.containsMatchIn(src); val ranges = seq || idx || ".sliceArray(" in src || RANGE_USE.containsMatchIn(src); val result = RESULT_USE.containsMatchIn(src) || COROUTINES_USE.containsMatchIn(src); val strx = seq || STRING_EXT_USE.containsMatchIn(src) || COLLECTION_FUNS_USE.containsMatchIn(src) || STRING_FORMAT_USE.containsMatchIn(src); val text = TEXT_FUNS_USE.containsMatchIn(src); val comps = COMPARATORS_USE.containsMatchIn(src); val nonLocal = compilationContext.forceNonLocal; val exc = seq || arrayParts || random || nonLocal || result || SUPPRESSED_USE.containsMatchIn(src) || text || comps || MAP_FUNS_USE.containsMatchIn(src) || SETS_USE.containsMatchIn(src) || STRING_FORMAT_USE.containsMatchIn(src) || MAP_GET_VALUE_USE.containsMatchIn(src) || PROPERTIES_USE.containsMatchIn(src) || COLLECTION_FUNS_USE.containsMatchIn(src) || COROUTINES_USE.containsMatchIn(src) || SERIALIZATION_USE.containsMatchIn(src) || EXC_USE.containsMatchIn(src); val zip = ZIP_USE.containsMatchIn(src); val sets = seq || SETS_USE.containsMatchIn(src); val maps = sets || COLLECTION_FUNS_USE.containsMatchIn(src) || MAP_FUNS_USE.containsMatchIn(src); val pairs = seq || zip || maps || COLLECTION_FUNS_USE.containsMatchIn(src) || PAIR_USE.containsMatchIn(src)
+    val idx = INDICES_USE.containsMatchIn(src); val ranges = seq || idx || ".sliceArray(" in src || RANGE_USE.containsMatchIn(src); val result = RESULT_USE.containsMatchIn(src) || COROUTINES_USE.containsMatchIn(src); val strx = seq || STRING_EXT_USE.containsMatchIn(src) || COLLECTION_FUNS_USE.containsMatchIn(src) || STRING_FORMAT_USE.containsMatchIn(src); val text = TEXT_FUNS_USE.containsMatchIn(src); val comps = COMPARATORS_USE.containsMatchIn(src); val nonLocal = compilationContext.forceNonLocal; val exc = seq || nonLocal || result || SUPPRESSED_USE.containsMatchIn(src) || COROUTINES_USE.containsMatchIn(src) || SERIALIZATION_USE.containsMatchIn(src) || EXC_USE.containsMatchIn(src); val zip = ZIP_USE.containsMatchIn(src); val sets = seq || SETS_USE.containsMatchIn(src); val maps = sets || COLLECTION_FUNS_USE.containsMatchIn(src) || MAP_FUNS_USE.containsMatchIn(src); val pairs = seq || zip || maps || COLLECTION_FUNS_USE.containsMatchIn(src) || PAIR_USE.containsMatchIn(src)
     val cmp = COMPARABLE_USE.containsMatchIn(src); val arrx = sets || DEQUE_USE.containsMatchIn(src) || COLLECTION_FUNS_USE.containsMatchIn(src) || ARRAY_EXT_USE.containsMatchIn(src); val lists = builders.isNotEmpty() || arrx || LIST_USE.containsMatchIn(src); val linit = LIST_INIT_USE.containsMatchIn(src); val scope = COROUTINES_USE.containsMatchIn(src) || SCOPE_USE.containsMatchIn(src); val aon = ARRAY_OF_NULLS_USE.containsMatchIn(src); val amore = ARRAY_MORE_USE.containsMatchIn(src); val lz = LAZY_USE.containsMatchIn(src); val anyObj = ANY_OBJ_USE.containsMatchIn(src); val mm = MIN_MAX_USE.containsMatchIn(src); val el = EMPTY_LIST_USE.containsMatchIn(src); val mmod = MEMORY_MODEL_USE.containsMatchIn(src); val kcls = KCLASS_USE.containsMatchIn(src)
     val coro = COROUTINES_USE.containsMatchIn(src); val ser = SERIALIZATION_USE.containsMatchIn(src); val bytes = BYTES_USE.containsMatchIn(src); val strm = seq || STRING_MORE_USE.containsMatchIn(src); val fmt = STRING_FORMAT_USE.containsMatchIn(src); val colls = seq || COLLECTION_FUNS_USE.containsMatchIn(src); val mgv = MAP_GET_VALUE_USE.containsMatchIn(src); val props = PROPERTIES_USE.containsMatchIn(src)
     val arcRefs = ARC_REFS_USE.containsMatchIn(src)
