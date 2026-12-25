@@ -304,6 +304,11 @@ class NativeBackend(internal val prog: Program, internal val genericClasses: Map
         if (v.t is Ty.ListTy && t is Ty.ListTy && elemUpcast(v.t.elem, t.elem)) return Val(v.v, t, v.owned)
         if (v.t is Ty.MapTy && t is Ty.MapTy && v.t.k == t.k && elemUpcast(v.t.v, t.v)) return Val(v.v, t, v.owned)
         toIterable(v, t)?.let { return it }
+        // The keys and entries of a map are lists here: a set gets a copy of them.
+        if (v.t is Ty.ListTy && instOrigin[(t as? Ty.Cls)?.name]?.first == "HashSet") {
+            val s = method(v, "toSet", CallE(NameE("toSet", line = line), emptyList(), emptyList(), null, line = line))
+            if (s.t is Ty.Cls) return coerce(s, t)
+        }
         if ((t is Ty.ListTy || t is Ty.MapTy) && jsonElements(v.t) != null) return coerce(jsonCollection(v)!!, t)
         // Into code that drops nullability (generic instances): a checked unbox, like `!!`.
         if (v.t is Ty.NBox && t !is Ty.NBox && t.llvm != "ptr" && t != Ty.Unit) return coerce(genNonNull(v), t)
@@ -1769,7 +1774,7 @@ class NativeBackend(internal val prog: Program, internal val genericClasses: Map
                     val elem = r.t.elem
                     withPendingTemp(r) {
                         val i = coerce(genExpr(target.idx), Ty.I64)
-                        val v = consume(coerce(genArg(value), elem))
+                        val v = consume(coerce(withExpected(value, elem) { genArg(value) }, elem))
                         withPendingTemp(v) { listIdx(Val(r.v, r.t), i) }
                         val old = emitT("call i64 @rt_list_set(ptr ${r.v}, i64 ${i.v}, i64 ${toSlot(v)})")
                         if (elem.isRef) release(Val(fromSlot(old, elem), elem))
@@ -1782,11 +1787,11 @@ class NativeBackend(internal val prog: Program, internal val genericClasses: Map
                 when (val rt = r.t) {
                     is Ty.Arr -> {
                         val q = elemPtr(r, i)
-                        val v = coerce(genExpr(value), rt.elem)
+                        val v = coerce(withExpected(value, rt.elem) { genExpr(value) }, rt.elem)
                         emit("store ${rt.elem.llvm} ${v.v}, ptr $q${tbElem(rt.elem.llvm)}")
                     }
                     is Ty.MapTy -> {
-                        val v = if (rt.v.isRef) consume(coerce(genArg(value), rt.v)) else coerce(genExpr(value), rt.v)
+                        val v = withExpected(value, rt.v) { if (rt.v.isRef) consume(coerce(genArg(value), rt.v)) else coerce(genExpr(value), rt.v) }
                         emit("call void @rt_map_put(ptr ${r.v}, i64 ${mapKey(i0, rt)}, i64 ${toSlot(v)})")
                         releaseIfOwned(i0)
                     }
@@ -2023,7 +2028,8 @@ class NativeBackend(internal val prog: Program, internal val genericClasses: Map
                     else -> ofReceiver { MemberE(it, e.n, false, line = e.line) } ?: if (lookup("this") != null) narrowed(e, e.n, property(genExpr(NameE("this", line = e.line)), e.n)) else fail("unknown name '${e.n}'")
                 }
             }
-            is MemberE -> genMember(e)
+            // `if (c) emptySet() else map.keys` of type `Set`: the keys are a list here.
+            is MemberE -> genMember(e).let { if (e.safe) it else narrowed(e, e.n, it) }.let { v -> if (v.t is Ty.ListTy) expectedTails.lastOrNull { it.first === e }?.let { coerce(v, it.second) } ?: v else v }
             is LambdaE -> expectedLambdas.lastOrNull { it.first === e }?.let { argFor(e, it.second) } ?: genLambda(e, null, null)
             is NamedE -> fail("named arguments are not supported")
             is IsE -> { val v = genExpr(e.e); val r = isCheck(v, e.type); releaseIfOwned(v); Val(if (e.neg) emitT("xor i1 $r, true") else r, Ty.I1) }
@@ -3825,7 +3831,7 @@ class NativeBackend(internal val prog: Program, internal val genericClasses: Map
                     env[pt.name]?.takeIf { a is NullL }?.let { t -> tys[i] = Ty.RawPtr; if (!pt.nullable && canBox(t)) env[pt.name] = Ty.NBox(t) }
                     if (tys[i] != null) continue
                     // `Pair(1, emptyList())`: an argument without a type of its own has the expected one.
-                    tys[i] = if (a is LambdaE) lambdaFor(a, pt, cd.typeParams, env).t else expectedArg(pt)?.let { probeType(a) ?: it } ?: genExpr(a).t
+                    tys[i] = if (a is LambdaE) lambdaFor(a, pt, cd.typeParams, one + env).t else expectedArg(pt)?.let { probeType(a) ?: it } ?: genExpr(a).t
                     unify(pt, tys[i]!!, cd.typeParams, env)
                 }
                 body.setLength(sb); allocas.setLength(sa); cur = sc; term = st; moves.restore()
@@ -3906,7 +3912,8 @@ class NativeBackend(internal val prog: Program, internal val genericClasses: Map
             initObj(ci, p, vals)
             return Val(p, Ty.Cls(n), true)
         }
-        genericFuns[n]?.let { return genGenericCall(it, e) }
+        // `maxOf { }` in an extension of a list is not the function `maxOf(a, b)`.
+        genericFuns[n]?.takeIf { it.params.size == allArgs(e).size || n !in extFuns }?.let { return genGenericCall(it, e) }
         if (n !in sigs) {
             // Extension (or member) call on the implicit receiver: in a member extension the extension receiver comes
             // before the dispatch receiver (`fun String.loud() = uppercase()`), unless a lambda rebound `this`.
@@ -4019,9 +4026,8 @@ class NativeBackend(internal val prog: Program, internal val genericClasses: Map
                     if ((a as UnE).ref!! !in Overloads.map || !bound(pt)) {
                         if (baseFn(pt.name) == "\$Fn" && pt.args.dropLast(1).all { bound(it) }) {
                             val sv = tenv; tenv = sv + env
-                            // The result is not known yet unless it is Unit.
-                            val ret = pt.args.last().let { if (it.name == "Unit" && !it.nullable) Ty.Unit else Ty.Nothing }
-                            refExpected = try { FunSig("invoke", pt.args.dropLast(1).map { resolve(it) }, ret) } finally { tenv = sv }
+                            // The result may not be known yet.
+                            refExpected = try { FunSig("invoke", pt.args.dropLast(1).map { resolve(it) }, pt.args.last().let { if (bound(it)) resolve(it) else Ty.Nothing }) } finally { tenv = sv }
                         }
                         rawN[i] = try { genExpr(a) } finally { refExpected = null }
                         track(rawN[i]!!)
@@ -4871,6 +4877,7 @@ class NativeBackend(internal val prog: Program, internal val genericClasses: Map
                 is CallE -> tails.add(x)
                 is LambdaE -> expectedLambdas.add(x to t)
                 is IntL -> if (x !== a) expectedTails.add(x to ((t as? Ty.NBox)?.inner ?: t))
+                is MemberE -> if (x !== a && instOrigin[(t as? Ty.Cls)?.name]?.first == "HashSet") expectedTails.add(x to t)
                 is UnE -> if (x.op == UnOp.NEG && x.e is IntL && t != Ty.I8) collect(x.e)
                 is BinE -> if (x.op == BinOp.ELVIS) { expectedTails.add(x to t); collect(x.r) }
                 is IfE -> { collect((x.th.stmts.lastOrNull() as? ExprS)?.e); collect((x.el?.stmts?.lastOrNull() as? ExprS)?.e) }
@@ -4989,7 +4996,7 @@ class NativeBackend(internal val prog: Program, internal val genericClasses: Map
             }
             return genExpr(le)
         }
-        fun lam(params: List<TypeRef>, body: (List<E>) -> E): Val {
+        fun lam(params: List<TypeRef>, ret: Ty? = null, body: (List<E>) -> E): Val {
             if (params.size > 22) fail("references with more than 22 parameters are not supported")
             // `xs.forEach(set::add)`: the result is dropped where the function type returns Unit.
             val drops = exp?.ret == Ty.Unit
@@ -4998,7 +5005,7 @@ class NativeBackend(internal val prog: Program, internal val genericClasses: Map
                 val call = body(names.map { NameE(it, line = line) })
                 LambdaE(Block(listOf(ExprS(call, line = line)), names, params), line = line)
             }
-            return if (drops) genLambda(le, null, Ty.Unit) else genExpr(le)
+            return if (drops) genLambda(le, null, Ty.Unit) else if (ret != null) genLambda(le, null, ret) else genExpr(le)
         }
         fun callOn(r: E, name: String, args: List<E>, isProp: Boolean): E =
             if (name == "get" && args.size == 1 && builtinGet) IndexE(r, args[0], line = line)
@@ -5055,8 +5062,11 @@ class NativeBackend(internal val prog: Program, internal val genericClasses: Map
             fun expected(): Val? {
                 val values = exp?.params?.mapIndexed { i, t -> "ref\$$i" to t } ?: return null
                 fun call(xs: List<E>) = CallE(NameE(n, line = line), emptyList(), xs, null, line = line)
-                if (probeWith(values, call(values.map { NameE(it.first, line = line) })) == null) return null
-                return lam(values.map { tyRef(it.second) }, ::call)
+                val c = call(values.map { NameE(it.first, line = line) })
+                // Nothing but the expected result tells the type of `::mutableListOf`.
+                val ret = exp.ret.takeIf { it != Ty.Nothing && it != Ty.Unit && probeWith(values, c) == null }
+                if ((if (ret == null) probeWith(values, c) else withExpected(c, ret) { probeWith(values, c) }) == null) return null
+                return lam(values.map { tyRef(it.second) }, ret, ::call)
             }
             funDecls[n]?.let { f ->
                 if (f.typeParams.isNotEmpty()) return expected() ?: fail("reference to generic function $n is not supported")
@@ -5099,7 +5109,10 @@ class NativeBackend(internal val prog: Program, internal val genericClasses: Map
             val tr = TypeRef(typeName, recvTa, false)
             val t = resolve(tr)
             val m = overload(t, n, false)
-            val (ps, isProp) = memberParams(t, m, false) ?: fail("unknown member $typeName::$n")
+            val (ps, isProp) = memberParams(t, m, false)
+                // `C::f` of a function of the companion object.
+                ?: prog.companions[typeName]?.takeIf { n in it.second }?.let { refExpected = exp; return genRef(node, NameE(it.first, line = line), n) }
+                ?: fail("unknown member $typeName::$n")
             val g = lam(listOf(tr) + ps) { xs -> callOn(xs[0], m, xs.drop(1), isProp) }
             if (!isProp) return if (n.startsWith("\$af")) asRecvFn(g) else g
             val st = if (fieldIsVar(t, n)) setLam(listOf(tr, tyRef(fnSig(g.t)!!.ret))) { xs -> MemberE(xs[0], n, false, line = line) } else null
@@ -5946,6 +5959,7 @@ class NativeBackend(internal val prog: Program, internal val genericClasses: Map
         // Operands typed by a supertype compare with the equality of their dynamic types.
         fun dynamic(v: Val, other: Val) = if ((op == BinOp.EQ || op == BinOp.NE) && v.v != "null" && other.v != "null" && overriddenBelow(v.t, "equals")) Val(v.v, Ty.Iface("Any"), v.owned) else v
         val a = dynamic(a0, b0); val b = dynamic(b0, a0)
+        if ((op == BinOp.EQ || op == BinOp.NE) && a.t == b.t && (a.t == Ty.Unit || a.t == Ty.UnitV)) return Val(if (op == BinOp.EQ) "true" else "false", Ty.I1)
         // Values of different primitive types are never equal (`equals` of boxed values). Kotlin rejects this for
         // non-literal operands outside generic code, so it only shows up through type parameters (`fun <A, B: Any> f(a: A, b: B) = a == b`).
         if ((op == BinOp.EQ || op == BinOp.NE) && tenv.isNotEmpty() && a.t != b.t && a.t in NUMERIC && b.t in NUMERIC && !CONST_RE.matches(a.v) && !CONST_RE.matches(b.v))

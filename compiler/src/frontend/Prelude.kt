@@ -657,6 +657,7 @@ private const val SET_FUNS = """
 fun <T> ArrayList<T>.union(other: ArrayList<T>): HashSet<T> { val s = HashSet<T>(); for (x in this) s.add(x); for (x in other) s.add(x); return s }
 fun <T> ArrayList<T>.intersect(other: ArrayList<T>): HashSet<T> { val o = other.toSet(); val s = HashSet<T>(); for (x in this) if (o.contains(x)) s.add(x); return s }
 fun <T> ArrayList<T>.subtract(other: ArrayList<T>): HashSet<T> { val o = other.toSet(); val s = HashSet<T>(); for (x in this) if (!o.contains(x)) s.add(x); return s }
+fun <T> HashSet<T>?.orEmpty(): HashSet<T> = if (this == null) HashSet<T>() else this
 operator fun <T> HashSet<T>.plus(element: T): HashSet<T> { val s = toList().toSet(); s.add(element); return s }
 operator fun <T> HashSet<T>.minus(element: T): HashSet<T> { val s = toList().toSet(); s.remove(element); return s }
 fun <T> HashSet<T>.kxAll_plus(elements: ArrayList<T>): HashSet<T> = toList().union(elements)
@@ -1092,6 +1093,8 @@ data class MapEntry__<K, V>(val key: K, val value: V) { override fun toString():
 fun <K, V> HashMap<K, V>.toList(): ArrayList<Pair<K, V>> { val r = ArrayList<Pair<K, V>>(); for ((k, v) in this) r.add(Pair(k, v)); return r }
 fun <K, V> HashMap<K, V>.kxEntries(): ArrayList<MapEntry__<K, V>> { val r = ArrayList<MapEntry__<K, V>>(); for ((k, v) in this) r.add(MapEntry__(k, v)); return r }
 fun <K, V> emptyMap(): HashMap<K, V> = HashMap<K, V>()
+fun <K, V> HashMap<K, V>?.orEmpty(): HashMap<K, V> = if (this == null) HashMap<K, V>() else this
+fun <K, V> HashMap<K, V>?.isNullOrEmpty(): Boolean = this == null || this.size == 0
 fun <K, V> HashMap<K, V>.contains(key: K): Boolean = containsKey(key)
 fun <K, V> HashMap<K, V>.containsValue(value: V): Boolean { for ((k, v) in this) if (v == value) return true; return false }
 fun <K, V> HashMap<K, V>.getOrElse(key: K, defaultValue: () -> V): V = get(key) ?: defaultValue()

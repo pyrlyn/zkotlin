@@ -257,6 +257,7 @@ internal fun NativeBackend.dataMethod(r: Val, n: String, e: CallE): Val? {
         return Val(emitT("select i1 $lt, i32 -1, i32 ${emitT("zext i1 $gt to i32")}"), Ty.I32)
     }
     if (n == "hashCode" && e.args.isEmpty()) when {
+        t == Ty.Unit || t == Ty.UnitV -> return Val("0", Ty.I32)
         t == Ty.Str -> { val v = Val(emitT("call i32 @rt_str_hash(ptr ${r.v})"), Ty.I32); releaseIfOwned(r); return v }
         t == Ty.I1 -> return Val(emitT("select i1 ${r.v}, i32 1231, i32 1237"), Ty.I32)
         t == Ty.F64 -> return Val(emitT("call i32 @rt_double_hash(double ${r.v})"), Ty.I32)
@@ -639,6 +640,9 @@ internal fun NativeBackend.method(r: Val, n0: String, e0: CallE): Val {
         val tn = ((a as? UnE)?.e as? NameE)?.n
         val call: E = when {
             a is UnE && a.op == UnOp.REF && a.e is NullL && lookup(a.ref!!) == null -> CallE(NameE(a.ref), emptyList(), listOf(it0), null)
+            // `xs.map(O::f)` of an object, `xs.map(C::f)` of a function of the companion object.
+            a is UnE && a.op == UnOp.REF && tn != null && lookup(tn) == null && tn in classes && ("\$get\$$tn" in sigs || !hasMemberNamed(Ty.Cls(tn), a.ref!!) && a.ref in prog.companions[tn]?.second.orEmpty()) ->
+                CallE(MemberE(a.e, a.ref!!, false, line = line), emptyList(), listOf(it0), null)
             a is UnE && a.op == UnOp.REF && tn != null && lookup(tn) == null && tn in classes -> {
                 val m = a.ref!!
                 if (m in classes.getValue(tn).methods && !m.startsWith("\$prop\$")) CallE(MemberE(it0, m, false), emptyList(), emptyList(), null) else MemberE(it0, m, false)
