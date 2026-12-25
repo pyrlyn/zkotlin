@@ -12,7 +12,11 @@ const val GETTER_TYPE = "\$GetterType"
 /** A piece of a string template: literal text ([StrText]) or an interpolated expression ([E]). */
 sealed interface StrPart
 class StrText(val s: String) : StrPart
-sealed class E(line: Int) : StrPart { var line = line }
+sealed class E(line: Int) : StrPart {
+    var line = line
+    /** Reads the `this` around a lambda from the lambda's class: a lambda with receiver inside it means its own `this` instead. */
+    var outerThis = false
+}
 class IntL(val v: Long, val long: Boolean, val unsigned: Boolean = false, line: Int = 0) : E(line)
 /** `x++` / `x--` used as an expression: yields the old value. */
 class PostIncE(val target: E, val op: String, line: Int = 0) : E(line)

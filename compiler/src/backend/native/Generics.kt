@@ -471,7 +471,7 @@ open class Subst(val env: Map<String, TypeRef>, open val rw: ((E) -> E?)? = null
         is LambdaE -> LambdaE(block(x.body))
         is TryE -> TryE(block(x.body), x.catches.map { Catch(it.name, ty(it.type), block(it.body, it.name)) }, blockN(x.fin), cleanup = x.cleanup)
         is WhenE -> WhenE(x.subj?.let { e(it) }, x.branches.map { (c, b) -> WhenBranch(c?.map { e(it) }, block(b)) })
-    }.also { if (it !== x) it.line = x.line }
+    }.also { if (it !== x) { it.line = x.line; it.outerThis = x.outerThis } }
 }
 
 /** Type names whose nullable form is boxed (a cast to them stays non-null in generic instances). */

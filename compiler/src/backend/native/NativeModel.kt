@@ -44,6 +44,9 @@ internal val POSIX = mapOf(
     "fread" to (listOf(Ty.RawPtr, Ty.I64, Ty.I64, Ty.RawPtr) to Ty.I64),
     "fclose" to (listOf(Ty.RawPtr) to Ty.I32),
 )
+/** The library's functions without a receiver used most: a lambda does not look for a receiver of theirs. */
+internal val FREE_FUNS = setOf("println", "print", "listOf", "mutableListOf", "setOf", "mutableSetOf", "mapOf", "mutableMapOf", "arrayOf", "intArrayOf", "emptyList",
+    "error", "require", "check", "requireNotNull", "checkNotNull", "maxOf", "minOf", "lazy", "repeat", "run", "with", "Unit")
 internal val CONSTS = mapOf("SEEK_SET" to 0L, "SEEK_CUR" to 1L, "SEEK_END" to 2L)
 internal val NANOS = setOf("kotlin.system.getTimeNanos", "getTimeNanos", "System.nanoTime", "kotlin.system.System.nanoTime")
 

@@ -1970,8 +1970,7 @@ class NativeBackend(internal val prog: Program, internal val genericClasses: Map
                     // A class name as a value is its companion object (`val r: Random = Random`).
                     prog.companions[e.n] != null -> genExpr(NameE(prog.companions.getValue(e.n).first, line = e.line))
                     // Implicit receiver of a top-level extension function.
-                    lookup("this") != null -> property(genExpr(NameE("this", line = e.line)), e.n)
-                    else -> fail("unknown name '${e.n}'")
+                    else -> ofReceiver { MemberE(it, e.n, false, line = e.line) } ?: if (lookup("this") != null) property(genExpr(NameE("this", line = e.line)), e.n) else fail("unknown name '${e.n}'")
                 }
             }
             is MemberE -> genMember(e)
@@ -2951,7 +2950,7 @@ class NativeBackend(internal val prog: Program, internal val genericClasses: Map
             val k = recvCtxCount(ft)
             if ((isRecvFn(ft) || k > 0) && fnSig(ft)!!.params.size == allArgs(e).size + k + 1 && (lookup("this") != null || owner != null)) {
                 refuseValueVsExt(callee.n, lookup("this")?.t ?: Ty.Cls(owner!!.name))
-                return invokeFn(genExpr(callee), CallE(callee, e.typeArgs, listOf(NameE("this", line = line)) + e.args, e.lambda, line = e.line))
+                return invokeFn(genExpr(callee), CallE(callee, e.typeArgs, listOf(receiverOf(fnSig(ft)!!.params[k]) ?: NameE("this", line = line)) + e.args, e.lambda, line = e.line))
             }
             return invokeFn(genExpr(callee), e)
         }
@@ -2970,6 +2969,13 @@ class NativeBackend(internal val prog: Program, internal val genericClasses: Map
                 val fn = if (held != null) NameE(callee.n, line = line) else MemberE(NameE("\$outer", line = line), callee.n, false, line = line)
                 fun call(recv: E) = invokeFn(genExpr(fn), CallE(NameE(callee.n), e.typeArgs, listOf(recv) + e.args, e.lambda, line = e.line))
                 return if (!callee.safe) call(callee.recv) else safe(callee.recv) { r -> withTemps(listOf(r)) { (x) -> call(x) } }
+            }
+        }
+        // `fn(args)` in a lambda for such a property of the object around it: the receiver is implicit too.
+        if (callee is MemberE && callee.implicit) {
+            val ft = clsOf(probeType(callee.recv))?.fields?.firstOrNull { it.first == callee.n }?.second
+            if (ft != null && isRecvFn(ft) && fnSig(ft)!!.params.size == allArgs(e).size + 1) receiverOf(fnSig(ft)!!.params[0])?.let { r ->
+                return invokeFn(genExpr(callee), CallE(NameE(callee.n), e.typeArgs, listOf(r) + e.args, e.lambda, line = e.line))
             }
         }
         // A local variable that cannot be called does not hide a function (`fun f(random: Random) = random(random)`).
@@ -3265,6 +3271,54 @@ class NativeBackend(internal val prog: Program, internal val genericClasses: Map
         (from is Ty.Cls && to is Ty.Iface && to.name in classes.getValue(from.name).supers) ||
         (from is Ty.Cls && to is Ty.Cls && to.name in classes.getValue(from.name).ancestors) ||
         (from is Ty.Iface && to is Ty.Iface && ifaceDecls[from.name]?.supers?.contains(to.name) == true)
+
+    /** The receivers whose members code named without a receiver, while a lambda is run dry: [Local]s, or [OUTER] for those its class holds. */
+    private var usedReceivers: MutableSet<Any>? = null
+    /** Only the type of a lambda's body and what it uses are wanted: no classes for the lambdas in it. */
+    private var inDryRun = false
+    private val OUTER = "\$outer"
+
+    /**
+     * What [make] gives for the innermost of the receivers around the current code for which it compiles: the lambdas with
+     * receiver and the extension function that it is in, then those that the current closure captured. Null when there is no choice.
+     */
+    private fun ofReceiver(make: (E) -> E): Val? {
+        val rs = receivers()
+        if (rs.size == 1 && rs[0].holder != OUTER) { usedReceivers?.add(rs[0].holder); return null }
+        for (r in rs) {
+            val e = make(r.e)
+            if (probeType(e) == null) continue
+            usedReceivers?.add(r.holder)
+            return genExpr(e)
+        }
+        return null
+    }
+
+    /** A receiver around the current code: the expression reading it, its type, and what holds it (see [usedReceivers]). */
+    private class Receiver(val e: E, val t: Ty, val holder: Any)
+
+    private fun receivers(): List<Receiver> =
+        scopes.reversed().flatMap { sc -> sc.vars.entries.filter { it.key.startsWith("\$ctx\$r") }.sortedByDescending { it.key.drop(6).toInt() }.map { Receiver(NameE(it.key, line = line), it.value.t, it.value) } } +
+            (owner?.let { o -> around(o).map { (e, t) -> Receiver(e, t, OUTER) } } ?: emptyList())
+
+    /** The innermost receiver around the current code, the object of the current method last, that can be used as a [t]. */
+    private fun receiverOf(t: Ty): E? = (receivers() + listOfNotNull(owner?.takeIf { !isClosure(it) }?.let { Receiver(NameE("\$self", line = line), Ty.Cls(it.name), OUTER) }))
+        .firstOrNull { fits(it.t, t) }?.let { usedReceivers?.add(it.holder); it.e }
+
+    private fun isClosure(c: ClassInfo) = c.name.startsWith("\$Lam")
+
+    /** Whether [n] is a declaration of the program or of the part of the library compiled with it, or a common function of the language. */
+    private fun isDeclared(n: String) = n in sigs || n in funDecls || n in genericFuns || n in classes || n in classDecls || n in genericClasses || n in globalVars ||
+        "\$get\$$n" in sigs || n in prog.companions || n in CONSTS || n.startsWith("\$") || n in FREE_FUNS
+
+    /** The names of the variables and parameters declared in [b]. */
+    private fun boundNames(b: Block): Set<String> {
+        val res = HashSet<String>()
+        object : Subst(emptyMap(), srw = { s -> if (s is VarS) res.add(s.name) else if (s is ForS) res.add(s.name); null }) {
+            override fun block(b: Block, declared: String?): Block { res.addAll(b.params); declared?.let { res.add(it) }; if (b.params.isEmpty()) res.add("it"); return super.block(b, declared) }
+        }.block(b)
+        return res
+    }
 
     /** The innermost implicit value (receiver, context parameter, `this` of the class) of type [t]. */
     internal fun ctxArg(t: Ty): E {
@@ -3734,8 +3788,9 @@ class NativeBackend(internal val prog: Program, internal val genericClasses: Map
                 val onExt = CallE(MemberE(NameE("\$this_ext", line = line), n, false, line = line), e.typeArgs, e.args, e.lambda, line = line)
                 if (probeType(onExt) != null) return genExpr(onExt)
             }
+            ofReceiver { CallE(MemberE(it, n, false, line = line), e.typeArgs, e.args, e.lambda, line = line) }?.let { return it }
             if (lookup("this") != null) return method(genExpr(NameE("this", line = line)), n, e)
-            owner?.let { o -> if (extFuns[n] != null) return method(Val("%this", Ty.Cls(o.name)), n, e) }
+            owner?.let { o -> if (extFuns[n] != null) { usedReceivers?.add(OUTER); return method(Val("%this", Ty.Cls(o.name)), n, e) } }
         }
         // `p(args)` for a property `p` of the class whose getter returns something callable.
         if (n !in sigs) probeType(NameE(n, line = line))?.takeIf(::callable)?.let { return invokeValue(genExpr(NameE(n, line = line)), e)!! }
@@ -4286,7 +4341,7 @@ class NativeBackend(internal val prog: Program, internal val genericClasses: Map
         scopes.add(Scope())
         val l = declare("this", r.t, false, r.owned && r.t.isRef)
         emit("store ${r.t.llvm} ${r.v}, ptr ${l.slot}")
-        val v = genBlockBody(b, true)
+        val v = genBlockBody(ownReceiver(b, r.t), true)
         if (!term && v.t.isRef && !v.owned && v.v != "null" && v.v != "") retain(v.v, v.t)
         if (!term) releaseScope(scopes.last())
         scopes.removeAt(scopes.size - 1)
@@ -4503,11 +4558,11 @@ class NativeBackend(internal val prog: Program, internal val genericClasses: Map
             fail("a function value and an extension function both named '$n' are not supported")
     }
 
-    /** A member extension `mext$m` applicable to [t] exists on the enclosing class or the implicit receiver `this`. */
+    /** A member extension `mext$m` applicable to [t] exists on an enclosing object or an implicit receiver. */
     internal fun hasMext(m: String, t: Ty): Boolean {
         if (owner?.let { hasMemberExt(Ty.Cls(it.name), m, t) } == true) return true
-        val rt = lookup("this")?.t ?: return false
-        return (rt is Ty.Cls && rt.name != owner?.name || rt is Ty.Iface) && hasMemberExt(rt, m, t)
+        val rt = lookup("this")?.t
+        return rt != null && (rt is Ty.Cls && rt.name != owner?.name || rt is Ty.Iface) && hasMemberExt(rt, m, t) || capturedMext(m, t) != null
     }
 
     /** The companion object (of class [cls] or a class it is nested in) declaring a member extension [m] applicable to [t]. */
@@ -4925,6 +4980,20 @@ class NativeBackend(internal val prog: Program, internal val genericClasses: Map
         }
     }
 
+    /**
+     * The body [b] of a lambda with a receiver of type [t]. An enclosing lambda took `this`, and the names that it does not
+     * know, for the object or receiver around it: here they are this lambda's receiver and its members.
+     */
+    private fun ownReceiver(b: Block, t: Ty): Block {
+        val own = (t as? Ty.Cls)?.let { classes[it.name] }
+        fun taken(x: E) = x.outerThis || x is MemberE && x.implicit && own?.has(x.n) == true
+        var any = false
+        Subst(emptyMap(), rw = { x -> if (taken(x)) any = true; null }).block(b)
+        return if (!any) b else compilationContext.ownReceiverNames.getOrPut(b to own?.name.orEmpty()) {
+            Subst(emptyMap(), rw = { x -> if (taken(x)) NameE(if (x.outerThis) "this" else (x as MemberE).n, line = x.line) else null }).block(b)
+        }
+    }
+
     internal fun genLambda(e: LambdaE, ps: List<Ty>?, ret: Ty?, receiver: Boolean = false, asRecvFn: Boolean = false, susp: Boolean = false): Val {
         val b0 = e.body
         requireLocalReturns(b0)
@@ -4941,15 +5010,8 @@ class NativeBackend(internal val prog: Program, internal val genericClasses: Map
             if (names.size != rest.size) fail("lambda expects ${rest.size} parameters, has ${names.size}")
             // Declared parameter types (`{ x: Int -> }`) must agree with the function type.
             b0.paramTypes.forEachIndexed { i, pt -> if (pt != null && resolve(pt) != rest[i]) fail("lambda parameter '${names[i]}' is declared ${resolve(pt)}, expected ${rest[i]}") }
-            // An enclosing lambda took the names that it does not know for members of the object or receiver around it;
-            // those that this lambda's receiver has are its members.
-            val own = (ps[0] as? Ty.Cls)?.let { classes[it.name] }
-            fun taken(x: E) = x is MemberE && x.implicit && own?.has(x.n) == true
-            var any = false
-            if (own != null) Subst(emptyMap(), rw = { x -> if (taken(x)) any = true; null }).block(b0)
-            if (any) return genLambda(LambdaE(compilationContext.ownReceiverNames.getOrPut(b0 to own!!.name) {
-                Subst(emptyMap(), rw = { x -> if (taken(x)) NameE((x as MemberE).n, line = x.line) else null }).block(b0)
-            }, line = e.line), ps, ret, true, asRecvFn, susp)
+            val b = ownReceiver(b0, ps[0])
+            if (b !== b0) return genLambda(LambdaE(b, line = e.line), ps, ret, true, asRecvFn, susp)
             val b1 = RecvLambdas.map.getOrPut(b0) { Block(b0.stmts, listOf("this") + names.mapIndexed { i, n -> if (n == "_") "\$_$i" else n }, emptyList()) }
             return genLambda(LambdaE(b1, line = e.line), ps, ret, false, asRecvFn = true, susp = susp)
         }
@@ -4971,6 +5033,23 @@ class NativeBackend(internal val prog: Program, internal val genericClasses: Map
             if (dn.size != rest) fail("lambda expects $rest parameters, has ${dn.size}")
             (0 until recvAt).map { "\$ctxp$it" } + "this" + dn
         } else if (declared.isEmpty()) (if (ptys.size == 1) listOf("it") else ptys.indices.map { "\$ctxp$it" }) else declared.mapIndexed { i, n -> if (n == "_") "\$_$i" else n }
+        // The body's type, found by a dry run in the current context; the run's IR is rolled back.
+        fun dryRun(): Ty {
+            val sb = body.length; val sa = allocas.length; val sc = cur; val st = term; val moves = Moves()
+            val sco = inCoroutine; inCoroutine = susp
+            val spl = probedLambda; probedLambda = b0
+            val around = inDryRun; inDryRun = true
+            scopes.add(Scope())
+            pnames.forEachIndexed { i, n -> val l = declare(n, ptys[i], false, false); if ((declared.isEmpty() && !asRecvFn && recvAt < 0) || i < recvAt) scopes.last().vars["\$ctx\$p${tmpN++}"] = l }
+            return try { genBlockBody(b0, true).t } finally {
+                inDryRun = around
+                scopes.removeAt(scopes.size - 1); inCoroutine = sco; probedLambda = spl
+                body.setLength(sb); allocas.setLength(sa); cur = sc; term = st; moves.restore()
+            }
+        }
+        val usedAround = usedReceivers; val used = HashSet<Any>()
+        usedReceivers = used
+        val rt = try { ret ?: dryRun().let { if (it == Ty.Nothing) Ty.Unit else it } } finally { usedReceivers = usedAround }
         val free = LinkedHashSet<String>()
         val named = HashSet<String>()  // without the `f` of `x.f()`
         for (s in b0.stmts) for (u in Uses.ofStmt(s)) { free.add(u.node.n); if (!u.recvCall) named.add(u.node.n) }
@@ -5004,6 +5083,27 @@ class NativeBackend(internal val prog: Program, internal val genericClasses: Map
             if (ownRc?.has(n) == true) continue
             if (o != null && (n == "this" || n == "\$self" || uses(o, n))) outer = true
         }
+        if (o != null && !outer) outer = callsMemberExt(o, b0)
+        // Names that are neither declared nor members may be the standard library's for a receiver around the lambda
+        // (`fun String.f() = { uppercase() }`): which ones, a dry run tells.
+        if (ret != null && (recvL != null || o != null)) {
+            val bound = boundNames(b0)
+            val receivers = recvL != null || around(o!!).isNotEmpty()
+            fun mayNeedReceiver(n: String): Boolean {
+                if (n in bound || n in pnames || n in recvNames || isDeclared(n) || ownRc?.has(n) == true) return false
+                // A function with receiver called without one gets the implicit one.
+                val value = lookup(n)?.t ?: o?.fields?.firstOrNull { it.first == n }?.second
+                return if (value != null) isRecvFn(value) else o?.has(n) != true && (receivers || n in extFuns)
+            }
+            if (named.any(::mayNeedReceiver)) {
+                usedReceivers = used
+                try { probe { dryRun() } } finally { usedReceivers = usedAround }
+            }
+        }
+        usedAround?.addAll(used)
+        val usesRecv = recvL != null && recvL in used
+        if (usesRecv && "this" !in pnames && caps.none { it.first == "this" }) caps.add("this" to recvL.t)
+        if (OUTER in used) outer = true
         val capNames = caps.map { it.first }.toSet()
         val lamBody0 = if (!outer) b0 else b0.rewritten ?: run {
             val oc = o!!
@@ -5011,43 +5111,29 @@ class NativeBackend(internal val prog: Program, internal val genericClasses: Map
             ScopedNames { x ->
                 when {
                     x is NameE && ownRc?.has(x.n) == true -> null
-                    x is NameE && ((x.n == "this" && "this" !in pnames) || x.n == "\$self") -> NameE("\$outer")
+                    x is NameE && ((x.n == "this" && "this" !in pnames && "this" !in capNames) || x.n == "\$self") -> NameE("\$outer")
                     x is NameE && x.n !in pnames && x.n !in capNames && (oc.index(x.n) >= 0 || "\$prop\$${x.n}" in oc.methods) -> MemberE(NameE("\$outer"), x.n, false, implicit = true)
                     x is NameE && x.n !in pnames && x.n !in capNames && x.n in oc.methods -> MemberE(NameE("\$outer"), x.n, false, implicit = true)
                     else -> null
-                }?.also { it.line = x.line }
+                }?.also { it.line = x.line; it.outerThis = x.outerThis || x is NameE && x.n == "this" }
             }.block(b0)
         }.also { b0.rewritten = it }
         if (outer) caps.add("\$outer" to Ty.Cls(o!!.name))
         val lamBody = if (recvNames.isEmpty()) lamBody0 else RecvCaps.map.getOrPut(lamBody0) {
             ScopedNames { x -> if (x is NameE && x.n in recvNames) MemberE(NameE("\$recv"), x.n, false, implicit = true, line = x.line) else null }.block(lamBody0)
         }
-        if (recvNames.isNotEmpty()) caps.add("\$recv" to recvL!!.t)
+        if (recvNames.isNotEmpty() || usesRecv && "this" in pnames || rc != null && rc !== o && callsMemberExt(rc, b0)) caps.add("\$recv" to recvL!!.t)
         // `this` of an enclosing extension / receiver lambda used in a plain lambda: captured as `$thisCap`
         // (inside the lambda's own code `this` is the closure object).
         val ti = if ("this" in pnames) -1 else caps.indexOfFirst { it.first == "this" }
         val lamBodyT = if (ti < 0) lamBody else {
             caps[ti] = "\$thisCap" to caps[ti].second
-            ThisCaps.map.getOrPut(lamBody) { Subst(emptyMap(), { x -> if (x is NameE && x.n == "this") NameE("\$thisCap", line = x.line) else null }).block(lamBody) }
-        }
-        val rt = when {
-            ret == Ty.Unit -> Ty.Unit
-            ret != null -> ret
-            else -> {
-                // Probe the body's type in the current context; the probe's IR is rolled back.
-                val sb = body.length; val sa = allocas.length; val sc = cur; val st = term; val moves = Moves()
-                val sco = inCoroutine; inCoroutine = susp
-                val spl = probedLambda; probedLambda = b0
-                scopes.add(Scope())
-                pnames.forEachIndexed { i, n -> val l = declare(n, ptys[i], false, false); if ((declared.isEmpty() && !asRecvFn && recvAt < 0) || i < recvAt) scopes.last().vars["\$ctx\$p${tmpN++}"] = l }
-                val t = try { genBlockBody(b0, true).t } finally {
-                    scopes.removeAt(scopes.size - 1); inCoroutine = sco; probedLambda = spl
-                    body.setLength(sb); allocas.setLength(sa); cur = sc; term = st; moves.restore()
-                }
-                if (t == Ty.Nothing) Ty.Unit else t
-            }
+            ThisCaps.map.getOrPut(lamBody) { Subst(emptyMap(), { x -> if (x is NameE && x.n == "this") NameE("\$thisCap", line = x.line).also { it.outerThis = true } else null }).block(lamBody) }
         }
         val fnT = fnTy(ptys, rt, asRecvFn, susp)
+        // Its class would differ from the one made when the lambda around it is a class: with a class for every
+        // combination, their number would double with each level of nesting.
+        if (inDryRun) return Val("null", fnT, false)
         // Inside a generic function instance, a body naming its type parameters (`it as T`) is compiled as its own
         // class with them substituted (the class is generated outside the instance's type bindings).
         val usedTps = if (tenv.isEmpty()) emptyList() else typeNamesIn(lamBodyT).filter { it in tenv }.distinct().sorted()
