@@ -648,7 +648,8 @@ fun kxTypeOf(decoder: Decoder, base: String): String {
 }
 """
 
-val SERIALIZATION_USE = Regex("""@Serializable\b|\bkotlinx\.serialization\b|\bJson\s*[.{(]|\bKSerializer\b|\bJson(Element|Object|Array|Primitive|Null)\b""")
+/** Nothing of the library can be named without its package, and `Json` is a likely name for a program's own class. */
+val SERIALIZATION_USE = Regex("""\bkotlinx\.serialization\b""")
 /** A declaration with annotations: the annotations, the modifiers, the keyword and the name. */
 private val ANNOTATED_DECL = Regex("""((?:@\w+(?:\s*\([^()]*\))?\s+)+)((?:(?:public|internal|private|data|sealed|open|abstract|final|value|enum)\s+)*)(class|interface|object)\s+(\w+)""")
 /** `@Serializable`, `@Serializable(X::class)` or `@Serializable(with = X::class)`; the group is the last name of `X`. */
