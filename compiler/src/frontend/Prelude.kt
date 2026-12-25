@@ -75,8 +75,9 @@ open class LongProgression(val first: Long, val last: Long, val step: Long) {
         return ((first - last) / (0L - step) + 1L).toInt()
     }
     fun toList(): List<Long> {
-        val r = ArrayList<Long>()
-        for (x in this) r.add(x)
+        // Not a `for` loop: the iterator that sequences add goes through this list.
+        val r = ArrayList<Long>(); var x = first
+        if (!isEmpty()) while (true) { r.add(x); if (x == last) break; x = x + step }
         return r
     }
 }
@@ -111,8 +112,9 @@ open class CharProgression(val first: Char, val last: Char, val step: Int) {
         return (first - last) / (0 - step) + 1
     }
     fun toList(): List<Char> {
-        val r = ArrayList<Char>()
-        for (x in this) r.add(x)
+        // Not a `for` loop: the iterator that sequences add goes through this list.
+        val r = ArrayList<Char>(); var x = first
+        if (!isEmpty()) while (true) { r.add(x); if (x == last) break; x = x + step }
         return r
     }
 }

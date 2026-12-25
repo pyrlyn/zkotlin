@@ -517,7 +517,7 @@ internal fun NativeBackend.method(r: Val, n0: String, e0: CallE): Val {
             return withTemps(listOf(r)) { (x) -> genExpr(BinE(BinOp.XOR, x, UnE(UnOp.NEG, IntL(1, t == Ty.I64 || t == Ty.U64), line = line), line = line)) }
     }
     // `x.pow(y)` of kotlin.math: `y` may be an Int.
-    if (n == "pow" && t.isFp && e0.args.size == 1 && n !in extFuns) return mathCall("pow", t, r, genExpr(e0.args[0]))
+    if (n == "pow" && t.isFp && e0.args.size == 1 && extFuns[n].orEmpty().none { extMatches(t, it.params[0].type, it.typeParams) }) return mathCall("pow", t, r, genExpr(e0.args[0]))
     // `(1..9).step(2)`.
     if (n == "step" && progKind(t) != null && e0.args.size == 1 && e0.args[0] !is NamedE)
         return withTemps(listOf(r)) { (x) -> genExpr(BinE(BinOp.STEP, x, e0.args[0], line = line)) }
@@ -937,7 +937,7 @@ internal fun NativeBackend.charOp(op: BinOp, a: Val, b: Val): Val {
         op == BinOp.MINUS && a.t == Ty.Char && b.t == Ty.Char -> arith(BinOp.MINUS, asInt(a), asInt(b))
         // Char arithmetic wraps modulo 2^16.
         (op == BinOp.PLUS || op == BinOp.MINUS) && a.t == Ty.Char && b.t.isInt -> Val(emitT("and i32 ${arith(op, asInt(a), coerce(b, Ty.I32)).v}, 65535"), Ty.Char)
-        op == BinOp.PLUS && a.t == Ty.Str -> concat(a, b)
+        op == BinOp.PLUS && (a.t == Ty.Str || a.t == Ty.Char && b.t == Ty.Str) -> concat(a, b)
         else -> fail("operator $op on ${a.t} and ${b.t}")
     }
 }

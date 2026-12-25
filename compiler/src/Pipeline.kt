@@ -54,7 +54,7 @@ private fun unqualifyLibrary(toks: List<Tok>): List<Tok> {
     val out = ArrayList<Tok>(toks.size); var i = 0
     while (i < toks.size) {
         if (i + 4 < toks.size && toks[i].k == K.ID && toks[i].s == "kotlin" && toks[i + 1].s == "." && (i == 0 || toks[i - 1].s !in setOf("import", "package", "."))) {
-            val at = if (toks[i + 2].s in setOf("math", "random", "collections") && toks[i + 3].s == ".") i + 4 else i + 2
+            val at = if (toks[i + 2].s in setOf("math", "random", "collections", "properties", "text", "io", "ranges", "sequences", "comparisons") && toks[i + 3].s == ".") i + 4 else i + 2
             if (toks[at].s !in declared && (toks[at].s in LIBRARY_TYPE_NAMES || at == i + 4)) i = at
         }
         out.add(toks[i++])
