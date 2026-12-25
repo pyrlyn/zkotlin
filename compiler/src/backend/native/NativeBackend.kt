@@ -3914,8 +3914,8 @@ class NativeBackend(internal val prog: Program, internal val genericClasses: Map
             // A generic call argument (`Continuation(ctx) { ... }`) is generated after the others, with the parameter type as
             // its expected type when the other arguments bound it (its own type arguments are then inferred from it).
             fun genericArg(a: E) = a is CallE && (a.callee as? NameE)?.n?.let { it in genericFuns && it !in sigs } == true
-            // `::f` of an overloaded function: resolved after the other arguments, from the bound parameter type.
-            fun ovRef(a: E) = a is UnE && a.op == UnOp.REF && a.e is NullL && a.ref!! in Overloads.map && lookup(a.ref) == null
+            // `::f` of an overloaded, generic or built-in function: resolved after the other arguments, from the bound parameter type.
+            fun ovRef(a: E) = a is UnE && a.op == UnOp.REF && a.e is NullL && needsExpected(a.ref!!)
             all.forEachIndexed { i, a -> if (a !is LambdaE && !genericArg(a) && !ovRef(a)) { rawN[i] = genExpr(a); track(rawN[i]!!); if (e.typeArgs.isEmpty()) cs.collect(f.params[i].type, rawN[i]!!.t, f.typeParams) } }
             if (all.any { it !is LambdaE && genericArg(it) }) {
                 val env0 = LinkedHashMap(env)
@@ -3935,9 +3935,20 @@ class NativeBackend(internal val prog: Program, internal val genericClasses: Map
             all.forEachIndexed { i, a ->
                 if (ovRef(a)) {
                     val pt = f.params[i].type
+                    fun bound(r: TypeRef): Boolean = (r.name !in f.typeParams || r.name in env) && r.args.all { bound(it) }
+                    if ((a as UnE).ref!! !in Overloads.map || !bound(pt)) {
+                        if (baseFn(pt.name) == "\$Fn" && pt.args.dropLast(1).all { bound(it) }) {
+                            val sv = tenv; tenv = sv + env
+                            refExpected = try { FunSig("invoke", pt.args.dropLast(1).map { resolve(it) }, Ty.Unit) } finally { tenv = sv }
+                        }
+                        rawN[i] = try { genExpr(a) } finally { refExpected = null }
+                        track(rawN[i]!!)
+                        unify(pt, rawN[i]!!.t, f.typeParams, env)
+                        return@forEachIndexed
+                    }
                     val sv = tenv; tenv = sv + env
-                    val et = try { resolve(pt) } catch (x: CompileError) { fail("cannot infer the type of ${(a as UnE).op}") } finally { tenv = sv }
-                    rawN[i] = adaptedRef(a, et) ?: fail("cannot resolve ${(a as UnE).op}")
+                    val et = try { resolve(pt) } catch (x: CompileError) { fail("cannot infer the type of ::${a.ref}") } finally { tenv = sv }
+                    rawN[i] = adaptedRef(a, et) ?: fail("cannot resolve ::${a.ref}")
                     track(rawN[i]!!)
                     return@forEachIndexed
                 }
@@ -4674,6 +4685,10 @@ class NativeBackend(internal val prog: Program, internal val genericClasses: Map
     /** Set while generating a call whose receiver is `x!!` (see [method]). */
     internal var nonNullRecv = false
 
+    /** Is `::n` a function that only the expected type tells apart: overloaded, generic or known to the compiler alone? */
+    private fun needsExpected(n: String): Boolean = lookup(n) == null && (n in Overloads.map || funDecls[n]?.typeParams?.isNotEmpty()
+        ?: (n !in classDecls && n !in globalVars && prog.globals.none { it.name == n } && "\$get\$$n" !in sigs && owner?.let { hasMethod(Ty.Cls(it.name), n) || it.index(n) >= 0 } != true))
+
     /** An argument with a known parameter type: lambdas get their parameter/return types from a function type. */
     internal fun argFor(a: E, t: Ty, own: Boolean = false): Val =
         adaptedRef(a, t) ?: if (a is LambdaE) (samSig(t)?.let { (s, recv) -> genLambda(a, s.params, s.ret, recv, susp = s.suspend) }
@@ -4916,8 +4931,15 @@ class NativeBackend(internal val prog: Program, internal val genericClasses: Map
             ?: builtinMember(t, name)?.also { if (name == "get") builtinGet = true }
             ?: knownCall(t, name, bound)
         if (recv == null) {
+            // A generic or built-in function, or one of several overloads: the expected parameters tell which one is meant.
+            fun expected(): Val? {
+                val values = exp?.params?.mapIndexed { i, t -> "ref\$$i" to t } ?: return null
+                fun call(xs: List<E>) = CallE(NameE(n, line = line), emptyList(), xs, null, line = line)
+                if (probeWith(values, call(values.map { NameE(it.first, line = line) })) == null) return null
+                return lam(values.map { tyRef(it.second) }, ::call)
+            }
             funDecls[n]?.let { f ->
-                if (f.typeParams.isNotEmpty()) fail("reference to generic function $n is not supported")
+                if (f.typeParams.isNotEmpty()) return expected() ?: fail("reference to generic function $n is not supported")
                 return lam(f.params.map { it.type }) { xs -> CallE(NameE(n, line = line), emptyList(), xs, null, line = line) }
             }
             classDecls[n]?.takeIf { it.typeParams.isEmpty() && it.enumEntries == null }?.let { c ->
@@ -4934,7 +4956,7 @@ class NativeBackend(internal val prog: Program, internal val genericClasses: Map
                 val st = if (isVar) setLam(listOf(tyRef(fnSig(g.t)!!.ret))) { NameE(n, line = line) } else null
                 return propRef(g, st, n)
             }
-            fail("unsupported callable reference ::$n")
+            return expected() ?: fail("unsupported callable reference ::$n")
         }
         // An anonymous `fun R.(...)` that captures locals is a local holding a lambda (receiver first): `R::$afN` is that value.
         if (recv is NameE && n.startsWith("\$af")) lookup(n)?.let { l -> if (fnSig(l.t) != null) return asRecvFn(genExpr(NameE(n, line = line))) }

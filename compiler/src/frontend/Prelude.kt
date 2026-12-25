@@ -1974,14 +1974,16 @@ private val IMPLICIT_RECEIVER = Regex("""\b(apply|run|with|build(String|List|Set
 private val IMPLICIT_CALL = Regex("""(?<![.\w])(?<!fun )(\w+)\s*([({<])""")
 
 private val MEMBER_REFERENCE = Regex("""[\w>)]\s*\??::\s*(\w+)""")
+private val FREE_REFERENCE = Regex("""(?<![\w>)?])::\s*(\w+)""")
 
 /**
- * Calls that may have an implicit receiver (`xs.apply { removeAll { it > 1 } }`) and references (`String::toDouble`),
- * written with a dot as the parts of the library are looked for.
+ * Calls that may have an implicit receiver (`xs.apply { removeAll { it > 1 } }`) and references (`String::toDouble`,
+ * `::maxOf`), written as the parts of the library are looked for.
  */
 private fun implicitCalls(text: String): String =
     (if (IMPLICIT_RECEIVER.containsMatchIn(text)) IMPLICIT_CALL.findAll(text).map { "\n." + it.groupValues[1] + it.groupValues[2] }.toSet().joinToString("") else "") +
-        MEMBER_REFERENCE.findAll(text).map { it.groupValues[1] }.filter { it != "class" }.toSet().joinToString("") { "\n.$it()" }
+        MEMBER_REFERENCE.findAll(text).map { it.groupValues[1] }.filter { it != "class" }.toSet().joinToString("") { "\n.$it()" } +
+        FREE_REFERENCE.findAll(text).map { it.groupValues[1] }.toSet().joinToString("") { "\n$it()" }
 
 fun withPrelude(text: String, p: Program): Program {
     // The serialization library uses other parts of the library itself.
