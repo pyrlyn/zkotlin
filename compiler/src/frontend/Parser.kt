@@ -1936,8 +1936,14 @@ class Parser(toks: List<Tok>) {
                             }.map { sub.ty(it) },
                                 capFun.getValue(x.callee.n).map { (c, _) -> NameE(c, line = x.line) } + x.args.map { sub.e(it) },
                                 x.lambda?.let { sub.block(it) }, line = x.line)
-                        x is UnE && x.op == UnOp.REF && x.e is NullL && x.ref!! in capFun ->
-                            throw CompileError("line ${x.line}: references to recursive, generic or vararg capturing local functions are not supported")
+                        x is UnE && x.op == UnOp.REF && x.e is NullL && x.ref!! in capFun -> {
+                            // The reference of a lifted function carries the captured values: a lambda that passes them.
+                            val d = decls.first { it is FunD && it.name == x.ref } as FunD
+                            if (d.typeParams.isNotEmpty() || d.recv != null || d.params.any { it.vararg }) throw CompileError("line ${x.line}: references to generic or vararg capturing local functions are not supported")
+                            val ps = d.params.map { "\$ref\$${it.name}" }
+                            val call = CallE(NameE(rename.getValue(d.name), line = x.line), emptyList(), (capFun.getValue(d.name).map { it.first } + ps).map { NameE(it, line = x.line) }, null, line = x.line)
+                            LambdaE(Block(listOf(ExprS(call, line = x.line)), ps, d.params.map { sub.ty(it.type) }), line = x.line)
+                        }
                         x is CallE && x.lambda == null && x.callee is MemberE && !x.callee.safe && lamFns[x.callee.n]?.recv != null && x.callee.n !in ownerNames ->
                             lamArgs(lamFns.getValue(x.callee.n), x.args, x.line)?.let { a ->
                                 CallE(NameE(x.callee.n, line = x.line), emptyList(), (listOf(x.callee.recv) + a).map { sub.e(it) }, null, line = x.line) }
