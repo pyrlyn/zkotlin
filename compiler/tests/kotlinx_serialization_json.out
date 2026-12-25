@@ -1,0 +1,84 @@
+missing! SE Field 'zip' is required for type with serial name 'Address', but it was missing at path: $
+missing2! SE Fields [city, zip] are required for type with serial name 'Address', but they were missing at path: $
+missingIn! SE Field 'city' is required for type with serial name 'Address', but it was missing at path: $.a
+missingInMap! SE Field 'city' is required for type with serial name 'Address', but it was missing at path: $.m['5']
+colon! SE Expected colon ':', but had '1' instead at path: $
+notarr! SE Expected start of the array '[', but had '5' instead at path: $.xs
+badint! SE Unexpected symbol 'a' in numeric literal at path: $.xs[0]
+intfloat! SE Unexpected symbol '.' in numeric literal at path: $.xs[0]
+intbig! SE Failed to parse int for input '99999999999' at path: $.xs[0]
+badbool! SE Expected valid boolean literal prefix, but had '1' at path: $.b
+qbool: P(a=null, xs=[], r=USER, d=0.0, b=true, m={}, s=)
+qint: P(a=null, xs=[12], r=USER, d=2.5, b=false, m={}, s=)
+unqstr! SE Expected quotation mark '"', but had 'a' instead at path: $.s
+numstr! SE Expected quotation mark '"', but had '1' instead at path: $.s
+nullstr! SE Expected string literal but 'null' literal was found at path: $.s|Use 'coerceInputValues = true' in 'Json {}' builder to coerce nulls if property has a default value.
+nullint! SE Unexpected symbol 'n' in numeric literal at path: $.xs[0]
+unknown! SE Encountered an unknown key 'zz' at path: $|Use 'ignoreUnknownKeys = true' in 'Json {}' builder or '@JsonIgnoreUnknownKeys' annotation to ignore unknown keys.
+unknownIn! SE Encountered an unknown key 'q' at path: $.a|Use 'ignoreUnknownKeys = true' in 'Json {}' builder or '@JsonIgnoreUnknownKeys' annotation to ignore unknown keys.
+enum! SE Role does not contain element with name 'BOSS' at path $.r
+nan! SE Unexpected special floating-point value NaN. By default, non-finite floating point values are prohibited because they do not conform JSON specification.|It is possible to deserialize them using 'JsonBuilder.allowSpecialFloatingPointValues = true'
+nullable missing! SE Field 'y' is required for type with serial name 'N', but it was missing at path: $
+fl: {"f":1.5,"c":"x","sh":3,"by":4}
+w: {"p":{"first":1,"second":"a"},"t":{"first":1,"second":2,"third":3},"st":["q"],"sh":[{"type":"c","r":1},null,{"type":"o"}]}
+wback: W(p=(1, a), t=(1, 2, 3), st=[q], sh=[C(r=1), null, O])
+sealed! SE Serializer for subclass 'zz' is not found in the polymorphic scope of 'Sh' at path: $|Check if class with serial name 'zz' exists and serializer is registered in a corresponding SerializersModule.|To be registered automatically, class 'zz' has to be '@Serializable', and the base class 'Sh' has to be sealed and '@Serializable'.
+sealed no type! SE Class discriminator was missing and no default serializers were registered in the polymorphic scope of 'Sh'.
+list: [{"city":"a","zip":1}]{"k":[1,null]}5"x\u0001\b\fé/"{"type":"o"}{}
+dlist: [null, Address(city=a, zip=1)]
+trail! SE Expected EOF after parsing, but had x instead at path: $
+tcomma2! SE Trailing comma before the end of JSON object at path: $|Trailing commas are non-complaint JSON and not allowed by default. Use 'allowTrailingComma = true' in 'Json {}' builder to support them.
+eof! SE Expected end of the array or comma at path: $
+empty! SE Cannot read Json element because of unexpected end of the input at path: $
+dup: {"a":2}
+lit: abc[1.50,1e5,tru]
+pretty: {
+    "a": {
+        "city": "x",
+        "zip": 1
+    },
+    "xs": [
+        1,
+        2
+    ],
+    "r": "USER",
+    "d": 0.0,
+    "b": false,
+    "m": {
+        "1": {
+            "city": "q",
+            "zip": 3
+        }
+    },
+    "s": ""
+}
+prettyEl: {
+    "a": [],
+    "b": {},
+    "c": [
+        1,
+        [
+            2
+        ]
+    ]
+}
+indent: [
+ 1
+]
+lenient: P(a=null, xs=[1], r=USER, d=0.0, b=true, m={}, s=abc)
+nonulls: {"x":1}N(x=null, y=null)
+disc: {"#k":"c","r":2}
+nanok: {"d":NaN}P(a=null, xs=[], r=USER, d=Infinity, b=false, m={}, s=)
+comments: [1, 2]
+ci: P(a=null, xs=[], r=ADMIN, d=0.0, b=false, m={}, s=)
+copy: N(x=null, y=null)
+el: 1true4[a, b, c]3truenullenulltruetruetrue
+el2! IAE Element class kotlinx.serialization.json.JsonLiteral is not a JsonObject
+el3! IAE Element class kotlinx.serialization.json.JsonObject is not a JsonPrimitive
+el4! IAE Unexpected symbol 'x' in numeric literal at path: $
+el5: null2.5[true, "x", null, 2.5]
+build: {"a":1,"b":"x","c":true,"n":null,"l":[1,"z",{"q":2.5}],"o":{"k":null}}
+eq: true
+toel: 1Address(city=b, zip=2)
+elmiss! SE Field 'zip' is required for type with serial name 'Address', but it was missing
+ser: kotlin.collections.ArrayListAddress[1,null]{"a":{"city":"b","zip":1}}

@@ -1,4 +1,5 @@
 // kotlinx.serialization subset (Kotlinx.kt): @Serializable classes, Json encode/decode, JsonElement tree.
+import kotlinx.serialization.SerializationException
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.*
 

@@ -101,7 +101,7 @@ Kernel time ns (in-process clock), peak RSS (`/usr/bin/time -l`), CPU % = (user+
   receivers (`Array<String>::first`). Arrays compare and hash by identity; a printed array shows its contents (`[1, 2]`,
   as a data class's `toString` does; Kotlin prints `[I@hash` for a bare primitive array). Not yet: smart casts to
   `Array<*>` from `Any`, overloads on `Array<A>` / `Array<B>` receivers, calling `main(args)` from code.
-- kotlinx subsets (`compiler/src/frontend/Kotlinx.kt`, tests `kotlinx_coroutines`, `kotlinx_serialization`):
+- kotlinx subsets (`compiler/src/frontend/Kotlinx.kt` and `Serialization.kt`, tests `kotlinx_coroutines`, `kotlinx_serialization`):
   coroutines (`runBlocking` (also nested) and `coroutineScope`, both returning their block's value, `launch`, `async`/`await`, `Job` with cancellation
   (`cancel`, `isActive`, `CancellationException` at suspension points, children cancelled with the parent), `Channel` (all capacities, iteration, `produce`, `receiveCatching`), `select`/`selectUnbiased`,
   cold `Flow`): CPS. `suspend fun` and suspend function types (`suspend () -> T`, `suspend R.() -> T`) compile to LLVM
@@ -115,7 +115,9 @@ Kernel time ns (in-process clock), peak RSS (`/usr/bin/time -l`), CPU % = (user+
   `suspendCoroutine`, `startCoroutine`/`createCoroutine` (also with a receiver). Suspend calls are only
   allowed in suspend functions/lambdas (and in lambdas the compiler inlines, e.g. `forEach`). Serialization: `@Serializable`
   classes (Int/Long/Double/Boolean/String, nested @Serializable, sealed hierarchies, enums, `List<T>`, `Map<K, V>`, nullable) with `X.serializer()`,
-  `Json.encodeToString/decodeFromString(serializer, ...)`, `parseToJsonElement` and the `JsonElement` tree.
+  `Json.encodeToString/decodeFromString` with or without a serializer, serializers written by hand
+  (`@Serializable(with = ...)`, `encodeStructure`/`decodeStructure`), `@Transient`, `@Required`, `@EncodeDefault`, `@JsonNames`,
+  the settings of `Json { ... }`, `parseToJsonElement` and the `JsonElement` tree with its builders.
 - Not yet: user generics, function types and general lambdas, inheritance from classes (open/abstract/sealed), objects and
   companions, enums, inline/value classes, extension and operator functions, default/named arguments, exceptions,
   labeled jumps. `compiler/tests/upstream/report.md` ranks the missing features by upstream test count.

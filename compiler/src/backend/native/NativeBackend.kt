@@ -288,6 +288,7 @@ class NativeBackend(internal val prog: Program, internal val genericClasses: Map
         if (v.t is Ty.ListTy && t is Ty.ListTy && elemUpcast(v.t.elem, t.elem)) return Val(v.v, t, v.owned)
         if (v.t is Ty.MapTy && t is Ty.MapTy && v.t.k == t.k && elemUpcast(v.t.v, t.v)) return Val(v.v, t, v.owned)
         toIterable(v, t)?.let { return it }
+        if ((t is Ty.ListTy || t is Ty.MapTy) && jsonElements(v.t) != null) return coerce(jsonCollection(v)!!, t)
         // Into code that drops nullability (generic instances): a checked unbox, like `!!`.
         if (v.t is Ty.NBox && t !is Ty.NBox && t.llvm != "ptr" && t != Ty.Unit) return coerce(genNonNull(v), t)
         if (t is Ty.NBox && v.v != "null") {
@@ -1757,6 +1758,7 @@ class NativeBackend(internal val prog: Program, internal val genericClasses: Map
         // `for (x in c)` over a class or interface with `operator fun iterator()` (hasNext/next): a while loop over the iterator.
         if (!(it is BinE && it.op in setOf(BinOp.RANGE, BinOp.UNTIL, BinOp.DOWN_TO, BinOp.STEP))) {
             val pt = probeType(it)
+            jsonElements(pt)?.let { p -> return genFor(ForS(s.name, MemberE(it, p, false, line = s.line), s.body, s.line).also { f -> f.label = s.label }) }
             if (pt is Ty.MapTy && "kxEntries" in extFuns && compilationContext.mapLoops.getOrPut(s.body) { mapLoop(s) }.entryUsed)
                 return genFor(ForS(s.name, CallE(MemberE(it, "kxEntries", false, line = s.line), emptyList(), emptyList(), null, line = s.line), s.body, s.line).also { f -> f.label = s.label })
             val methods = when (pt) { is Ty.Cls -> classes[pt.name]?.methods; is Ty.Iface -> ifaces[pt.name]?.methods; else -> null }
@@ -2838,6 +2840,7 @@ class NativeBackend(internal val prog: Program, internal val genericClasses: Map
             return Val(emitT("bitcast ${i.llvm} ${coerce(genExpr(e.args[0]), i).v} to ${t.llvm}"), t)
         }
         if (callee is NameE && callee.n in ENUM_FUNS && e.typeArgs.size == 1 && callee.n !in funDecls && lookup(callee.n) == null) return genEnumFun(callee.n, e)
+        serializationCall(e)?.let { return it }
         if (qn != null && qn in NANOS) return Val(emitT("call i64 @rt_nanos()"), Ty.I64)
         if (callee is NameE && callee.n == "staticCFunction" && lookup(callee.n) == null && callee.n !in funDecls) return genStaticCFunction(e)
         if (qn != null && (qn == "kotlin.math.sqrt" || qn == "kotlin.math.abs")) return genNamedCall(qn, e)
@@ -4743,6 +4746,15 @@ class NativeBackend(internal val prog: Program, internal val genericClasses: Map
             if (names.size != rest.size) fail("lambda expects ${rest.size} parameters, has ${names.size}")
             // Declared parameter types (`{ x: Int -> }`) must agree with the function type.
             b0.paramTypes.forEachIndexed { i, pt -> if (pt != null && resolve(pt) != rest[i]) fail("lambda parameter '${names[i]}' is declared ${resolve(pt)}, expected ${rest[i]}") }
+            // An enclosing lambda took the names that it does not know for members of the object or receiver around it;
+            // those that this lambda's receiver has are its members.
+            val own = (ps[0] as? Ty.Cls)?.let { classes[it.name] }
+            fun taken(x: E) = x is MemberE && x.implicit && own?.has(x.n) == true
+            var any = false
+            if (own != null) Subst(emptyMap(), rw = { x -> if (taken(x)) any = true; null }).block(b0)
+            if (any) return genLambda(LambdaE(compilationContext.ownReceiverNames.getOrPut(b0 to own!!.name) {
+                Subst(emptyMap(), rw = { x -> if (taken(x)) NameE((x as MemberE).n, line = x.line) else null }).block(b0)
+            }, line = e.line), ps, ret, true, asRecvFn, susp)
             val b1 = RecvLambdas.map.getOrPut(b0) { Block(b0.stmts, listOf("this") + names.mapIndexed { i, n -> if (n == "_") "\$_$i" else n }, emptyList()) }
             return genLambda(LambdaE(b1, line = e.line), ps, ret, false, asRecvFn = true, susp = susp)
         }
@@ -4805,15 +4817,15 @@ class NativeBackend(internal val prog: Program, internal val genericClasses: Map
                 when {
                     x is NameE && ownRc?.has(x.n) == true -> null
                     x is NameE && ((x.n == "this" && "this" !in pnames) || x.n == "\$self") -> NameE("\$outer")
-                    x is NameE && x.n !in pnames && x.n !in capNames && (oc.index(x.n) >= 0 || "\$prop\$${x.n}" in oc.methods) -> MemberE(NameE("\$outer"), x.n, false)
-                    x is NameE && x.n !in pnames && x.n !in capNames && x.n in oc.methods -> MemberE(NameE("\$outer"), x.n, false)
+                    x is NameE && x.n !in pnames && x.n !in capNames && (oc.index(x.n) >= 0 || "\$prop\$${x.n}" in oc.methods) -> MemberE(NameE("\$outer"), x.n, false, implicit = true)
+                    x is NameE && x.n !in pnames && x.n !in capNames && x.n in oc.methods -> MemberE(NameE("\$outer"), x.n, false, implicit = true)
                     else -> null
                 }?.also { it.line = x.line }
             }.block(b0)
         }.also { b0.rewritten = it }
         if (outer) caps.add("\$outer" to Ty.Cls(o!!.name))
         val lamBody = if (recvNames.isEmpty()) lamBody0 else RecvCaps.map.getOrPut(lamBody0) {
-            ScopedNames { x -> if (x is NameE && x.n in recvNames) MemberE(NameE("\$recv"), x.n, false, line = x.line) else null }.block(lamBody0)
+            ScopedNames { x -> if (x is NameE && x.n in recvNames) MemberE(NameE("\$recv"), x.n, false, implicit = true, line = x.line) else null }.block(lamBody0)
         }
         if (recvNames.isNotEmpty()) caps.add("\$recv" to recvL!!.t)
         // `this` of an enclosing extension / receiver lambda used in a plain lambda: captured as `$thisCap`
@@ -5121,7 +5133,11 @@ class NativeBackend(internal val prog: Program, internal val genericClasses: Map
         // `operator fun String?.plus` applies to nullable receivers, whose nullability is not tracked here.
         if (e.op == BinOp.PLUS && a.t == Ty.Str && extFuns["plus"]?.any { it.params[0].type.name == "String" && it.params[0].type.nullable } == true)
             fail("operator extension 'plus' on String? is not supported")
+        // If the right side throws, an owned left one gets released on the way out.
+        val holder = if (excMode && a.owned && a.t.isRef && !isQuiet(e.r)) { scopes.add(Scope()); declare("\$tmp${tmpN++}", a.t, false, true) } else null
+        if (holder != null) emit("store ptr ${a.v}, ptr ${holder.slot}")
         val b = genExpr(e.r)
+        if (holder != null) { emit("store ptr null, ptr ${holder.slot}"); releaseScope(scopes.last()); scopes.removeAt(scopes.size - 1) }
         val nullableEq = (e.op == BinOp.EQ || e.op == BinOp.NE) && (a.t is Ty.NBox || b.t is Ty.NBox)
         if ((a.t == Ty.Char || b.t == Ty.Char) && !nullableEq) return charOp(e.op, a, b)
         // `Double? == Int?` after nullable smart casts: null handling plus numeric promotion is not modelled yet.

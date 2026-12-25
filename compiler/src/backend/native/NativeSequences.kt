@@ -63,6 +63,7 @@ internal fun NativeBackend.sequenceMethod(r: Val, n: String, e: CallE): Val? {
             else -> null
         }
     }
+    if (jsonElements(t) != null && !hasMember(t, n) && extFuns[n].orEmpty().none { extMatches(t, it.params[0].type, it.typeParams) }) return call(jsonCollection(r)!!, n)
     // An `Iterable` of the program: what may stop early asks for the elements one by one, the rest works on a list of them.
     if (isIterable(t) && !hasMember(t, n) && n != "asSequence" && extFuns[n].orEmpty().none { it.name !in compilationContext.libFuns && extMatches(t, it.params[0].type, it.typeParams) }) return when (n) {
         in ITERABLE_EARLY -> call(call(r, "asSequence", plain("asSequence")), n)

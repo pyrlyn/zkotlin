@@ -1,0 +1,54 @@
+{"name":"x","day":"2026-1-2","price":150,"days":["1-2-3"]}
+Event(name=x, day=Day(2026-1-2), price=Money(150), fee=null, days=[Day(1-2-3)])
+{"name":"x","day":"2026-1-2","price":150,"fee":3,"days":["1-2-3"]}
+Event(name=x, day=Day(2026-1-2), price=Money(150), fee=Money(3), days=[Day(1-2-3)])
+{"r":1,"g":2,"name":"c"}
+Color(5,-1,z)
+[{"from":1,"to":2}]
+[Span(3..4)]
+"yes"true
+day: SerializationException
+color: SerializationException
+{"id":4,"kind":"k","shown":7}
+{"id":4,"kind":"other","shown":1,"hidden":2,"name":"nn","long-name":9}
+Opts(id=3, cache=cached3, kind=z, shown=7, hidden=8, name=o, long=6)
+required: SerializationException
+transient: SerializationException
+{"any":{"k":1,"l":["s",null]},"obj":{"z":true},"plain":"B","byLevel":{"top":1,"LOW":2},"grid":[[1,null],[]]}
+Raw(any={"k":1,"l":["s",null]}, obj={"z":true}, plain=B, byLevel={HIGH=1, LOW=2}, grid=[[1, null], []])
+[{"type":"text","id":1,"s":"a"},{"type":"Ping"},{"type":"Ping","id":5}]
+[Text(id=1, s=a), Ping(id=0), Ping(id=5)]
+{"a":[{"first":1,"second":"x"}],"b":[]}
+{a=[(1, x)], b=[]}
+null
+null
+[3,4]
+[3, 4]
+{"first":1.5,"second":"c","third":null}
+(1.5, c, null)
+{"type":"Ping","id":2}|{"type":"text","id":3,"s":"t"}
+[Ping(id=2), Text(id=3, s=t)]
+{"kind":"Ping","id":0}
+Text(id=1, s=q)
+[
+  {
+    "kind": "Ping",
+    "id": 0
+  },
+  {
+    "kind": "text",
+    "id": 1,
+    "s": "\"q\""
+  }
+]
+{"kind":"Ping","id":9}
+[1,2]{"a":null}
+["1-1-1",null]
+Event 6 name
+u
+Text(id=8, s=u)
+Raw(any=[1,2], obj=null, plain=B, byLevel={HIGH=1}, grid=[])
+Opts(id=1, cache=cached1, kind=p, shown=7, hidden=8, name=n, long=2)
+3
+12
+id=8, s="u" [id8, s"u"]

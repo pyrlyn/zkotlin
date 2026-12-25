@@ -930,6 +930,8 @@ class Parser(toks: List<Tok>) {
 
     private fun objectDecl(name: String): ClassD {
         val line = t[p - 1].line
+        // `data object Name`: the parser stands after the name.
+        val isData = p >= 3 && t[p - 3].k == K.ID && t[p - 3].s == "data"
         val supers = ArrayList<String>()
         val fields = ArrayList<FieldD>(); val inits = ArrayList<Any>()
         val superArgs = superList(supers, fields, inits)
@@ -937,7 +939,9 @@ class Parser(toks: List<Tok>) {
         val saved = curClass; curClass = null
         val savedNestOwner = nestOwner; nestOwner = name
         val savedObj = curObject; curObject = name
-        val ms = try { braceOnNextLine(); if (isOp("{")) enclosed(name) { members(fields, inits) } else emptyList() } finally { curClass = saved; curObject = savedObj; nestOwner = savedNestOwner }
+        val own = try { braceOnNextLine(); if (isOp("{")) enclosed(name) { members(fields, inits) } else emptyList() } finally { curClass = saved; curObject = savedObj; nestOwner = savedNestOwner }
+        val ms = if (!isData || own.any { it.name == "toString" && it.params.isEmpty() }) own else
+            own + FunD("toString", emptyList(), TypeRef("String", emptyList(), false), null, StrL(listOf(StrText(name)), line = line), line)
         if (name !in objects) objects.add(name)
         // During its own initialization the object's global is not assigned yet: `Obj.x` in initializers means `this.x`.
         val self = Subst(emptyMap(), rw = { x: E -> if (x is NameE && x.n == name) NameE("this", line = x.line) else null })
@@ -1408,6 +1412,7 @@ class Parser(toks: List<Tok>) {
             isId("data") && t[p + 1].k == K.ID && t[p + 1].s == "class" -> { next(); dataClass(classDecl()) }
             isId("enum") && t[p + 1].k == K.ID && t[p + 1].s == "class" -> { next(); classDecl(true) }
             !inner && isId("object") && t[p + 1].k == K.ID -> { next(); objectDecl(ident()) }
+            !inner && isId("data") && t[p + 1].k == K.ID && t[p + 1].s == "object" -> { p += 2; objectDecl(ident()) }
             !inner && isId("interface") -> interfaceDecl()
             else -> { p = save; return false }
         }
@@ -3371,7 +3376,22 @@ class Parser(toks: List<Tok>) {
     }
 
     private fun whenExpr(): E {
-        val subj = if (isOp("(")) { next(); val s = nested(1) { expr() }; expectOp(")"); s } else null
+        // `when (val x = e) { ... }`: `x` is a local of the `when` and its subject.
+        var local: VarS? = null
+        val subj = if (isOp("(")) {
+            next()
+            val s = nested(1) {
+                skipNL()
+                if (isId("val") && t[p + 1].k == K.ID) {
+                    val line = next().line; val name = ident()
+                    val type = if (isOp(":")) { next(); type() } else null
+                    skipNL(); expectOp("=")
+                    local = VarS(name, false, type, expr(), line = line)
+                    NameE(name, line = line)
+                } else expr()
+            }
+            expectOp(")"); s
+        } else null
         expectOp("{")
         val branches = nested(0) {
             val bs = ArrayList<WhenBranch>()
@@ -3389,6 +3409,7 @@ class Parser(toks: List<Tok>) {
             bs
         }
         expectOp("}")
-        return WhenE(subj, branches)
+        val res = WhenE(subj, branches)
+        return local?.let { WhenE(null, listOf(WhenBranch(null, Block(listOf(it, ExprS(res, line = it.line))))), line = it.line) } ?: res
     }
 }

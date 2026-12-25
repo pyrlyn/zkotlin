@@ -88,6 +88,8 @@ Polar Quest / GC status refreshed 2026-12-04 against main `b7013f8` and zgc main
 - A suspend function with an expression body needs no declared return type (golden `suspend_inferred_types`).
 - `print` and `println` write nothing of a template before all of it is computed (golden `template_order`).
 - Serialization: `@Serializable` enums (by name), `@SerialName`, default values for missing keys, nested lists, `Json.decodeFromString<T>(s)` / `encodeToString<T>(v)`.
+- Serialization: `Json { ... }` settings, calls without a serializer (also in inline functions with a reified `T`), serializers written by hand, `@Transient`, `@Required`, `@EncodeDefault`, `@JsonNames`, and the error messages of the real library except for offsets in the text (goldens `kotlinx_serialization_json`, `kotlinx_serialization_custom`).
+- `when (val x = ...)` (golden `when_subject_variable`); a name in nested lambdas with receivers belongs to the innermost receiver that has it, and `data object` prints its name (golden `nested_receivers`).
 - FFI demos: HTTP/1.0 server on sockets (`ffi/ffi_http`) and SQLite DAO (`ffi/ffi_sqlite`, `-lsqlite3` via `<test>.link`), both under --leak-check. Analysis: `docs/KTOR_ROOM.md`.
 
 ## 2. Current numbers
@@ -134,7 +136,7 @@ Rule for every step: one change -> `compiler/test.sh` green, upstream 3093/3093,
 18. Run upstream coroutines tests like upref.
 
 ### P3 - serialization
-19-21. Done: data classes, nested classes, lists (also nested), maps with Int/Long/String keys, nullable, defaults, `@SerialName` (properties, classes, enum entries), enums, reified decode/encode, sealed hierarchies with the `type` key and objects, defaults left out and unknown keys rejected as in the default `Json`; golden `kotlinx_serialization(_more, _maps, _sealed, _defaults)`. Left: open polymorphism (`SerializersModule`), custom serializers, `Json { ... }` settings, properties outside the primary constructor, `encodeToString(value)` without a serializer.
+19-21. Done: data classes, nested classes, lists (also nested), maps with Int/Long/String keys, nullable, defaults, `@SerialName` (properties, classes, enum entries), enums, reified decode/encode, sealed hierarchies with the `type` key and objects, defaults left out and unknown keys rejected as in the default `Json`; custom serializers, `Json { ... }` settings, calls without a serializer; golden `kotlinx_serialization(_more, _maps, _sealed, _defaults, _json, _custom)`. Left: open polymorphism (`SerializersModule`), properties outside the primary constructor, generic `@Serializable` classes, offsets in error messages.
 
 ### P4 - language and stdlib
 22. Real type inference instead of local builder-inference heuristics (accumulated debt). Done so far: `listOf`/`setOf`/`mapOf` of values of different types take the expected or the common type (golden `collections_mixed`), and so do `if`/`when` branches of different types (golden `any_mixed_branches`). Nullable primitives keep their nullability in generic types and function types (golden `nullable_generics`); left: `HashMap` values of nullable primitives, `Pair(null, x)`.

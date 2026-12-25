@@ -38,9 +38,14 @@ fun compileGenerics(p00: Program): String {
     val ifaceInst = LinkedHashMap<String, InterfaceD>()
     /** Generic supertype `I<Int>` -> its instance name, instantiating it if needed. */
     fun ensure(n: String, args0: List<TypeRef>): String {
-        // Nested user generics (`I<Box<String>>`) use their instance name, as the backend spells them (`I$Box$String`).
-        fun flat(t: TypeRef): TypeRef = if (t.args.isNotEmpty() && (t.name in generic || t.name in genericIfaces)) TypeRef(ensure(t.name, t.args), emptyList(), t.nullable) else t
-        val args = args0.map { canon(flat(it)) }
+        // Nested generics (`I<Box<String>>`) use their instance name, as the backend spells them (`I$Box$String`).
+        fun flat(t0: TypeRef): TypeRef {
+            val c = canon(t0); val t = TypeRef(c.name, c.args.map { flat(it) }, c.nullable)
+            // The runtime's map has primitive and string keys only (NativeBackend.mapTy).
+            val name = if (t.name == "HashMap" && OBJ_MAP in generic && t.args.size == 2 && (t.args[0].name !in RUNTIME_MAP_KEYS || t.args[0].nullable || t.args[1].nullable)) OBJ_MAP else t.name
+            return if (t.args.isNotEmpty() && (name in generic || name in genericIfaces)) TypeRef(ensure(name, t.args), emptyList(), t.nullable) else t
+        }
+        val args = args0.map { flat(it) }
         val m = mangle(n, args)
         generic[n]?.let { cd -> if (m !in inst) { origin[m] = n to args; inst[m] = Subst(cd.typeParams.zip(args).toMap()).cls(cd, m) } }
         genericIfaces[n]?.let { d -> if (m !in ifaceInst) {
@@ -260,8 +265,11 @@ fun isFnSuper(s: String) = s == "\$Fn" || s == "\$FnR"
 fun mangle(n: String, args: List<TypeRef>): String =
     n + args.joinToString("") { "$" + it.toString().replace("<", "$").replace(">", "$$").replace(",", "$").replace("?", "_N") }
 
+private val RUNTIME_MAP_KEYS = setOf("Byte", "Int", "Long", "UInt", "ULong", "Char", "String")
+
 /** Canonical spelling of a concrete type argument (`List<Int>` -> `ArrayList<Int>`), matching [tyRef]. */
-fun canon(t: TypeRef): TypeRef = TypeRef(when (t.name) { "List", "MutableList" -> "ArrayList"; "Map", "MutableMap" -> "HashMap"; else -> t.name },
+fun canon(t: TypeRef): TypeRef = TypeRef(when (t.name) { "List", "MutableList" -> "ArrayList"; "Map", "MutableMap", "LinkedHashMap" -> "HashMap"
+    "Set", "MutableSet", "LinkedHashSet" -> "HashSet"; "Short" -> "Int"; "UByte", "UShort" -> "UInt"; else -> t.name },
     t.args.map { canon(it) }, t.nullable && t.name in ANY_BOXED && t.name != "String")
 
 /** Concrete type back to a type reference (for type arguments inferred from values). */
@@ -411,7 +419,7 @@ open class Subst(val env: Map<String, TypeRef>, open val rw: ((E) -> E?)? = null
         is PostIncE -> PostIncE(e(x.target), x.op)
         is StrL -> StrL(x.parts.map { if (it is E) e(it) else it })
         is CallE -> CallE(e(x.callee), x.typeArgs.map { ty(it) }, x.args.map { e(it) }, blockN(x.lambda))
-        is MemberE -> MemberE(e(x.recv), x.n, x.safe)
+        is MemberE -> MemberE(e(x.recv), x.n, x.safe, x.implicit)
         is IndexE -> IndexE(e(x.recv), e(x.idx))
         is BinE -> BinE(x.op, e(x.l), e(x.r))
         is UnE -> UnE(x.op, e(x.e), x.ref)

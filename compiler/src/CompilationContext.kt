@@ -20,6 +20,8 @@ class CompilationContext {
     val thisCaps = HashMap<Block, Block>()
     val suspConvLambdas = HashMap<String, LambdaE>()
     val recvLambdas = HashMap<Block, Block>()
+    /** Body of a receiver lambda and the class of its receiver -> the body that finds the members of that class in it. */
+    val ownReceiverNames = HashMap<Pair<Block, String>, Block>()
     val typeParamBounds = HashMap<String, TypeRef>()
     val unboundedTypeParams = HashSet<String>()
     val recvLocalClasses = HashMap<String, String>()

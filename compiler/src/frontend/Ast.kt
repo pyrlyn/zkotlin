@@ -39,7 +39,8 @@ class NamedE(val name: String, val e: E, line: Int = 0) : E(line)
 class IsE(val e: E, val type: TypeRef, val neg: Boolean, line: Int = 0) : E(line)
 /** `e as T` / `e as? T`. */
 class AsE(val e: E, val type: TypeRef, val safe: Boolean, line: Int = 0) : E(line)
-class MemberE(val recv: E, val n: String, val safe: Boolean, line: Int = 0) : E(line)
+/** [implicit]: the program has just [n], and the compiler found the receiver. */
+class MemberE(val recv: E, val n: String, val safe: Boolean, val implicit: Boolean = false, line: Int = 0) : E(line)
 class IndexE(val recv: E, val idx: E, line: Int = 0) : E(line)
 /** Binary operators, including the built-in infix functions the parser folds into [BinE]; [sym] is the source spelling. */
 enum class BinOp(val sym: String) {

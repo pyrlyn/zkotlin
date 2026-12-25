@@ -4,5 +4,6 @@ true
 Bo -4 100.0 Odesa! b
 [1,{"k":[true,null]},"s\n"]
 3
-Field 'zip' is required, but it was missing
-Unexpected JSON token at offset 5: expected ':'
+Field 'zip' is required for type with serial name 'Address', but it was missing at path: $
+Unexpected JSON token at offset 5: Expected colon ':', but had '1' instead at path: $
+JSON input: {"a" 1}

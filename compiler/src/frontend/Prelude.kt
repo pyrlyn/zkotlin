@@ -1958,7 +1958,8 @@ private fun implicitCalls(text: String): String =
     if (IMPLICIT_RECEIVER.containsMatchIn(text)) IMPLICIT_CALL.findAll(text).map { "\n." + it.groupValues[1] + it.groupValues[2] }.toSet().joinToString("") else ""
 
 fun withPrelude(text: String, p: Program): Program {
-    val src = text + implicitCalls(text)
+    // The serialization library uses other parts of the library itself.
+    val src = text + implicitCalls(text) + (if (SERIALIZATION_USE.containsMatchIn(text)) KOTLINX_SERIALIZATION else "")
     val seq = SEQUENCES_USE.containsMatchIn(src)
     val arrayParts = ARRAY_PARTS_USE.containsMatchIn(src) && ARRAY_PARTS_NAMES.containsMatchIn(src)
     val random = RANDOM_USE.containsMatchIn(src) && !OWN_RANDOM.containsMatchIn(src)
@@ -1976,8 +1977,27 @@ fun withPrelude(text: String, p: Program): Program {
     compilationContext.libClasses.addAll(lib.classes.map { it.name })
     compilationContext.libFuns.addAll(lib.funs.map { it.name })
     val taken = p.funs.map { it.name }.toSet() + p.classes.map { it.name }
-    return Program(p.funs + lib.funs.filter { it.name !in taken }, p.classes + lib.classes.filter { it.name !in taken }.map { if (it.name == "Result") resultFor(p, it) else it },
+    return Program(p.funs + lib.funs.filter { it.name !in taken }, withLibraryProperties(p.classes, lib.ifaces) + lib.classes.filter { it.name !in taken }.map { if (it.name == "Result") resultFor(p, it) else it },
         p.ifaces + lib.ifaces.filter { i -> p.ifaces.none { it.name == i.name } }, p.globals + lib.globals.filter { g -> p.globals.none { it.name == g.name } }, p.companions + lib.companions)
+}
+
+/**
+ * A property that implements one of a library interface (`override val descriptor` of a `KSerializer`) needs the getter
+ * that calls through the interface use. The parser adds the getters for interfaces of the program itself.
+ */
+private fun withLibraryProperties(classes: List<ClassD>, ifaces: List<InterfaceD>): List<ClassD> {
+    val getters = ifaces.associate { d -> d.name to d.methods.filter { it.name.startsWith("\$prop\$") && it.params.isEmpty() && it.body == null && it.exprBody == null } }.filterValues { it.isNotEmpty() }
+    if (getters.isEmpty()) return classes
+    return classes.map { c ->
+        val add = c.supers.flatMap { s ->
+            val d = ifaces.firstOrNull { it.name == s }; val args = c.superTypeArgs[s].orEmpty()
+            getters[s].orEmpty().filter { g -> c.methods.none { it.name == g.name } }.mapNotNull { g ->
+                val field = c.fields.firstOrNull { it.name == g.name.removePrefix("\$prop\$") } ?: return@mapNotNull null
+                FunD(g.name, emptyList(), g.ret?.let { Subst(d!!.typeParams.zip(args).toMap()).ty(it) }, null, NameE(field.name, line = c.line), c.line)
+            }
+        }
+        if (add.isEmpty()) c else ClassD(c.name, c.fields, c.supers, c.methods + add, c.line, c.ctorParams, c.inits, c.superArgs, c.typeParams, c.enumEntries, c.isValue, c.superTypeArgs)
+    }
 }
 
 /**
@@ -2017,7 +2037,7 @@ private val SUPER_DECL = Regex("""\binterface\s+\w|\b(sealed|abstract|open)\s+cl
  * `AnyBox<T>` classes. `anyToString__` / `anyEquals__` dispatch over the concrete (non-generic) classes.
  */
 fun withAny(src: String, p: Program): Program {
-    if (!compilationContext.forceAny && !ANY_USE.containsMatchIn(src) && !(DATA_DECL.containsMatchIn(src) && SUPER_DECL.containsMatchIn(src))) return p
+    if (!compilationContext.forceAny && !ANY_USE.containsMatchIn(src) && !SERIALIZATION_USE.containsMatchIn(src) && !(DATA_DECL.containsMatchIn(src) && SUPER_DECL.containsMatchIn(src))) return p
     // Lists (and `Array<T>`, also a list here) as `Any`: a box per primitive/String element type, and one for lists of
 // objects with the element type erased (as on the JVM).
     val boxes = (ANY_BOXED + ANY_BOXED_ARRAYS).joinToString("\n") { "class AnyBox$it(val v: $it)" } + "\nclass AnyBoxList(val v: ArrayList<Any>)\n" +
