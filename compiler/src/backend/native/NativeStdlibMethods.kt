@@ -350,12 +350,19 @@ private fun NativeBackend.hashOrZero(v: Val, e: CallE): String {
     return emitT("phi i32 [ 0, %$from ], [ $x, %$fromN ]")
 }
 
+/** The call [e] of the best one of the extensions [fs] named [n] on receiver [r]. */
+private fun NativeBackend.extensionCall(r: Val, n: String, fs: List<FunD>, e: CallE): Val = withTemps(listOf(r)) { (x) ->
+    val f = chooseExtension(fs, CallE(NameE(n), e.typeArgs, listOf(x) + e.args, e.lambda, line = line))
+    genNamedCall(f.name, CallE(NameE(f.name), e.typeArgs, listOf(x) + e.args, e.lambda, line = line))
+}
+
 internal fun NativeBackend.method(r: Val, n0: String, e0: CallE): Val {
     val n = methodName(r.t, n0, e0)
     // `map + map` and `map += map`; the extensions `plus` and `plusAssign` take a pair.
     if ((n == "plus" || n == "plusAssign") && e0.args.size == 1 && mapArgs(r.t) != null && mapArgs(probeType(e0.args[0])) != null)
         return method(r, if (n == "plus") "plusMap" else "putAll", e0)
     val t = r.t
+    if (e0.args.size == 1 && e0.lambda == null && e0.args[0] !is NamedE) operatorExtensions(t, n, e0.args[0]).takeIf { it.isNotEmpty() }?.let { return extensionCall(r, n, it, e0) }
     // `equals`/`hashCode`/`toString` that a supertype does not declare are the object's own: dispatch as `Any`.
     if (n in ANY_MEMBERS && e0.lambda == null && e0.args.size == (if (n == "equals") 1 else 0) && overriddenBelow(t, n)) {
         if (n == "equals") return compare(BinOp.EQ, r, genExpr(e0.args[0]))
@@ -547,12 +554,9 @@ internal fun NativeBackend.method(r: Val, n0: String, e0: CallE): Val {
         extFuns[n]?.firstOrNull { extMatches(t, it.params[0].type, it.typeParams) }?.let { it.name in compilationContext.libFuns && it.params.getOrNull(1)?.type?.name == "String" } == true &&
         e0.args.any { it !is NamedE && probeType(it) == Ty.Char })
         return withTemps(listOf(r)) { (x) -> method(genExpr(x), n, CallE(e0.callee, e0.typeArgs, e0.args.map { if (it !is NamedE && probeType(it) == Ty.Char) strL(it) else it }, e0.lambda, line = line)) }
-    if (!hasMember(t, n)) extFuns[n]?.filter { extMatches(t, it.params[0].type, it.typeParams) && !(nn && it.params[0].type.nullable && t.llvm != "ptr") }?.takeIf { it.isNotEmpty() }?.let { fs ->
-        return withTemps(listOf(r)) { (x) ->
-            val f = chooseExtension(fs, CallE(NameE(n), e0.typeArgs, listOf(x) + e0.args, e0.lambda, line = line))
-            genNamedCall(f.name, CallE(NameE(f.name), e0.typeArgs, listOf(x) + e0.args, e0.lambda, line = line))
-        }
-    }
+    // An extension `compareTo` that [operatorExtensions] left out above has a built-in one for these operands.
+    val ordered = n == "compareTo" && e0.args.size == 1 && (t.isNum || t == Ty.Char || t == Ty.I1 || t == Ty.Str)
+    if (!hasMember(t, n)) extFuns[n]?.filter { extMatches(t, it.params[0].type, it.typeParams) && !(nn && it.params[0].type.nullable && t.llvm != "ptr") && (!ordered || it.params[0].type.nullable) }?.takeIf { it.isNotEmpty() }?.let { return extensionCall(r, n, it, e0) }
     // The list functions of sets, ranges, primitive arrays, strings and maps work on a copy of the elements.
     if (n in COLLECTION_FUN_NAMES && "kxEntries" in extFuns && (!hasMember(t, n) || n == "count" && argc > 0) && !(n == "forEach" && t is Ty.MapTy)) {
         val copy = if (mapArgs(t) != null) "kxEntries" else "toList"

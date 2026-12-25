@@ -4345,6 +4345,24 @@ class NativeBackend(internal val prog: Program, internal val genericClasses: Map
     internal val extFuns: Map<String, List<FunD>> by lazy { prog.funs.filter { it.name.startsWith("ext$") }.groupBy { it.sourceName.removePrefix("ext$").substringAfter("$") } }
     internal val LISTY = setOf("List", "MutableList", "ArrayList", "Array", "Collection", "MutableCollection", "Iterable")
 
+    /**
+     * The extensions meant by operator function [n] on a number, Char, Boolean or String of type [t] with argument [arg]:
+     * those for operands without a built-in operator, which always wins (`2.0 * vector`, `"ab" * 3`).
+     */
+    internal fun operatorExtensions(t: Ty, n: String, arg: E): List<FunD> {
+        if (!t.isNum && t != Ty.Char && t != Ty.I1 && t != Ty.Str || t == Ty.Str && n == "plus" || n !in OPERATOR_NAMES) return emptyList()
+        val fs = extFuns[n]?.filter { f -> f.params.size == 2 && !f.params[0].type.nullable && extMatches(t, f.params[0].type, f.typeParams) }.orEmpty()
+        if (fs.isEmpty()) return fs
+        val a = probeType(arg)
+        val builtIn = a == null || a is Ty.NBox || when {
+            t.isNum -> a.isNum
+            n == "compareTo" -> a == t
+            t == Ty.Char -> n == "plus" && a.isInt || n == "minus" && (a.isInt || a == Ty.Char)
+            else -> false
+        }
+        return if (builtIn) emptyList() else fs
+    }
+
     /** Does extension receiver type [recv] (with the extension's type parameters [tps]) accept a value of type [t]? */
     internal fun extMatches(t: Ty, recv: TypeRef, tps: List<String>): Boolean {
         if (recv.name in tps) return true
@@ -5179,11 +5197,15 @@ class NativeBackend(internal val prog: Program, internal val genericClasses: Map
         if (a.t is Ty.Cls || a.t is Ty.Iface) {
             // Operator overloading: `a + b` -> a.plus(b); `a < b` -> a.compareTo(b) < 0. `==` stays identity.
             OP_FUNS[e.op]?.let { return method(a, it, opCall(it, e.r)) }
-            if (e.op in setOf(BinOp.LT, BinOp.GT, BinOp.LE, BinOp.GE)) return compare(e.op, method(a, "compareTo", opCall("compareTo", e.r)), Val("0", Ty.I32))
+            if (e.op in ORDER_OPS) return compare(e.op, method(a, "compareTo", opCall("compareTo", e.r)), Val("0", Ty.I32))
         }
         if (a.t is Ty.MapTy) OP_FUNS[e.op]?.let { return method(a, it, opCall(it, e.r)) }
         if (a.t is Ty.Arr && e.op == BinOp.PLUS) return method(a, "plus", opCall("plus", e.r))
         if (a.t is Ty.ListTy && (e.op == BinOp.PLUS || e.op == BinOp.MINUS)) return OP_FUNS.getValue(e.op).let { method(a, it, opCall(it, e.r)) }
+        (OP_FUNS[e.op] ?: "compareTo".takeIf { e.op in ORDER_OPS })?.takeIf { operatorExtensions(a.t, it, e.r).isNotEmpty() }?.let { n ->
+            val v = method(a, n, opCall(n, e.r))
+            return if (n == "compareTo") compare(e.op, v, Val("0", Ty.I32)) else v
+        }
         // A nullable primitive has no built-in arithmetic, so an operator extension on it (`Int?.plus`) is the only candidate.
         if (a.t is Ty.NBox) OP_FUNS[e.op]?.let { n ->
             if (extFuns[n]?.any { it.params[0].type.nullable && extMatches(a.t, it.params[0].type, it.typeParams) } == true) return method(a, n, opCall(n, e.r))

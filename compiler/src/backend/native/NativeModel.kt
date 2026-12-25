@@ -65,6 +65,8 @@ internal val EXCEPTIONS = listOf("AssertionError", "Error", "Exception", "Runtim
 internal val ARRAY_OF_CTOR = listOf("Int", "Long", "Double", "Float", "Byte", "Boolean", "Char", "UInt", "ULong", "Short", "UByte", "UShort")
     .associate { it.replaceFirstChar(Char::lowercaseChar).let { l -> if (it.startsWith("U")) "u" + it.drop(1).lowercase() else l } + "ArrayOf" to it + "Array" }
 internal val OP_FUNS = mapOf(BinOp.PLUS to "plus", BinOp.MINUS to "minus", BinOp.TIMES to "times", BinOp.DIV to "div", BinOp.REM to "rem")
+internal val OPERATOR_NAMES = OP_FUNS.values.toSet() + "compareTo"
+internal val ORDER_OPS = setOf(BinOp.LT, BinOp.GT, BinOp.LE, BinOp.GE)
 
 /** Native target: typed LLVM IR generation (linked by clang with runtime/runtime.c). */
 /** Thrown when code needs an instance of a generic class that is not in the program yet; [compileGenerics] adds it and retries. */
