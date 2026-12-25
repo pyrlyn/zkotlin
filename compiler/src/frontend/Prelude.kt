@@ -1260,9 +1260,9 @@ fun String.isBlank(): Boolean = trim().length == 0
 fun String.lowercase(): String { val sb = StringBuilder(); for (c in this) sb.append(if (c >= 'A' && c <= 'Z') c + 32 else c); return sb.toString() }
 fun String.uppercase(): String { val sb = StringBuilder(); for (c in this) sb.append(if (c >= 'a' && c <= 'z') c - 32 else c); return sb.toString() }
 fun String.replace(old: String, new: String): String {
-    if (old.length == 0) return this
     val sb = StringBuilder()
     var i = 0
+    if (old.length == 0) { sb.append(new); while (i < length) { sb.append(this[i]); sb.append(new); i++ }; return sb.toString() }
     while (true) {
         val j = indexOf(old, i)
         if (j < 0) { sb.append(substring(i)); break }
@@ -1273,9 +1273,10 @@ fun String.replace(old: String, new: String): String {
 fun String.split(delim: String): List<String> {
     val r = ArrayList<String>()
     var i = 0
+    if (delim.length == 0) { r.add(""); while (i < length) { r.add(substring(i, i + 1)); i++ }; r.add(""); return r }
     while (true) {
         val j = indexOf(delim, i)
-        if (j < 0 || delim.length == 0) { r.add(substring(i)); break }
+        if (j < 0) { r.add(substring(i)); break }
         r.add(substring(i, j)); i = j + delim.length
     }
     return r
@@ -1335,12 +1336,12 @@ fun String.kxa2_compareTo(other: String, ignoreCase: Boolean): Int = if (ignoreC
 fun String.kxa2_contains(other: String, ignoreCase: Boolean): Boolean = if (ignoreCase) lowercase().contains(other.lowercase()) else contains(other)
 fun String.kxa2_startsWith(prefix: String, ignoreCase: Boolean): Boolean = if (ignoreCase) lowercase().startsWith(prefix.lowercase()) else startsWith(prefix)
 fun String.kxa2_endsWith(suffix: String, ignoreCase: Boolean): Boolean = if (ignoreCase) lowercase().endsWith(suffix.lowercase()) else endsWith(suffix)
-fun String.kxSplit(delims: ArrayList<String>, limit: Int): List<String> {
+fun String.kxSplit(delims: ArrayList<String>, limit: Int, ignoreCase: Boolean): List<String> {
     if (limit < 0) throw IllegalArgumentException("Limit must be non-negative, but was " + limit)
-    val r = ArrayList<String>(); var from = 0; var i = 0
+    val r = ArrayList<String>(); var from = 0; var i = 0; val text = if (ignoreCase) lowercase() else this
     while (i < length && (limit == 0 || r.size < limit - 1)) {
         var n = 0
-        for (d in delims) if (n == 0 && d.length > 0 && kxMatchAt(d, i)) n = d.length
+        for (d in delims) if (n == 0 && d.length > 0 && text.kxMatchAt(if (ignoreCase) d.lowercase() else d, i)) n = d.length
         if (n > 0) { r.add(substring(from, i)); i += n; from = i } else i++
     }
     r.add(substring(from)); return r

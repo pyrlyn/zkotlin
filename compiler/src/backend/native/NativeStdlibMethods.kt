@@ -535,11 +535,12 @@ internal fun NativeBackend.method(r: Val, n0: String, e0: CallE): Val {
     // `text.replace(regex, "x")`, `text.split(regex)`: the library's extensions under names of their own, for the members of a string take strings.
     if (t == Ty.Str && n in REGEX_ARGUMENT && "kxr_$n" in extFuns && e0.args.isNotEmpty() && (probeType(e0.args[0].let { if (it is NamedE) it.e else it }) as? Ty.Cls)?.name == "Regex")
         return method(r, if (n == "replace" && allArgs(e0).last().let { it is LambdaE || probeType(it) != Ty.Str }) "kxrp_$n" else "kxr_$n", e0)
-    // `split(",", ";", limit = 2)`: several delimiters or a limit.
-    if (t == Ty.Str && n == "split" && "kxSplit" in extFuns && e0.args.size > 1 && e0.args.all { it !is NamedE || it.name == "limit" }) {
+    // `split(",", ";", limit = 2)`: several delimiters, a limit or `ignoreCase`.
+    if (t == Ty.Str && n == "split" && "kxSplit" in extFuns && e0.args.size > 1 && e0.args.all { it !is NamedE || it.name == "limit" || it.name == "ignoreCase" }) {
         val delims = e0.args.filter { it !is NamedE }.map { if (probeType(it) == Ty.Char) strL(it) else it }
-        val limit = e0.args.firstOrNull { it is NamedE }?.let { (it as NamedE).e } ?: IntL(0, false, line = line)
-        return method(r, "kxSplit", CallE(e0.callee, emptyList(), listOf(CallE(NameE("arrayListOf", line = line), emptyList(), delims, null, line = line), limit), null, line = line))
+        fun named(n: String) = e0.args.firstNotNullOfOrNull { a -> (a as? NamedE)?.takeIf { it.name == n }?.e }
+        val limit = named("limit") ?: IntL(0, false, line = line); val ignoreCase = named("ignoreCase") ?: BoolL(false, line = line)
+        return method(r, "kxSplit", CallE(e0.callee, emptyList(), listOf(CallE(NameE("arrayListOf", line = line), emptyList(), delims, null, line = line), limit, ignoreCase), null, line = line))
     }
     // `trim('x', 'y')`, `trimStart('0')`, `trimEnd(',')`.
     if (t == Ty.Str && n in TRIMS && "kxTrim" in extFuns && e0.args.isNotEmpty() && e0.lambda == null && e0.args.all { it !is NamedE && probeType(it) == Ty.Char }) {
