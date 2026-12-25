@@ -905,6 +905,14 @@ class Parser(toks: List<Tok>) {
         resolveNested(funs, classes, ifaces, globals)
         resolveExtensions(funs, classes, library)
         renameMethodOverloads(library, classes, ifaces, { n -> ifaceSupers[n].orEmpty().map { it to ifaceSuperRefs[n]?.get(it).orEmpty() } }, ifaceDefaults) { old, new -> defaultOwner[old]?.let { defaultOwner[new] = it } }
+        if (t.any { it.k == K.ID && it.s == "super" }) {
+            val supers = InterfaceSupers(classes.toList(), ifaces.associateBy { it.name }, ifaceDefaults) { n -> ifaceSupers[n].orEmpty().map { it to ifaceSuperRefs[n]?.get(it).orEmpty() } }
+            supers.interfaces { f, owner -> defaultOwner[f] = owner }
+            for (i in classes.indices) {
+                val c = classes[i]
+                classes[i] = ClassD(c.name, c.fields, c.supers, supers.classMethods(c), c.line, c.ctorParams, c.inits, c.superArgs, c.typeParams, c.enumEntries, c.isValue, c.superTypeArgs)
+            }
+        }
         flattenIfaces(classes, ifaces)
         implementIfaceProps(classes, ifaces)
         // Creating an instance of a class initializes its companion object first.
@@ -3376,6 +3384,8 @@ class Parser(toks: List<Tok>) {
                 }
                 // `this@C` in class C: the class instance even inside receiver lambdas (NativeBackend's `$self`).
                 "this" -> if (t[p].k == K.OP && t[p].s == "@" && t[p + 1].k == K.ID) { p++; val l = ident(); NameE(if (l == curClass) "\$self" else "this@$l") } else NameE("this")
+                // `super<I>.f()`: the supertype is part of the name (InterfaceSupers).
+                "super" -> if (isOp("<")) { next(); val s = type().name; expectOp(">"); NameE("super<$s") } else NameE("super")
                 else -> {
                     if (tk.s in GENERIC_CALLS && t[p].k == K.OP && t[p].s == "<") {
                         p++
