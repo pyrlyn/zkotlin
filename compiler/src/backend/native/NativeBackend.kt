@@ -2515,7 +2515,7 @@ class NativeBackend(internal val prog: Program, internal val genericClasses: Map
             if (guard == null) for (ce in conds) applyCasts(when {
                 subj == null -> smartCasts(ce, false)
                 ce is IsE && isSubjCond(ce) -> listOfNotNull(e.subj as? NameE, NameE("\$subj")).flatMap { smartCasts(IsE(it, ce.type, ce.neg), false) }
-                ce is NullL && e.subj is NameE -> smartCasts(BinE(BinOp.EQ, e.subj, ce), false)
+                ce is NullL -> listOfNotNull(e.subj as? NameE, NameE("\$subj")).flatMap { smartCasts(BinE(BinOp.EQ, it, ce), false) }
                 else -> emptyList()
             })
         }
