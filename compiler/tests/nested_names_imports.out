@@ -1,0 +1,9 @@
+ok 1
+code 404 Error(code=404)
+Event.Error(3, bad, Error)
+Event.Error(4, ?, Error)
+app
+7
+6
+std
+mine

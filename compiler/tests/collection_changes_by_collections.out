@@ -1,0 +1,15 @@
+(2, 2)
+[z, q, b, a, end]
+[a, b, end, q, z]
+[x, x, x, x, x]
+caught
+{1=a, 2=b, 3=c, 4=d}
+{3=c, 4=d}
+{4=d}
+{3=c, 4=d, 5=e}
+1
+-1
+0
+[3, 2, 1]
+true
+true

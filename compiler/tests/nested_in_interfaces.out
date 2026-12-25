@@ -1,0 +1,10 @@
+[Click(id=1, x=2), Quit, Idle, Click(id=0, x=0), Quit, Click(id=7, x=7)]
+[event 1, event -1, event 0, event 0, event -1, event 7]
+8
+HIGH
+> event 0
+2
+6
+[Num(v=1), Num(v=2)]
+ok 12
+bad x

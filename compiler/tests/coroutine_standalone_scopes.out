@@ -1,0 +1,9 @@
+true
+false true
+false true
+42
+true false false
+three
+true
+true
+[handler one, still works, slow ended, handler two, loaded]

@@ -75,8 +75,9 @@ open class LongProgression(val first: Long, val last: Long, val step: Long) {
         return ((first - last) / (0L - step) + 1L).toInt()
     }
     fun toList(): List<Long> {
-        val r = ArrayList<Long>()
-        for (x in this) r.add(x)
+        // Not a `for` loop: the iterator that sequences add goes through this list.
+        val r = ArrayList<Long>(); var x = first
+        if (!isEmpty()) while (true) { r.add(x); if (x == last) break; x = x + step }
         return r
     }
 }
@@ -111,8 +112,9 @@ open class CharProgression(val first: Char, val last: Char, val step: Int) {
         return (first - last) / (0 - step) + 1
     }
     fun toList(): List<Char> {
-        val r = ArrayList<Char>()
-        for (x in this) r.add(x)
+        // Not a `for` loop: the iterator that sequences add goes through this list.
+        val r = ArrayList<Char>(); var x = first
+        if (!isEmpty()) while (true) { r.add(x); if (x == last) break; x = x + step }
         return r
     }
 }
@@ -215,15 +217,15 @@ fun kt_stepUL(p: ULongProgression, n: Long): ULongProgression {
 }
 """
 
-/** Standard exception classes (`message`, plus `cause` on Throwable); a missing message argument is passed as null. */
+/** Standard exception classes; a missing message or cause is passed as null. */
 private val EXCEPTION_CLASSES = """
 open class Throwable(val message: String?, val cause: Throwable? = null)
-open class Exception(message: String?) : Throwable(message, null)
-open class Error(message: String?) : Throwable(message, null)
-open class RuntimeException(message: String?) : Exception(message)
-open class IllegalStateException(message: String?) : RuntimeException(message)
-open class IllegalArgumentException(message: String?) : RuntimeException(message)
-open class UnsupportedOperationException(message: String?) : RuntimeException(message)
+open class Exception(message: String?, cause: Throwable? = null) : Throwable(message, cause)
+open class Error(message: String?, cause: Throwable? = null) : Throwable(message, cause)
+open class RuntimeException(message: String?, cause: Throwable? = null) : Exception(message, cause)
+open class IllegalStateException(message: String?, cause: Throwable? = null) : RuntimeException(message, cause)
+open class IllegalArgumentException(message: String?, cause: Throwable? = null) : RuntimeException(message, cause)
+open class UnsupportedOperationException(message: String?, cause: Throwable? = null) : RuntimeException(message, cause)
 open class ArithmeticException(message: String?) : RuntimeException(message)
 open class IndexOutOfBoundsException(message: String?) : RuntimeException(message)
 open class ArrayIndexOutOfBoundsException(message: String?) : IndexOutOfBoundsException(message)
@@ -232,18 +234,25 @@ open class UninitializedPropertyAccessException(message: String?) : RuntimeExcep
 open class NullPointerException(message: String?) : RuntimeException(message)
 open class ClassCastException(message: String?) : RuntimeException(message)
 open class NumberFormatException(message: String?) : IllegalArgumentException(message)
-open class ConcurrentModificationException(message: String?) : RuntimeException(message)
-open class AssertionError(message: String?) : Error(message)
+open class ConcurrentModificationException(message: String?, cause: Throwable? = null) : RuntimeException(message, cause)
+open class AssertionError(message: String?, cause: Throwable? = null) : Error(message, cause)
 open class NotImplementedError(message: String?) : Error(message)
 """
 
 private val SUPPRESSED_USE = Regex("""\b(addSuppressed|suppressedExceptions|AutoCloseable)\b""")
 
-/** [EXCEPTION_CLASSES]; exceptions only have a place for suppressed ones in programs that use them. */
+/**
+ * [EXCEPTION_CLASSES]; exceptions only have a place for suppressed ones in programs that use them. `kxExcName` gives the
+ * name of the object's own class. The dotnet target keeps exceptions as records of the runtime, without methods.
+ */
 private fun exceptionClasses(src: String): String {
-    if (!SUPPRESSED_USE.containsMatchIn(src)) return EXCEPTION_CLASSES
     val head = "open class Throwable(val message: String?, val cause: Throwable? = null)"
-    return EXCEPTION_CLASSES.replace(head, head + """ {
+    val text = if (compilationContext.clrExceptions) "" else """
+    override fun toString(): String {
+        val m = message
+        return if (m == null) kxExcName(this) else kxExcName(this) + ": " + m
+    }"""
+    val suppressed = if (!SUPPRESSED_USE.containsMatchIn(src)) "" else """
     private var suppressed: ArrayList<Throwable>? = null
     val suppressedExceptions: List<Throwable> get() {
         val r = ArrayList<Throwable>()
@@ -256,8 +265,8 @@ private fun exceptionClasses(src: String): String {
         val s = suppressed ?: ArrayList<Throwable>()
         s.add(exception)
         suppressed = s
-    }
-}""")
+    }"""
+    return if (text.isEmpty() && suppressed.isEmpty()) EXCEPTION_CLASSES else EXCEPTION_CLASSES.replace(head, "$head {$text$suppressed\n}")
 }
 
 /** Exception class names declared by the prelude (constructors may omit the message). */
@@ -271,7 +280,7 @@ private val UNSIGNED_USE = Regex("""\bU(Int|Long)\b|\d[uU]""")
 private val RANGE_USE = Regex("""\.\.|\brangeTo\b|\buntil\b|\bdownTo\b|\bstep\b|Range\b|Progression\b""")
 
 // A class extending a standard exception (`class E : Throwable("m")`) needs the prelude classes too.
-private val EXC_USE = Regex("""\btry\b|\bassertFails|:\s*(Throwable|Exception|Error|[A-Z]\w*(Exception|Error))\s*\(""")
+private val EXC_USE = Regex("""\btry\b|\bassertFails|[:<,]\s*(Throwable|Exception|Error)\b|:\s*(Throwable|Exception|Error|[A-Z]\w*(Exception|Error))\s*\(|[=(,>{]\s*(Throwable|[A-Z]\w*(Exception|Error))\b""")
 
 /**
  * Merges the prelude into [p] when the source may use it. Exception classes are included for programs with
@@ -326,15 +335,18 @@ fun <T, R> T.runCatching(block: T.() -> R): Result<R> {
 """
 private val RESULT_USE = Regex("""\bResult\b|\brunCatching\b""")
 
-/** `Pair`, `Triple` and `to`. */
+/**
+ * `Pair`, `Triple` and `to`. The library does not call a type parameter `A`, `B` or `C`: in the instances it would hide
+ * the class of that name that many programs have.
+ */
 const val PAIRS = """
-data class Pair<A, B>(val first: A, val second: B) {
+data class Pair<XA, XB>(val first: XA, val second: XB) {
     override fun toString(): String = "(" + first + ", " + second + ")"
 }
-data class Triple<A, B, C>(val first: A, val second: B, val third: C) {
+data class Triple<XA, XB, XC>(val first: XA, val second: XB, val third: XC) {
     override fun toString(): String = "(" + first + ", " + second + ", " + third + ")"
 }
-infix fun <A, B> A.to(that: B): Pair<A, B> = Pair(this, that)
+infix fun <XA, XB> XA.to(that: XB): Pair<XA, XB> = Pair(this, that)
 """
 private val PAIR_USE = Regex("\\bPair\\b|\\bTriple\\b|\\bto\\b")
 
@@ -458,6 +470,7 @@ fun UIntArray.reversed(): ArrayList<UInt> { val r = ArrayList<UInt>(); var i = s
 fun ULongArray.reversed(): ArrayList<ULong> { val r = ArrayList<ULong>(); var i = size - 1; while (i >= 0) { r.add(this[i]); i-- }; return r }
 fun <T> ArrayList<T>.reversed(): ArrayList<T> { val r = ArrayList<T>(); var i = size - 1; while (i >= 0) { r.add(get(i)); i-- }; return r }
 fun <T> ArrayList<T>.toList(): ArrayList<T> { val r = ArrayList<T>(); for (x in this) r.add(x); return r }
+fun String.toList(): ArrayList<Char> { val r = ArrayList<Char>(); for (c in this) r.add(c); return r }
 class IntArrayIterator(val a: IntArray) { var i = 0; fun hasNext(): Boolean = i < a.size; fun next(): Int { val x = a[i]; i++; return x } }
 fun IntArray.iterator(): IntArrayIterator = IntArrayIterator(this)
 class LongArrayIterator(val a: LongArray) { var i = 0; fun hasNext(): Boolean = i < a.size; fun next(): Long { val x = a[i]; i++; return x } }
@@ -483,8 +496,8 @@ fun StringBuilder.withIndex(): ArrayList<IndexedValue<Char>> { val r = ArrayList
 fun IntArray.contentEquals(o: IntArray): Boolean { if (size != o.size) return false; var i = 0; while (i < size) { if (this[i] != o[i]) return false; i++ }; return true }
 fun LongArray.contentEquals(o: LongArray): Boolean { if (size != o.size) return false; var i = 0; while (i < size) { if (this[i] != o[i]) return false; i++ }; return true }
 fun ByteArray.contentEquals(o: ByteArray): Boolean { if (size != o.size) return false; var i = 0; while (i < size) { if (this[i] != o[i]) return false; i++ }; return true }
-fun DoubleArray.contentEquals(o: DoubleArray): Boolean { if (size != o.size) return false; var i = 0; while (i < size) { if (this[i] != o[i]) return false; i++ }; return true }
-fun FloatArray.contentEquals(o: FloatArray): Boolean { if (size != o.size) return false; var i = 0; while (i < size) { if (this[i] != o[i]) return false; i++ }; return true }
+fun DoubleArray.contentEquals(o: DoubleArray): Boolean { if (size != o.size) return false; var i = 0; while (i < size) { if (!this[i].equals(o[i])) return false; i++ }; return true }
+fun FloatArray.contentEquals(o: FloatArray): Boolean { if (size != o.size) return false; var i = 0; while (i < size) { if (!this[i].equals(o[i])) return false; i++ }; return true }
 fun CharArray.contentEquals(o: CharArray): Boolean { if (size != o.size) return false; var i = 0; while (i < size) { if (this[i] != o[i]) return false; i++ }; return true }
 fun BooleanArray.contentEquals(o: BooleanArray): Boolean { if (size != o.size) return false; var i = 0; while (i < size) { if (this[i] != o[i]) return false; i++ }; return true }
 fun UIntArray.contentEquals(o: UIntArray): Boolean { if (size != o.size) return false; var i = 0; while (i < size) { if (this[i] != o[i]) return false; i++ }; return true }
@@ -492,7 +505,7 @@ fun ULongArray.contentEquals(o: ULongArray): Boolean { if (size != o.size) retur
 fun <T> ArrayList<T>.contentToString(): String { var s = "["; var i = 0; for (x in this) { if (i > 0) s += ", "; s += x; i++ }; return s + "]" }
 fun <T> ArrayList<T>.contentEquals(o: ArrayList<T>): Boolean { if (size != o.size) return false; var i = 0; while (i < size) { if (get(i) != o.get(i)) return false; i++ }; return true }
 """
-private val ARRAY_EXT_USE = Regex("""\.(reversedArray|copyOf|contentToString|toList|reversed|iterator|contentEquals)\(|[(,=]\s*\*\s*\w|\bvararg\b[^)]*=|\bStringBuilder\b""")
+private val ARRAY_EXT_USE = Regex("""\.(reversedArray|copyOf|contentToString|toList|toMutableList|reversed|iterator|contentEquals)\(|[(,=]\s*\*\s*\w|\bvararg\b[^)]*=|\bStringBuilder\b""")
 /** Sets: an insertion-ordered `HashSet<T>` class over the keys of a map (Kotlin's default sets keep insertion order too). */
 const val SETS = """
 class HashSet<T>() {
@@ -519,8 +532,10 @@ fun <T> hashSetOf(vararg xs: T): HashSet<T> { val s = HashSet<T>(); for (x in xs
 fun <T> linkedSetOf(vararg xs: T): HashSet<T> { val s = HashSet<T>(); for (x in xs) s.add(x); return s }
 fun <T> ArrayList<T>.toSet(): HashSet<T> { val s = HashSet<T>(); for (x in this) s.add(x); return s }
 fun <T> ArrayList<T>.toMutableSet(): HashSet<T> { val s = HashSet<T>(); for (x in this) s.add(x); return s }
+fun String.toSet(): HashSet<Char> = toList().toMutableSet()
+fun <T> ArrayList<T>.toHashSet(): HashSet<T> = toMutableSet()
 """
-private val SETS_USE = Regex("""\b(Set|MutableSet|HashSet|LinkedHashSet|emptySet|setOf|mutableSetOf|hashSetOf|linkedSetOf|toSet|toMutableSet|buildSet|union|intersect|subtract)\b""")
+private val SETS_USE = Regex("""\b(Set|MutableSet|HashSet|LinkedHashSet|emptySet|setOf|mutableSetOf|hashSetOf|linkedSetOf|toSet|toMutableSet|toHashSet|buildSet|union|intersect|subtract)\b""")
 /** `zip` of two lists into pairs (needs the pair prelude). */
 const val ZIP_EXT = """
 fun <T, R> ArrayList<T>.zip(o: ArrayList<R>): ArrayList<Pair<T, R>> { val r = ArrayList<Pair<T, R>>(); val n = if (size < o.size) size else o.size; var i = 0; while (i < n) { r.add(Pair(get(i), o.get(i))); i++ }; return r }
@@ -637,15 +652,23 @@ fun <T> ArrayList<T>.kxListMinusAll(elements: ArrayList<T>): ArrayList<T> { val 
 """
 private val LIST_OPERATORS_USE = Regex("""([lL]ist|[aA]rray)|\.(map|filter|sorted|split|distinct|reversed|take|drop|chunked|keys|values)""")
 
-/** Set algebra. `kxAll_plus` and `kxAll_minus` are the overloads that take a collection. */
+/** Set algebra. `kxAll_` marks the overloads that take a collection, `kxSet_` those of lists that take a set. */
 private const val SET_FUNS = """
 fun <T> ArrayList<T>.union(other: ArrayList<T>): HashSet<T> { val s = HashSet<T>(); for (x in this) s.add(x); for (x in other) s.add(x); return s }
 fun <T> ArrayList<T>.intersect(other: ArrayList<T>): HashSet<T> { val o = other.toSet(); val s = HashSet<T>(); for (x in this) if (o.contains(x)) s.add(x); return s }
 fun <T> ArrayList<T>.subtract(other: ArrayList<T>): HashSet<T> { val o = other.toSet(); val s = HashSet<T>(); for (x in this) if (!o.contains(x)) s.add(x); return s }
+fun <T> HashSet<T>?.orEmpty(): HashSet<T> = if (this == null) HashSet<T>() else this
 operator fun <T> HashSet<T>.plus(element: T): HashSet<T> { val s = toList().toSet(); s.add(element); return s }
 operator fun <T> HashSet<T>.minus(element: T): HashSet<T> { val s = toList().toSet(); s.remove(element); return s }
 fun <T> HashSet<T>.kxAll_plus(elements: ArrayList<T>): HashSet<T> = toList().union(elements)
 fun <T> HashSet<T>.kxAll_minus(elements: ArrayList<T>): HashSet<T> = toList().subtract(elements)
+fun <T> HashSet<T>.containsAll(elements: ArrayList<T>): Boolean { for (x in elements) if (!contains(x)) return false; return true }
+fun <T> HashSet<T>.removeAll(predicate: (T) -> Boolean): Boolean { val n = size; for (x in toList()) if (predicate(x)) remove(x); return size != n }
+fun <T> HashSet<T>.retainAll(predicate: (T) -> Boolean): Boolean { val n = size; for (x in toList()) if (!predicate(x)) remove(x); return size != n }
+fun <T> HashSet<T>.kxAll_removeAll(elements: ArrayList<T>): Boolean { val n = size; for (x in elements) remove(x); return size != n }
+fun <T> HashSet<T>.kxAll_retainAll(elements: ArrayList<T>): Boolean { val o = elements.toSet(); val n = size; for (x in toList()) if (!o.contains(x)) remove(x); return size != n }
+fun <T> ArrayList<T>.kxSet_removeAll(elements: HashSet<T>): Boolean { val n = size; val r = ArrayList<T>(); for (x in this) if (!elements.contains(x)) r.add(x); if (r.size == n) return false; clear(); for (x in r) add(x); return true }
+fun <T> ArrayList<T>.kxSet_retainAll(elements: HashSet<T>): Boolean { val n = size; val r = ArrayList<T>(); for (x in this) if (elements.contains(x)) r.add(x); if (r.size == n) return false; clear(); for (x in r) add(x); return true }
 """
 
 /**
@@ -657,6 +680,7 @@ class ArrayDeque<T>() {
     val kxFront = ArrayList<T>()
     val kxBack = ArrayList<T>()
     val size: Int get() = kxFront.size + kxBack.size
+    val lastIndex: Int get() = size - 1
     fun kxCheck(index: Int) { if (index < 0 || index >= size) throw IndexOutOfBoundsException("index: " + index + ", size: " + size) }
     fun kxNotEmpty() { if (size == 0) throw NoSuchElementException("ArrayDeque is empty.") }
     fun kxMove(from: ArrayList<T>, to: ArrayList<T>) {
@@ -682,6 +706,8 @@ class ArrayDeque<T>() {
     fun removeFirstOrNull(): T? = if (size == 0) null else removeFirst()
     fun removeLastOrNull(): T? = if (size == 0) null else removeLast()
     fun removeAt(index: Int): T { kxCheck(index); val f = kxFront.size; return if (index < f) kxFront.removeAt(f - 1 - index) else kxBack.removeAt(index - f) }
+    fun kxInsert(index: Int, element: T) { val n = size; if (index < 0 || index > n) kxCheck(index); add(element); var i = n; while (i > index) { set(i, get(i - 1)); i-- }; if (index < n) set(index, element) }
+    fun kxRefill(elements: ArrayList<T>) { clear(); addAll(elements) }
     fun remove(element: T): Boolean { val i = indexOf(element); if (i < 0) return false; removeAt(i); return true }
     fun indexOf(element: T): Int { var i = 0; while (i < size) { if (get(i) == element) return i; i++ }; return -1 }
     operator fun contains(element: T): Boolean = indexOf(element) >= 0
@@ -693,6 +719,11 @@ class ArrayDeque<T>() {
     override fun toString(): String = "" + toList()
 }
 fun <T> kxDequeOf(elements: ArrayList<T>): ArrayDeque<T> { val d = ArrayDeque<T>(); d.addAll(elements); return d }
+fun <T> ArrayDeque<T>.kxChange(to: ArrayList<T>): Boolean { if (to.size == size) return false; clear(); addAll(to); return true }
+fun <T> ArrayDeque<T>.removeAll(predicate: (T) -> Boolean): Boolean { val r = ArrayList<T>(); for (x in toList()) if (!predicate(x)) r.add(x); return kxChange(r) }
+fun <T> ArrayDeque<T>.retainAll(predicate: (T) -> Boolean): Boolean { val r = ArrayList<T>(); for (x in toList()) if (predicate(x)) r.add(x); return kxChange(r) }
+fun <T> ArrayDeque<T>.kxAll_removeAll(elements: ArrayList<T>): Boolean { val r = ArrayList<T>(); for (x in toList()) if (elements.indexOf(x) < 0) r.add(x); return kxChange(r) }
+fun <T> ArrayDeque<T>.kxAll_retainAll(elements: ArrayList<T>): Boolean { val r = ArrayList<T>(); for (x in toList()) if (elements.indexOf(x) >= 0) r.add(x); return kxChange(r) }
 """
 private val DEQUE_USE = Regex("""\bArrayDeque\b""")
 
@@ -724,6 +755,7 @@ fun <T> ArrayList<T>.single(): T { if (size == 0) throw NoSuchElementException("
 fun <T> ArrayList<T>.singleOrNull(): T? = if (size == 1) get(0) else null
 fun <T> ArrayList<T>.getOrNull(index: Int): T? = if (index >= 0 && index < size) get(index) else null
 fun <T> ArrayList<T>.getOrElse(index: Int, defaultValue: (Int) -> T): T = if (index >= 0 && index < size) get(index) else defaultValue(index)
+fun <T> ArrayList<T>.elementAtOrElse(index: Int, defaultValue: (Int) -> T): T = getOrElse(index, defaultValue)
 fun <T, R> ArrayList<T>.fold(initial: R, operation: (R, T) -> R): R { var acc = initial; for (x in this) acc = operation(acc, x); return acc }
 fun <T> ArrayList<T>.reduce(operation: (T, T) -> T): T {
     if (size == 0) throw UnsupportedOperationException("Empty collection can't be reduced.")
@@ -763,7 +795,7 @@ fun <T> ArrayList<T>.windowed(size: Int, step: Int = 1, partialWindows: Boolean 
     return r
 }
 fun <T> ArrayList<T>.partition(predicate: (T) -> Boolean): Pair<ArrayList<T>, ArrayList<T>> { val a = ArrayList<T>(); val b = ArrayList<T>(); for (x in this) if (predicate(x)) a.add(x) else b.add(x); return Pair(a, b) }
-fun <T> ArrayList<T>.distinct(): ArrayList<T> { val r = ArrayList<T>(); for (x in this) if (r.indexOf(x) < 0) r.add(x); return r }
+fun <T> ArrayList<T>.distinct(): ArrayList<T> { val r = ArrayList<T>(); val seen = HashMap<T, Boolean>(); for (x in this) if (!seen.containsKey(x)) { seen.put(x, true); r.add(x) }; return r }
 fun <T, K> ArrayList<T>.distinctBy(selector: (T) -> K): ArrayList<T> { val r = ArrayList<T>(); val ks = ArrayList<K>(); for (x in this) { val k = selector(x); if (ks.indexOf(k) < 0) { ks.add(k); r.add(x) } }; return r }
 fun <T, K> ArrayList<T>.groupBy(keySelector: (T) -> K): HashMap<K, ArrayList<T>> {
     val m = HashMap<K, ArrayList<T>>()
@@ -773,17 +805,18 @@ fun <T, K> ArrayList<T>.groupBy(keySelector: (T) -> K): HashMap<K, ArrayList<T>>
 fun <T, K> ArrayList<T>.associateBy(keySelector: (T) -> K): HashMap<K, T> { val m = HashMap<K, T>(); for (x in this) m.put(keySelector(x), x); return m }
 fun <T, V> ArrayList<T>.associateWith(valueSelector: (T) -> V): HashMap<T, V> { val m = HashMap<T, V>(); for (x in this) m.put(x, valueSelector(x)); return m }
 fun <T, K, V> ArrayList<T>.associate(transform: (T) -> Pair<K, V>): HashMap<K, V> { val m = HashMap<K, V>(); for (x in this) { val p = transform(x); m.put(p.first, p.second) }; return m }
+fun <XA, XB> ArrayList<Pair<XA, XB>>.unzip(): Pair<ArrayList<XA>, ArrayList<XB>> { val a = ArrayList<XA>(); val b = ArrayList<XB>(); for (p in this) { a.add(p.first); b.add(p.second) }; return Pair(a, b) }
 fun <K, V> ArrayList<Pair<K, V>>.toMap(): HashMap<K, V> { val m = HashMap<K, V>(); for (p in this) m.put(p.first, p.second); return m }
-fun <T> ArrayList<T>.maxOrNull(): T? { if (size == 0) return null; var m = get(0); for (x in this) if (x > m) m = x; return m }
-fun <T> ArrayList<T>.minOrNull(): T? { if (size == 0) return null; var m = get(0); for (x in this) if (x < m) m = x; return m }
-fun <T> ArrayList<T>.max(): T { if (size == 0) throw NoSuchElementException(); var m = get(0); for (x in this) if (x > m) m = x; return m }
-fun <T> ArrayList<T>.min(): T { if (size == 0) throw NoSuchElementException(); var m = get(0); for (x in this) if (x < m) m = x; return m }
+fun <T> ArrayList<T>.maxOrNull(): T? { if (size == 0) return null; var m = get(0); for (x in this) m = kxMax(m, x); return m }
+fun <T> ArrayList<T>.minOrNull(): T? { if (size == 0) return null; var m = get(0); for (x in this) m = kxMin(m, x); return m }
+fun <T> ArrayList<T>.max(): T { if (size == 0) throw NoSuchElementException(); var m = get(0); for (x in this) m = kxMax(m, x); return m }
+fun <T> ArrayList<T>.min(): T { if (size == 0) throw NoSuchElementException(); var m = get(0); for (x in this) m = kxMin(m, x); return m }
 fun <T, K> ArrayList<T>.maxBy(selector: (T) -> K): T { if (size == 0) throw NoSuchElementException(); var r = get(0); var m = selector(r); var i = 1; while (i < size) { val x = get(i); val k = selector(x); if (k > m) { m = k; r = x }; i++ }; return r }
 fun <T, K> ArrayList<T>.minBy(selector: (T) -> K): T { if (size == 0) throw NoSuchElementException(); var r = get(0); var m = selector(r); var i = 1; while (i < size) { val x = get(i); val k = selector(x); if (k < m) { m = k; r = x }; i++ }; return r }
 fun <T, K> ArrayList<T>.maxByOrNull(selector: (T) -> K): T? = if (size == 0) null else maxBy(selector)
 fun <T, K> ArrayList<T>.minByOrNull(selector: (T) -> K): T? = if (size == 0) null else minBy(selector)
-fun <T, K> ArrayList<T>.maxOf(selector: (T) -> K): K { if (size == 0) throw NoSuchElementException(); var m = selector(get(0)); var i = 1; while (i < size) { val k = selector(get(i)); if (k > m) m = k; i++ }; return m }
-fun <T, K> ArrayList<T>.minOf(selector: (T) -> K): K { if (size == 0) throw NoSuchElementException(); var m = selector(get(0)); var i = 1; while (i < size) { val k = selector(get(i)); if (k < m) m = k; i++ }; return m }
+fun <T, K> ArrayList<T>.maxOf(selector: (T) -> K): K { if (size == 0) throw NoSuchElementException(); var m = selector(get(0)); var i = 1; while (i < size) { m = kxMax(m, selector(get(i))); i++ }; return m }
+fun <T, K> ArrayList<T>.minOf(selector: (T) -> K): K { if (size == 0) throw NoSuchElementException(); var m = selector(get(0)); var i = 1; while (i < size) { m = kxMin(m, selector(get(i))); i++ }; return m }
 fun <T, K> ArrayList<T>.maxOfOrNull(selector: (T) -> K): K? = if (size == 0) null else maxOf(selector)
 fun <T, K> ArrayList<T>.minOfOrNull(selector: (T) -> K): K? = if (size == 0) null else minOf(selector)
 fun <T> ArrayList<T>.removeAll(predicate: (T) -> Boolean): Boolean {
@@ -794,6 +827,8 @@ fun <T> ArrayList<T>.removeAll(predicate: (T) -> Boolean): Boolean {
     return changed
 }
 fun <T> ArrayList<T>.retainAll(predicate: (T) -> Boolean): Boolean = removeAll { !predicate(it) }
+fun <T> ArrayList<T>.kxAll_removeAll(elements: ArrayList<T>): Boolean = removeAll { elements.indexOf(it) >= 0 }
+fun <T> ArrayList<T>.kxAll_retainAll(elements: ArrayList<T>): Boolean = removeAll { elements.indexOf(it) < 0 }
 fun <T> ArrayList<T>?.isNullOrEmpty(): Boolean = this == null || this.size == 0
 fun <T> ArrayList<T>?.orEmpty(): ArrayList<T> = if (this == null) ArrayList<T>() else this
 fun <T> ArrayList<T>.ifEmpty(defaultValue: () -> ArrayList<T>): ArrayList<T> = if (size == 0) defaultValue() else this
@@ -814,7 +849,6 @@ fun <T> ArrayList<T>.dropLastWhile(predicate: (T) -> Boolean): ArrayList<T> { va
 fun <T> ArrayList<T>.average(): Double { if (size == 0) return 0.0 / 0.0; var s = 0.0; for (x in this) s += x.toDouble(); return s / size }
 fun <T, R> ArrayList<T>.mapNotNull(transform: (T) -> R?): ArrayList<R> { val r = ArrayList<R>(); for (x in this) { val y = transform(x); if (y != null) r.add(y) }; return r }
 fun <T> ArrayList<T?>.filterNotNull(): ArrayList<T> { val r = ArrayList<T>(); for (x in this) if (x != null) r.add(x); return r }
-fun String.toList(): ArrayList<Char> { val r = ArrayList<Char>(); for (c in this) r.add(c); return r }
 fun String.filter(predicate: (Char) -> Boolean): String { val sb = StringBuilder(); for (c in this) if (predicate(c)) sb.append(c); return sb.toString() }
 fun String.filterNot(predicate: (Char) -> Boolean): String { val sb = StringBuilder(); for (c in this) if (!predicate(c)) sb.append(c); return sb.toString() }
 fun String.kxCount(n: Int): Int { if (n < 0) throw IllegalArgumentException("Requested character count " + n + " is less than zero."); return if (n < length) n else length }
@@ -833,11 +867,12 @@ fun <K, V> HashMap<K, V>.filterValues(predicate: (V) -> Boolean): HashMap<K, V> 
 fun <K, V, R> HashMap<K, V>.mapValues(transform: (MapEntry__<K, V>) -> R): HashMap<K, R> { val m = HashMap<K, R>(); for ((k, v) in this) m.put(k, transform(MapEntry__(k, v))); return m }
 fun <K, V, R> HashMap<K, V>.mapKeys(transform: (MapEntry__<K, V>) -> R): HashMap<R, V> { val m = HashMap<R, V>(); for ((k, v) in this) m.put(transform(MapEntry__(k, v)), v); return m }
 """
+private val SET_COPIES = setOf("toSet", "toMutableSet", "toHashSet")
 /** Functions of lists that the backend implements itself or that are in [LIST_EXT]: also reached through `toList()`. */
-private val LIST_MEMBER_NAMES = setOf("map", "filter", "forEach", "forEachIndexed", "count", "sumOf", "sum", "indexOfFirst", "indexOfLast", "first", "last", "firstOrNull", "lastOrNull", "sorted", "sortedDescending", "sortedBy", "sortedByDescending", "reversed")
-val COLLECTION_FUN_NAMES: Set<String> = LIST_MEMBER_NAMES + Regex("""fun <[^>]*> ArrayList<.*?>\??\.(?:kxp_)?(\w+)\(""").findAll(COLLECTION_FUNS).map { it.groupValues[1] }.toSet() +
-    setOf("slice", "groupingBy", "union", "intersect", "subtract", "zip", "random", "randomOrNull", "shuffled")
-private val COLLECTION_FUNS_USE = Regex("""\.(${(COLLECTION_FUN_NAMES - "forEach" + listOf("filterIsInstance", "filterKeys", "filterValues", "mapValues", "mapKeys")).joinToString("|")})\s*[({<]|\.entries\b""")
+private val LIST_MEMBER_NAMES = setOf("map", "filter", "forEach", "forEachIndexed", "count", "sumOf", "sum", "indexOfFirst", "indexOfLast", "first", "last", "firstOrNull", "lastOrNull", "sorted", "sortedDescending", "sortedBy", "sortedByDescending", "sortedWith", "reversed", "withIndex")
+val COLLECTION_FUN_NAMES: Set<String> = LIST_MEMBER_NAMES + "asFlow" + Regex("""fun <[^>]*> ArrayList<.*?>\??\.(?:kxp_|kxAll_)?(\w+)\(""").findAll(COLLECTION_FUNS).map { it.groupValues[1] }.toSet() +
+    setOf("slice", "groupingBy", "union", "intersect", "subtract", "zip", "random", "randomOrNull", "shuffled", "indexOf", "lastIndexOf") + SET_COPIES + MORE_LIST_FUN_NAMES - LIST_CHANGES // A change of the copy would be lost.
+private val COLLECTION_FUNS_USE = Regex("""\.(${(COLLECTION_FUN_NAMES - "forEach" - "indexOf" - "lastIndexOf" - SET_COPIES + listOf("removeAll", "retainAll", "reverse", "filterIsInstance", "filterKeys", "filterValues", "mapValues", "mapKeys")).joinToString("|")})\s*[({<]|\.entries\b""")
 
 /** `Comparator`, `compareBy` and the list functions that take a comparator. `Comparator { a, b -> }` is a function here. */
 const val COMPARATORS = """
@@ -899,13 +934,15 @@ const val INDICES = """
 val <T> ArrayList<T>.indices: IntRange get() = IntRange(0, size - 1)
 val <T> ArrayList<T>.lastIndex: Int get() = size - 1
 val <T> Array<T>.indices: IntRange get() = IntRange(0, size - 1)
+val <T> ArrayDeque<T>.indices: IntRange get() = IntRange(0, size - 1)
 val <T> Array<T>.lastIndex: Int get() = size - 1
-val IntArray.indices: IntRange get() = IntRange(0, size - 1)
-val IntArray.lastIndex: Int get() = size - 1
 val String.indices: IntRange get() = IntRange(0, length - 1)
 val String.lastIndex: Int get() = length - 1
 """
-private val INDICES_USE = Regex("""\.(indices|lastIndex)\b""")
+/** The same for the primitive arrays that the program [src] names. */
+private fun arrayIndices(src: String): String = listOf("Int", "Long", "Double", "Float", "Byte", "Char", "Boolean", "UInt", "ULong").filter { src.contains("${it}Array", ignoreCase = true) }
+    .joinToString("") { "val ${it}Array.indices: IntRange get() = IntRange(0, size - 1)\nval ${it}Array.lastIndex: Int get() = size - 1\n" }
+private val INDICES_USE = Regex("""\b(indices|lastIndex)\b""")
 
 /** `Array(n) { init }`, `List(n) { }`, `MutableList(n) { }`: arrays of references are lists. */
 const val LIST_INIT = """
@@ -963,7 +1000,7 @@ private val LAZY_USE = Regex("""\blazy(Of)?\b""")
 const val MAP_GET_VALUE = """
 fun <K, V> HashMap<K, V>.getValue(key: K): V {
     if (!containsKey(key)) throw NoSuchElementException("Key " + key + " is missing in the map.")
-    return get(key)!!
+    return get(key) as V
 }
 """
 private val MAP_GET_VALUE_USE = Regex("""\.getValue\(|\bby\b""")
@@ -1056,6 +1093,8 @@ data class MapEntry__<K, V>(val key: K, val value: V) { override fun toString():
 fun <K, V> HashMap<K, V>.toList(): ArrayList<Pair<K, V>> { val r = ArrayList<Pair<K, V>>(); for ((k, v) in this) r.add(Pair(k, v)); return r }
 fun <K, V> HashMap<K, V>.kxEntries(): ArrayList<MapEntry__<K, V>> { val r = ArrayList<MapEntry__<K, V>>(); for ((k, v) in this) r.add(MapEntry__(k, v)); return r }
 fun <K, V> emptyMap(): HashMap<K, V> = HashMap<K, V>()
+fun <K, V> HashMap<K, V>?.orEmpty(): HashMap<K, V> = if (this == null) HashMap<K, V>() else this
+fun <K, V> HashMap<K, V>?.isNullOrEmpty(): Boolean = this == null || this.size == 0
 fun <K, V> HashMap<K, V>.contains(key: K): Boolean = containsKey(key)
 fun <K, V> HashMap<K, V>.containsValue(value: V): Boolean { for ((k, v) in this) if (v == value) return true; return false }
 fun <K, V> HashMap<K, V>.getOrElse(key: K, defaultValue: () -> V): V = get(key) ?: defaultValue()
@@ -1066,8 +1105,12 @@ fun <K, V> HashMap<K, V>.plus(pair: Pair<K, V>): HashMap<K, V> { val m = HashMap
 fun <K, V> HashMap<K, V>.minus(key: K): HashMap<K, V> { val m = HashMap<K, V>(); m.putAll(this); m.remove(key); return m }
 fun <K, V> HashMap<K, V>.plusAssign(pair: Pair<K, V>) { put(pair.first, pair.second) }
 fun <K, V> HashMap<K, V>.minusAssign(key: K) { remove(key) }
+fun <K, V> HashMap<K, V>.kxAll_putAll(pairs: ArrayList<Pair<K, V>>) { for (p in pairs) put(p.first, p.second) }
+fun <K, V> HashMap<K, V>.kxAll_plusAssign(pairs: ArrayList<Pair<K, V>>) { for (p in pairs) put(p.first, p.second) }
+fun <K, V> HashMap<K, V>.kxAll_plus(pairs: ArrayList<Pair<K, V>>): HashMap<K, V> { val m = HashMap<K, V>(); m.putAll(this); for (p in pairs) m.put(p.first, p.second); return m }
+fun <K, V> HashMap<K, V>.kxAll_minusAssign(keys: ArrayList<K>) { for (k in keys) remove(k) }
+fun <K, V> HashMap<K, V>.kxAll_minus(keys: ArrayList<K>): HashMap<K, V> { val m = HashMap<K, V>(); m.putAll(this); for (k in keys) m.remove(k); return m }
 fun <K, V> HashMap<K, V>.toMap(): HashMap<K, V> { val m = HashMap<K, V>(); m.putAll(this); return m }
-fun <K, V> HashMap<K, V>.toSortedMap(): HashMap<K, V> { val m = HashMap<K, V>(); for (k in keys.toList().sorted()) m.put(k, get(k)!!); return m }
 fun <K, V> HashMap<K, V>.toMutableMap(): HashMap<K, V> { val m = HashMap<K, V>(); m.putAll(this); return m }
 """
 private val MAP_FUNS_USE = Regex("""\bmapOf\b|\bbuildMap\b|\bemptyMap\b|\b\w+[mM]apOf\b|\b(Hash|LinkedHash|Mutable)?Map\s*[<(]|\bMap\.Entry\b|\bMutableEntry\b|\.(groupBy|associate\w*|to(Mutable)?Map|mapValues|mapKeys)\s*[({]""")
@@ -1231,9 +1274,9 @@ fun String.isBlank(): Boolean = trim().length == 0
 fun String.lowercase(): String { val sb = StringBuilder(); for (c in this) sb.append(if (c >= 'A' && c <= 'Z') c + 32 else c); return sb.toString() }
 fun String.uppercase(): String { val sb = StringBuilder(); for (c in this) sb.append(if (c >= 'a' && c <= 'z') c - 32 else c); return sb.toString() }
 fun String.replace(old: String, new: String): String {
-    if (old.length == 0) return this
     val sb = StringBuilder()
     var i = 0
+    if (old.length == 0) { sb.append(new); while (i < length) { sb.append(this[i]); sb.append(new); i++ }; return sb.toString() }
     while (true) {
         val j = indexOf(old, i)
         if (j < 0) { sb.append(substring(i)); break }
@@ -1244,9 +1287,10 @@ fun String.replace(old: String, new: String): String {
 fun String.split(delim: String): List<String> {
     val r = ArrayList<String>()
     var i = 0
+    if (delim.length == 0) { r.add(""); while (i < length) { r.add(substring(i, i + 1)); i++ }; r.add(""); return r }
     while (true) {
         val j = indexOf(delim, i)
-        if (j < 0 || delim.length == 0) { r.add(substring(i)); break }
+        if (j < 0) { r.add(substring(i)); break }
         r.add(substring(i, j)); i = j + delim.length
     }
     return r
@@ -1286,6 +1330,15 @@ fun String.replaceFirst(oldValue: String, newValue: String): String { val i = in
 fun <R> String.replaceFirstChar(transform: (Char) -> R): String = if (length == 0) this else "" + transform(this[0]) + substring(1)
 fun String.trimStart(): String { var i = 0; while (i < length && kxIsWs(this[i])) i++; return substring(i) }
 fun String.trimEnd(): String { var i = length; while (i > 0 && kxIsWs(this[i - 1])) i--; return substring(0, i) }
+fun String.kxp_trimStart(predicate: (Char) -> Boolean): String { var i = 0; while (i < length && predicate(this[i])) i++; return substring(i) }
+fun String.kxp_trimEnd(predicate: (Char) -> Boolean): String { var i = length; while (i > 0 && predicate(this[i - 1])) i--; return substring(0, i) }
+fun String.kxp_trim(predicate: (Char) -> Boolean): String = kxp_trimStart(predicate).kxp_trimEnd(predicate)
+fun String.kxTrim(chars: String, start: Boolean, end: Boolean): String {
+    var a = 0; var b = length
+    if (start) while (a < b && chars.contains(this[a].toString())) a++
+    if (end) while (b > a && chars.contains(this[b - 1].toString())) b--
+    return substring(a, b)
+}
 fun String.isNotBlank(): Boolean = !isBlank()
 fun String?.isNullOrEmpty(): Boolean = this == null || this.length == 0
 fun String?.isNullOrBlank(): Boolean = this == null || this.isBlank()
@@ -1297,12 +1350,12 @@ fun String.kxa2_compareTo(other: String, ignoreCase: Boolean): Int = if (ignoreC
 fun String.kxa2_contains(other: String, ignoreCase: Boolean): Boolean = if (ignoreCase) lowercase().contains(other.lowercase()) else contains(other)
 fun String.kxa2_startsWith(prefix: String, ignoreCase: Boolean): Boolean = if (ignoreCase) lowercase().startsWith(prefix.lowercase()) else startsWith(prefix)
 fun String.kxa2_endsWith(suffix: String, ignoreCase: Boolean): Boolean = if (ignoreCase) lowercase().endsWith(suffix.lowercase()) else endsWith(suffix)
-fun String.kxSplit(delims: ArrayList<String>, limit: Int): List<String> {
+fun String.kxSplit(delims: ArrayList<String>, limit: Int, ignoreCase: Boolean): List<String> {
     if (limit < 0) throw IllegalArgumentException("Limit must be non-negative, but was " + limit)
-    val r = ArrayList<String>(); var from = 0; var i = 0
+    val r = ArrayList<String>(); var from = 0; var i = 0; val text = if (ignoreCase) lowercase() else this
     while (i < length && (limit == 0 || r.size < limit - 1)) {
         var n = 0
-        for (d in delims) if (n == 0 && d.length > 0 && kxMatchAt(d, i)) n = d.length
+        for (d in delims) if (n == 0 && d.length > 0 && text.kxMatchAt(if (ignoreCase) d.lowercase() else d, i)) n = d.length
         if (n > 0) { r.add(substring(from, i)); i += n; from = i } else i++
     }
     r.add(substring(from)); return r
@@ -1339,6 +1392,22 @@ fun Long.kxa1_toString(radix: Int): String {
     return o.toString()
 }
 fun Int.kxa1_toString(radix: Int): String = toLong().kxa1_toString(radix)
+fun UInt.kxa1_toString(radix: Int): String = toLong().kxa1_toString(radix)
+fun ULong.kxa1_toString(radix: Int): String {
+    val b = kxRadix(radix).toULong(); val high = this / b
+    return (if (high == 0uL) "" else high.toLong().kxa1_toString(radix)) + (this % b).toLong().kxa1_toString(radix)
+}
+fun kxParseUnsigned(s: String, radix: Int, max: ULong): ULong {
+    val b = kxRadix(radix).toULong(); kxParseOk = false
+    var i = if (s.length > 1 && s[0] == '+') 1 else 0; var v = 0uL
+    if (s.length == 0) return v
+    while (i < s.length) {
+        val d = kxDigit(s[i], radix)
+        if (d < 0 || v > (max - d.toULong()) / b) return 0uL
+        v = v * b + d.toULong(); i++
+    }
+    kxParseOk = true; return v
+}
 var kxParseOk = false
 fun kxParseRadix(s: String, radix: Int, min: Long, max: Long): Long {
     val b = kxRadix(radix).toLong(); kxParseOk = false
@@ -1473,7 +1542,7 @@ fun Long.kxa1_coerceIn(range: LongRange): Long { if (range.isEmpty()) throw Ille
 /** Names whose use alone does not need [TEXT_FUNS]: their one-argument forms are elsewhere. */
 private val TEXT_BASE = setOf("equals", "compareTo", "contains", "startsWith", "endsWith", "split", "toInt", "toLong", "toIntOrNull", "toLongOrNull", "toString", "shr", "shl1", "trim", "rounded")
 private val TEXT_NULLABLE_USE = Regex("""\.(to(Int|Long|Double|Float)|digitToInt)OrNull\(""")
-private val TEXT_FUNS_USE = Regex("""\.(${Regex("""fun (?:<\w+> )?\w+\??\.(?:kxa\d_)?(\w+)\(""").findAll(TEXT_FUNS + TEXT_FUNS_NULLABLE).map { it.groupValues[1] }.toSet().filter { it !in TEXT_BASE }.joinToString("|")})\s*[({]|\.(toInt|toLong|toIntOrNull|toLongOrNull|toString|digitToInt)\(\s*[^)\s]|\bignoreCase\b|\.split\([^)\n]*,""")
+private val TEXT_FUNS_USE = Regex("""\.(${Regex("""fun (?:<\w+> )?\w+\??\.(?:kx(?:a\d|p)_)?(\w+)\(""").findAll(TEXT_FUNS + TEXT_FUNS_NULLABLE).map { it.groupValues[1] }.toSet().filter { it !in TEXT_BASE }.joinToString("|")})\s*[({]|\.(toInt|toLong|toIntOrNull|toLongOrNull|toString|digitToInt)\(\s*[^)\s]|\bkxParseUnsigned\b|\.trim\s*(\(\s*[^)\s]|\{)|\bignoreCase\b|\.split\([^)\n]*,""")
 
 
 /**
@@ -1635,7 +1704,7 @@ private val STRING_FORMAT_USE = Regex("""\.format\(""")
 /** UTF-8 bytes of strings (strings are UTF-8 internally: a byte-wise copy; decoding goes through a C string). */
 const val BYTES = """
 fun String.encodeToByteArray(): ByteArray { val n = kxStrBytes(this); val b = ByteArray(n); var i = 0; while (i < n) { b[i] = kxStrByte(this, i); i++ }; return b }
-fun ByteArray.decodeToString(startIndex: Int = 0, endIndex: Int = size): String {
+fun ByteArray.decodeToString(startIndex: Int = 0, endIndex: Int = this.size): String {
     val t = ByteArray(endIndex - startIndex + 1)
     var i = startIndex
     while (i < endIndex) { t[i - startIndex] = this[i]; i++ }
@@ -1682,6 +1751,60 @@ val Int.sign: Int get() = if (this > 0) 1 else if (this < 0) 0 - 1 else 0
 val Long.sign: Int get() = if (this > 0L) 1 else if (this < 0L) 0 - 1 else 0
 fun <T> sign(x: T): T = x.sign
 fun <T> log(x: T, base: T): T { val a = x.toDouble(); val b = base.toDouble(); return if (b <= 0.0 || b == 1.0) ln(x - x) / ln(x - x) else ln(x) / ln(base) }
+fun hypot(x: Double, y: Double): Double {
+    if (x.isInfinite() || y.isInfinite()) return Double.POSITIVE_INFINITY
+    val a = max(abs(x), abs(y))
+    // Scaled by a power of two (exact) where the squares would overflow or lose bits.
+    val s = if (a > 1.0e150) 3.273390607896142E150 else if (a < 1.0e-140 && a > 0.0) 3.054936363499605E-151 else 1.0
+    val u = x / s; val v = y / s
+    return sqrt(u * u + v * v) * s
+}
+fun hypot(x: Float, y: Float): Float = hypot(x.toDouble(), y.toDouble()).toFloat()
+// The algorithm of FreeBSD's `s_cbrt.c`: an estimate from the exponent, a polynomial, then one Newton step.
+fun cbrt(x: Double): Double {
+    if (x == 0.0 || x.isNaN() || x.isInfinite()) return x
+    val small = abs(x) < 2.2250738585072014E-308
+    val hx = ((if (small) x * 1.8014398509481984E16 else x).toRawBits() ushr 32).toInt() and 2147483647
+    var t = Double.fromBits((hx / 3 + (if (small) 696219795 else 715094163)).toLong() shl 32)
+    if (x < 0.0) t = -t
+    val r = (t * t) * (t / x)
+    t = t * ((1.87595182427177009643 + r * (-1.88497979543377169875 + r * 1.621429720105354466140)) + ((r * r) * r) * (-0.758397934778766047437 + r * 0.145996192886612446982))
+    t = Double.fromBits((t.toRawBits() + 2147483648L) and -1073741824L)
+    val q = x / (t * t)
+    return t + t * ((q - t) / (t + t + q))
+}
+fun cbrt(x: Float): Float = cbrt(x.toDouble()).toFloat()
+// Kahan's forms: the rounding error of `1 + x` cancels out.
+fun ln1p(x: Double): Double { val u = 1.0 + x; return if (u == 1.0 || u.isInfinite()) x else ln(u) * x / (u - 1.0) }
+fun ln1p(x: Float): Float = ln1p(x.toDouble()).toFloat()
+fun expm1(x: Double): Double {
+    val u = exp(x)
+    return if (u == 1.0) x else if (u - 1.0 == -1.0) -1.0 else if (u.isInfinite()) u else (u - 1.0) * x / ln(u)
+}
+fun expm1(x: Float): Float = expm1(x.toDouble()).toFloat()
+// As in Kotlin/JVM: Taylor series near zero, asymptotic forms for large values.
+const val kxTaylor2: Double = 1.4901161193847656E-8
+const val kxTaylorN: Double = 1.220703125E-4
+fun asinh(x: Double): Double =
+    if (x >= kxTaylorN) (if (x > 1.0 / kxTaylorN) (if (x > 1.0 / kxTaylor2) ln(x) + 0.6931471805599453 else ln(x * 2.0 + 1.0 / (x * 2.0))) else ln(x + sqrt(x * x + 1.0)))
+    else if (x <= -kxTaylorN) -asinh(-x)
+    else if (abs(x) >= kxTaylor2) x - x * x * x / 6.0 else x
+fun asinh(x: Float): Float = asinh(x.toDouble()).toFloat()
+fun acosh(x: Double): Double {
+    if (x < 1.0) return Double.NaN
+    if (x > 1.0 / kxTaylor2) return ln(x) + 0.6931471805599453
+    if (x - 1.0 >= kxTaylorN) return ln(x + sqrt(x * x - 1.0))
+    val y = sqrt(x - 1.0)
+    return sqrt(2.0) * (if (y >= kxTaylor2) y - y * y * y / 12.0 else y)
+}
+fun acosh(x: Float): Float = acosh(x.toDouble()).toFloat()
+fun atanh(x: Double): Double = if (abs(x) < kxTaylorN) (if (abs(x) > kxTaylor2) x + x * x * x / 3.0 else x) else ln((1.0 + x) / (1.0 - x)) / 2.0
+fun atanh(x: Float): Float = atanh(x.toDouble()).toFloat()
+fun Double.withSign(sign: Double): Double = Double.fromBits((toRawBits() and 9223372036854775807L) or (sign.toRawBits() and (-9223372036854775807L - 1L)))
+fun Double.withSign(sign: Int): Double = withSign(sign.toDouble())
+fun Double.nextUp(): Double = if (isNaN() || this == Double.POSITIVE_INFINITY) this else if (this == 0.0) Double.fromBits(1L) else Double.fromBits(toRawBits() + (if (this > 0.0) 1L else -1L))
+fun Double.nextDown(): Double = -((-this).nextUp())
+val Double.ulp: Double get() { val a = abs(this); return if (a.isNaN() || a.isInfinite()) a else if (a == 1.7976931348623157E308) a - a.nextDown() else a.nextUp() - a }
 fun Double.roundToInt(): Int = kxRound(this).toInt()
 fun Double.roundToLong(): Long = kxRound(this).toLong()
 fun Float.roundToInt(): Int = kxRound(toDouble()).toInt()
@@ -1872,16 +1995,20 @@ fun <T> kxEnumValueOf(all: ArrayList<T>, name: String, enum: String): T {
 """
 
 private val EXTRA_PARTS = listOf(
-    Regex("""\benum\s+class\b[\s\S]*\bvalueOf\s*\(|\bvalueOf\s*\([\s\S]*\benum\s+class\b""") to ENUM_VALUE_OF,
+    Regex("""\benum\s+class\b[\s\S]*\bvalueOf\s*\(|\bvalueOf\s*\([\s\S]*\benum\s+class\b|\benumValueOf\b""") to ENUM_VALUE_OF,
     Regex("""\b(StringBuilder|buildString)\b""") to STRING_BUILDER_FUNS,
     MORE_COLLECTION_FUNS_USE to MORE_COLLECTION_FUNS,
     Regex("""\.(sort|sortDescending|sortedArray)\(\)""") to SORTED_ARRAYS,
     LIST_OPERATORS_USE to LIST_OPERATORS,
     SETS_USE to SET_FUNS,
+    MAP_VIEW_CHANGES_USE to MAP_VIEW_CHANGES,
+    Regex("""\.subList\(""") to SUB_LIST_CHANGES,
     DEQUE_USE to ARRAY_DEQUE,
     Regex("""\.runCatching\b""") to RUN_CATCHING_EXT,
     Regex("""\b(m|M|hashM|linkedM|mutableM)apOf\(\s*(\*|\w+\s*[,)]|Pair\()""") to MAP_OF_PAIRS,
     Regex("""\bkotlin\.math\b""") to MATH,
+    Regex("""\bString\(""") to "fun String(chars: CharArray): String { val sb = StringBuilder(); for (c in chars) sb.append(c); return sb.toString() }\n",
+    Regex("""\bChar\(""") to "fun Char(code: Int): Char = code.toChar()\n",
     SYNC_USE to KOTLINX_SYNC,
     CLOSEABLE_USE to CLOSEABLE,
     SEQUENCES_USE to SEQUENCES + SEQUENCE_SOURCES,
@@ -1889,26 +2016,74 @@ private val EXTRA_PARTS = listOf(
     Regex("""\.(mod|floorDiv|count(One|LeadingZero|TrailingZero)Bits|take(Highest|Lowest)OneBit|rotate(Left|Right))\(""") to NUMBER_FUNS,
 )
 
-fun withPrelude(src: String, p: Program): Program {
+private val IMPLICIT_RECEIVER = Regex("""\b(apply|run|with|build(String|List|Set|Map))\s*[({<]|\b(fun|val|var)\s+(<[^>]*>\s*)?\w+(<[^>\n]*>)?\??\.\w+""")
+private val IMPLICIT_CALL = Regex("""(?<![.\w])(?<!fun )(\w+)\s*([({<])""")
+
+private val MEMBER_REFERENCE = Regex("""[\w>)]\s*\??::\s*(\w+)""")
+private val FREE_REFERENCE = Regex("""(?<![\w>)?])::\s*(\w+)""")
+
+/**
+ * Calls that may have an implicit receiver (`xs.apply { removeAll { it > 1 } }`) and references (`String::toDouble`,
+ * `::maxOf`), written as the parts of the library are looked for.
+ */
+private fun implicitCalls(text: String): String =
+    (if (IMPLICIT_RECEIVER.containsMatchIn(text)) IMPLICIT_CALL.findAll(text).map { "\n." + it.groupValues[1] + it.groupValues[2] }.toSet().joinToString("") else "") +
+        MEMBER_REFERENCE.findAll(text).map { it.groupValues[1] }.filter { it != "class" }.toSet().joinToString("") { "\n.$it()" } +
+        FREE_REFERENCE.findAll(text).map { it.groupValues[1] }.toSet().joinToString("") { "\n$it()" }
+
+fun withPrelude(text: String, p: Program): Program {
+    // The serialization library uses other parts of the library itself.
+    val used = text + implicitCalls(text) + (if (SERIALIZATION_USE.containsMatchIn(text)) KOTLINX_SERIALIZATION else "")
+    val more = moreFuns(used)
+    val src = used + more
     val seq = SEQUENCES_USE.containsMatchIn(src)
     val arrayParts = ARRAY_PARTS_USE.containsMatchIn(src) && ARRAY_PARTS_NAMES.containsMatchIn(src)
     val random = RANDOM_USE.containsMatchIn(src) && !OWN_RANDOM.containsMatchIn(src)
-    val extra = EXTRA_PARTS.filter { it.first.containsMatchIn(src) }.joinToString("") { it.second } +
+    val extra = more + EXTRA_PARTS.filter { it.first.containsMatchIn(src) }.joinToString("") { it.second } +
         (if (seq && COMPARATORS_USE.containsMatchIn(src)) SEQUENCE_SORTED_WITH else "") +
         (if (arrayParts) ARRAY_PARTS else "") + (if (".sliceArray(" in src) ARRAY_SLICES else "")
-    val builders = BUILDERS.filter { Regex("\\b${it.first}\\b").containsMatchIn(src) }
+    val builders = BUILDERS.filter { Regex("\\b${it.first}\\b").containsMatchIn(src) }.map { (name, text) ->
+        // `buildList(capacity) { }`: the capacity is only checked.
+        name to if (!Regex("""\b$name\s*(<[^()]*>)?\s*\(""").containsMatchIn(src)) text
+            else text.replace("(builderAction", "(capacity: Int = 0, builderAction").replace("{ val r", "{ if (capacity < 0) throw IllegalArgumentException(\"capacity must be non-negative.\"); val r")
+    }
     val idx = INDICES_USE.containsMatchIn(src); val ranges = seq || idx || ".sliceArray(" in src || RANGE_USE.containsMatchIn(src); val result = RESULT_USE.containsMatchIn(src) || COROUTINES_USE.containsMatchIn(src); val strx = seq || STRING_EXT_USE.containsMatchIn(src) || COLLECTION_FUNS_USE.containsMatchIn(src) || STRING_FORMAT_USE.containsMatchIn(src); val text = TEXT_FUNS_USE.containsMatchIn(src); val comps = COMPARATORS_USE.containsMatchIn(src); val nonLocal = compilationContext.forceNonLocal; val exc = seq || nonLocal || result || SUPPRESSED_USE.containsMatchIn(src) || COROUTINES_USE.containsMatchIn(src) || SERIALIZATION_USE.containsMatchIn(src) || EXC_USE.containsMatchIn(src); val zip = ZIP_USE.containsMatchIn(src); val sets = seq || SETS_USE.containsMatchIn(src); val maps = sets || COLLECTION_FUNS_USE.containsMatchIn(src) || MAP_FUNS_USE.containsMatchIn(src); val pairs = seq || zip || maps || COLLECTION_FUNS_USE.containsMatchIn(src) || PAIR_USE.containsMatchIn(src)
     val cmp = COMPARABLE_USE.containsMatchIn(src); val arrx = sets || DEQUE_USE.containsMatchIn(src) || COLLECTION_FUNS_USE.containsMatchIn(src) || ARRAY_EXT_USE.containsMatchIn(src); val lists = builders.isNotEmpty() || arrx || LIST_USE.containsMatchIn(src); val linit = LIST_INIT_USE.containsMatchIn(src); val scope = COROUTINES_USE.containsMatchIn(src) || SCOPE_USE.containsMatchIn(src); val aon = ARRAY_OF_NULLS_USE.containsMatchIn(src); val amore = ARRAY_MORE_USE.containsMatchIn(src); val lz = LAZY_USE.containsMatchIn(src); val anyObj = ANY_OBJ_USE.containsMatchIn(src); val mm = MIN_MAX_USE.containsMatchIn(src); val el = EMPTY_LIST_USE.containsMatchIn(src); val mmod = MEMORY_MODEL_USE.containsMatchIn(src); val kcls = KCLASS_USE.containsMatchIn(src)
     val coro = COROUTINES_USE.containsMatchIn(src); val ser = SERIALIZATION_USE.containsMatchIn(src); val bytes = BYTES_USE.containsMatchIn(src); val strm = seq || STRING_MORE_USE.containsMatchIn(src); val fmt = STRING_FORMAT_USE.containsMatchIn(src); val colls = seq || COLLECTION_FUNS_USE.containsMatchIn(src); val mgv = MAP_GET_VALUE_USE.containsMatchIn(src); val props = PROPERTIES_USE.containsMatchIn(src)
     val arcRefs = ARC_REFS_USE.containsMatchIn(src)
     if (extra.isEmpty() && !text && !comps && builders.isEmpty() && !arcRefs && !colls && !mgv && !maps && !props && !fmt && !strm && !bytes && !strx && !coro && !ser && !sets && !arrx && !kcls && !ranges && !exc && !pairs && !cmp && !lists && !linit && !scope && !aon && !amore && !lz && !anyObj && !mm && !el && !mmod) return p
-    val source = (if (REGEX_LIBRARY in src) REGEX_LIBRARY else "") + (if (random) RANDOM + (if (ranges) RANDOM_RANGES else "") + (if (".shuffle(" in src) RANDOM_ARRAYS else "") else "") + (if (ranges) INT_PROGRESSION + LONG_PROGRESSION + CHAR_PROGRESSION + (if (UNSIGNED_USE.containsMatchIn(src)) UNSIGNED_PROGRESSION else "") else "") + (if (exc) exceptionClasses(src) else "") + (if (nonLocal) KX_NON_LOCAL else "") + (if (result) RESULT else "") + (if (pairs) PAIRS else "") + (if (zip) ZIP_EXT else "") + (if (sets) SETS else "") + (if (cmp) COMPARABLE else "") + (if (lists) LIST_EXT else "") + (if (arrx) ARRAY_EXT else "") + (if (lists && ranges) RANGE_LIST_EXT + (if (UNSIGNED_USE.containsMatchIn(src)) UNSIGNED_RANGE_LIST_EXT else "") else "") + (if (idx) INDICES else "") + (if (linit) LIST_INIT else "") + (if (comps) COMPARATORS else "") + (if (comps && "WithOrNull" in src) COMPARATORS_NULLABLE else "") + builders.joinToString("") { it.second } + (if (scope) SCOPE_FUNS else "") + (if (aon) ARRAY_OF_NULLS else "") + (if (amore) ARRAY_MORE else "") + (if (lz) LAZY else "") + (if (anyObj) ANY_OBJ else "") + (if (mm) MIN_MAX else "") + (if (el) EMPTY_LIST else "") + (if (mmod) MEMORY_MODEL else "") + (if (kcls) KCLASS else "") + (if (strx || strm || text) STRING_EXT else "") + (if (strm || text) STRING_MORE else "") + (if (text) TEXT_FUNS else "") + (if (text && TEXT_NULLABLE_USE.containsMatchIn(src)) TEXT_FUNS_NULLABLE else "") + (if (text && ranges) COERCE_RANGE else "") + (if (fmt) STRING_FORMAT else "") + (if (mgv) MAP_GET_VALUE else "") + (if (maps) OBJECT_MAP + MAP_FUNS else "") + (if (colls) COLLECTION_FUNS else "") + (if (props) PROPERTIES else "") + (if (strx && STRING_NULLABLE_USE.containsMatchIn(src)) STRING_NULLABLE else "") + (if (coro) KOTLINX_COROUTINES + (if (FLOW_USE.containsMatchIn(src)) KOTLINX_FLOW + (if (".toSet()" in src) KOTLINX_FLOW_SET else "") else "") else "") + (if (ser) KOTLINX_SERIALIZATION else "") + (if (bytes) BYTES else "") + (if (arcRefs) ARC_REFS else "") + extra
-    val lib = Parser(Lexer(if (seq) withIterators(source) else source).lex()).program(library = true)
+    val source = (if (REGEX_LIBRARY in src) REGEX_LIBRARY else "") + (if (random) RANDOM + (if (ranges) RANDOM_RANGES else "") + (if (".shuffle(" in src) RANDOM_ARRAYS else "") else "") + (if (ranges) closedRanges(src, usesAny(src), INT_PROGRESSION + LONG_PROGRESSION + CHAR_PROGRESSION + (if (UNSIGNED_USE.containsMatchIn(src)) UNSIGNED_PROGRESSION else "")) else "") + (if (exc) exceptionClasses(src) else "") + (if (nonLocal) KX_NON_LOCAL else "") + (if (result) RESULT else "") + (if (pairs) PAIRS else "") + (if (zip) ZIP_EXT else "") + (if (sets) SETS else "") + (if (cmp) COMPARABLE else "") + (if (lists) LIST_EXT else "") + (if (arrx) ARRAY_EXT else "") + (if (lists && ranges) RANGE_LIST_EXT + (if (UNSIGNED_USE.containsMatchIn(src)) UNSIGNED_RANGE_LIST_EXT else "") else "") + (if (idx) INDICES + arrayIndices(src) else "") + (if (linit) LIST_INIT else "") + (if (comps) COMPARATORS else "") + (if (comps && "WithOrNull" in src) COMPARATORS_NULLABLE else "") + builders.joinToString("") { it.second } + (if (scope) SCOPE_FUNS else "") + (if (aon) ARRAY_OF_NULLS else "") + (if (amore) ARRAY_MORE else "") + (if (lz) LAZY else "") + (if (anyObj) ANY_OBJ else "") + (if (mm) MIN_MAX else "") + (if (el) EMPTY_LIST else "") + (if (mmod) MEMORY_MODEL else "") + (if (kcls) KCLASS else "") + (if (strx || strm || text) STRING_EXT else "") + (if (strm || text) STRING_MORE else "") + (if (text) TEXT_FUNS else "") + (if (text && TEXT_NULLABLE_USE.containsMatchIn(src)) TEXT_FUNS_NULLABLE else "") + (if (text && ranges) (if (usesClosedRange(src)) "" else COERCE_RANGE) + COERCE_CLOSED_RANGE else "") + (if (fmt) STRING_FORMAT else "") + (if (mgv) MAP_GET_VALUE else "") + (if (maps) OBJECT_MAP + MAP_FUNS else "") + (if (colls) COLLECTION_FUNS else "") + (if (props) PROPERTIES else "") + (if (strx && STRING_NULLABLE_USE.containsMatchIn(src)) STRING_NULLABLE else "") + (if (coro) KOTLINX_COROUTINES + (if (FLOW_USE.containsMatchIn(src)) KOTLINX_FLOW + (if (".toSet()" in src) KOTLINX_FLOW_SET else "") else "") else "") + (if (ser) KOTLINX_SERIALIZATION else "") + (if (bytes) BYTES else "") + (if (arcRefs) ARC_REFS else "") + extra
+    val removing = seq && REMOVING_ITERATORS_USE.containsMatchIn(src)
+    val changed = source.let { if (removing) withRemovingIterators(it) else it }.let { if (maps && ".setValue(" in src) withSettableEntries(it) else it }
+    val lib = Parser(Lexer(if (seq) withIterators(changed) else changed).lex()).program(library = true)
     compilationContext.libClasses.addAll(lib.classes.map { it.name })
     compilationContext.libFuns.addAll(lib.funs.map { it.name })
     val taken = p.funs.map { it.name }.toSet() + p.classes.map { it.name }
-    return Program(p.funs + lib.funs.filter { it.name !in taken }, p.classes + lib.classes.filter { it.name !in taken }.map { if (it.name == "Result") resultFor(p, it) else it },
+    val libClasses = lib.classes.filter { it.name !in taken }.map { if (it.name == "Result") resultFor(p, it) else it }
+    val classes = ArrayList(withLibraryProperties(p.classes, lib.ifaces) + libClasses)
+    // `override val message` of an exception: the parser saw only the classes of the program.
+    if (p.classes.any { c -> libClasses.any { it.name == c.superClass } }) separateOverriddenProperties(classes) { emptyList() }
+    return Program(p.funs + lib.funs.filter { it.name !in taken }, classes,
         p.ifaces + lib.ifaces.filter { i -> p.ifaces.none { it.name == i.name } }, p.globals + lib.globals.filter { g -> p.globals.none { it.name == g.name } }, p.companions + lib.companions)
+}
+
+/**
+ * A property that implements one of a library interface (`override val descriptor` of a `KSerializer`) needs the getter
+ * that calls through the interface use. The parser adds the getters for interfaces of the program itself.
+ */
+private fun withLibraryProperties(classes: List<ClassD>, ifaces: List<InterfaceD>): List<ClassD> {
+    val getters = ifaces.associate { d -> d.name to d.methods.filter { it.name.startsWith("\$prop\$") && it.params.isEmpty() && it.body == null && it.exprBody == null } }.filterValues { it.isNotEmpty() }
+    if (getters.isEmpty()) return classes
+    return classes.map { c ->
+        val add = c.supers.flatMap { s ->
+            val d = ifaces.firstOrNull { it.name == s }; val args = c.superTypeArgs[s].orEmpty()
+            getters[s].orEmpty().filter { g -> c.methods.none { it.name == g.name } }.mapNotNull { g ->
+                val field = c.fields.firstOrNull { it.name == g.name.removePrefix("\$prop\$") } ?: return@mapNotNull null
+                FunD(g.name, emptyList(), g.ret?.let { Subst(d!!.typeParams.zip(args).toMap()).ty(it) }, null, NameE(field.name, line = c.line), c.line)
+            }
+        }
+        if (add.isEmpty()) c else ClassD(c.name, c.fields, c.supers, c.methods + add, c.line, c.ctorParams, c.inits, c.superArgs, c.typeParams, c.enumEntries, c.isValue, c.superTypeArgs)
+    }
 }
 
 /**
@@ -1943,12 +2118,15 @@ private val ANY_USE = Regex("""\bAny\b|\b(Int|Long|Double|Float|Boolean|Char|UIn
 private val DATA_DECL = Regex("""\bdata\s+(class|object)\b""")
 private val SUPER_DECL = Regex("""\binterface\s+\w|\b(sealed|abstract|open)\s+class\b""")
 
+/** Does the program [src] need `Any`? */
+fun usesAny(src: String): Boolean = compilationContext.forceAny || ANY_USE.containsMatchIn(src) || SERIALIZATION_USE.containsMatchIn(src) || DATA_DECL.containsMatchIn(src) && SUPER_DECL.containsMatchIn(src)
+
 /**
  * `Any`: a built-in interface with no methods that every class implements. Primitives and strings are boxed into
  * `AnyBox<T>` classes. `anyToString__` / `anyEquals__` dispatch over the concrete (non-generic) classes.
  */
 fun withAny(src: String, p: Program): Program {
-    if (!compilationContext.forceAny && !ANY_USE.containsMatchIn(src) && !(DATA_DECL.containsMatchIn(src) && SUPER_DECL.containsMatchIn(src))) return p
+    if (!usesAny(src)) return p
     // Lists (and `Array<T>`, also a list here) as `Any`: a box per primitive/String element type, and one for lists of
 // objects with the element type erased (as on the JVM).
     val boxes = (ANY_BOXED + ANY_BOXED_ARRAYS).joinToString("\n") { "class AnyBox$it(val v: $it)" } + "\nclass AnyBoxList(val v: ArrayList<Any>)\n" +

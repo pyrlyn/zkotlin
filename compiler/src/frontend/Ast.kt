@@ -12,7 +12,11 @@ const val GETTER_TYPE = "\$GetterType"
 /** A piece of a string template: literal text ([StrText]) or an interpolated expression ([E]). */
 sealed interface StrPart
 class StrText(val s: String) : StrPart
-sealed class E(line: Int) : StrPart { var line = line }
+sealed class E(line: Int) : StrPart {
+    var line = line
+    /** Reads the `this` around a lambda from the lambda's class: a lambda with receiver inside it means its own `this` instead. */
+    var outerThis = false
+}
 class IntL(val v: Long, val long: Boolean, val unsigned: Boolean = false, line: Int = 0) : E(line)
 /** `x++` / `x--` used as an expression: yields the old value. */
 class PostIncE(val target: E, val op: String, line: Int = 0) : E(line)
@@ -39,7 +43,8 @@ class NamedE(val name: String, val e: E, line: Int = 0) : E(line)
 class IsE(val e: E, val type: TypeRef, val neg: Boolean, line: Int = 0) : E(line)
 /** `e as T` / `e as? T`. */
 class AsE(val e: E, val type: TypeRef, val safe: Boolean, line: Int = 0) : E(line)
-class MemberE(val recv: E, val n: String, val safe: Boolean, line: Int = 0) : E(line)
+/** [implicit]: the program has just [n], and the compiler found the receiver. */
+class MemberE(val recv: E, val n: String, val safe: Boolean, val implicit: Boolean = false, line: Int = 0) : E(line)
 class IndexE(val recv: E, val idx: E, line: Int = 0) : E(line)
 /** Binary operators, including the built-in infix functions the parser folds into [BinE]; [sym] is the source spelling. */
 enum class BinOp(val sym: String) {
@@ -88,6 +93,18 @@ class TryE(val body: Block, val catches: List<Catch>, val fin: Block?, line: Int
 /** `conds == null` is the else branch. */
 /** One `when` branch: its conditions (null for `else`) and its body. */
 data class WhenBranch(val conds: List<E>?, val body: Block)
+
+/** The pseudo function that joins a condition of a `when` branch with its guard; no name of a program has a `$`. */
+const val GUARD = "\$guard"
+
+/** The pseudo function of `isInitialized` of a `lateinit` property. */
+const val IS_INIT = "\$isInit"
+
+/** The guard of the `when` condition [c], or null. */
+fun guardOf(c: E?): E? = (c as? CallE)?.takeIf { (it.callee as? NameE)?.n == GUARD }?.args?.get(1)
+
+/** The `when` condition [c] without its guard. */
+fun unguarded(c: E): E = if (guardOf(c) != null) (c as CallE).args[0] else c
 class WhenE(val subj: E?, val branches: List<WhenBranch>, line: Int = 0) : E(line)
 
 /** A statement node; [line] is its source line, for errors. */
@@ -154,7 +171,8 @@ class FunD(val name: String, val params: List<Param>, val ret: TypeRef?, val bod
     fun takesArgs(n: Int) = params.filter { !it.ctx }.let { ps -> ps.any { it.vararg } || n in ps.count { it.default == null }..ps.size }
 }
 /** `type == null` (inferred) only for body properties, which have `init`. */
-class FieldD(val name: String, val type: TypeRef?, val isVar: Boolean, val init: E? = null, val lateinit: Boolean = false)
+class FieldD(val name: String, val type: TypeRef?, val isVar: Boolean, val init: E? = null, val lateinit: Boolean = false,
+             /** `private` or `override`, where the property is declared so. */ val modifier: String? = null)
 /**
  * `fields`: constructor properties, then body properties. `ctorParams`: the primary constructor's parameters in order
  * (properties and plain parameters). `inits`: body properties (FieldD) and `init` blocks (Block) in declaration order.

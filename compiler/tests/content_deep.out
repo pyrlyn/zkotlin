@@ -1,0 +1,19 @@
+true
+true
+true
+true
+false
+true
+[[1.0, NaN], [2.0]]
+false
+true
+[[1, 2], [3]]
+true
+true
+[[a, b], [c]]
+127137
+[[[1]], [[2, 3]]]
+true
+true
+[[true]]
+[[null, z]]

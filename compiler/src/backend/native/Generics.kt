@@ -36,13 +36,21 @@ fun compileGenerics(p00: Program): String {
     val origin = HashMap<String, Pair<String, List<TypeRef>>>()
     val genericIfaces = p0.ifaces.filter { it.typeParams.isNotEmpty() }.associateBy { it.name }
     val ifaceInst = LinkedHashMap<String, InterfaceD>()
+    /** `C<Nothing>`: members of type `Nothing` hold no value; typed `Nothing?` (a null pointer) in the instance. */
+    fun instance(cd: ClassD, args: List<TypeRef>, name: String): ClassD =
+        Subst(cd.typeParams.zip(args.map { if (it.name == "Nothing" && !it.nullable && it.args.isEmpty()) TypeRef("Nothing", emptyList(), true) else it }).toMap()).cls(cd, name)
     /** Generic supertype `I<Int>` -> its instance name, instantiating it if needed. */
     fun ensure(n: String, args0: List<TypeRef>): String {
-        // Nested user generics (`I<Box<String>>`) use their instance name, as the backend spells them (`I$Box$String`).
-        fun flat(t: TypeRef): TypeRef = if (t.args.isNotEmpty() && (t.name in generic || t.name in genericIfaces)) TypeRef(ensure(t.name, t.args), emptyList(), t.nullable) else t
-        val args = args0.map { canon(flat(it)) }
+        // Nested generics (`I<Box<String>>`) use their instance name, as the backend spells them (`I$Box$String`).
+        fun flat(t0: TypeRef): TypeRef {
+            val c = canon(t0); val t = TypeRef(c.name, c.args.map { flat(it) }, c.nullable)
+            // The runtime's map has primitive and string keys only (NativeBackend.mapTy).
+            val name = if (t.name == "HashMap" && OBJ_MAP in generic && t.args.size == 2 && (t.args[0].name !in RUNTIME_MAP_KEYS || t.args[0].nullable || t.args[1].nullable)) OBJ_MAP else t.name
+            return if (t.args.isNotEmpty() && (name in generic || name in genericIfaces)) TypeRef(ensure(name, t.args), emptyList(), t.nullable) else t
+        }
+        val args = args0.map { flat(it) }
         val m = mangle(n, args)
-        generic[n]?.let { cd -> if (m !in inst) { origin[m] = n to args; inst[m] = Subst(cd.typeParams.zip(args).toMap()).cls(cd, m) } }
+        generic[n]?.let { cd -> if (m !in inst) { origin[m] = n to args; inst[m] = instance(cd, args, m) } }
         genericIfaces[n]?.let { d -> if (m !in ifaceInst) {
             origin[m] = n to args
             val sub = Subst(d.typeParams.zip(args).toMap())
@@ -60,6 +68,7 @@ fun compileGenerics(p00: Program): String {
     fun fixSupers(c: ClassD): ClassD = if (c.superTypeArgs.keys.all { isFnSuper(it) }) c else
         ClassD(c.name, c.fields, c.supers.map { s -> if (isFnSuper(s)) s else c.superTypeArgs[s]?.let { ensure(s, it) } ?: s }, c.methods, c.line, c.ctorParams,
             c.inits, c.superArgs, c.typeParams, c.enumEntries, c.isValue, c.superTypeArgs.filterKeys { isFnSuper(it) })
+    val virtual = LinkedHashMap<String, NeedVirtual>(); val virtualFuns = HashMap<String, FunD>()
     /** Adds what one generation pass found missing; the pass is then redone with it. */
     fun addNeed(x: Exception, batch: Boolean = false) {
         when (x) {
@@ -82,9 +91,11 @@ fun compileGenerics(p00: Program): String {
                 if (inst.size >= 1000) throw CompileError("too many generic class instances (recursive generic type?)")
                 val cd = generic.getValue(x.name)
                 origin[m] = x.name to x.args
-                // `C<Nothing>`: members of type `Nothing` hold no value; typed `Nothing?` (a null pointer) in the instance.
-                val args = x.args.map { if (it.name == "Nothing" && !it.nullable && it.args.isEmpty()) TypeRef("Nothing", emptyList(), true) else it }
-                inst[m] = Subst(cd.typeParams.zip(args).toMap()).cls(cd, m)
+                inst[m] = instance(cd, x.args, m)
+            }
+            is NeedVirtual -> {
+                if (virtual.size >= 1000) throw CompileError("too many instances of generic methods (recursive generic type?)")
+                if (virtual.put(x.type + "." + virtualInstance(x.method, x.args), x) != null) throw CompileError("internal: instance of ${x.type}.${x.method} requested twice")
             }
             is NonLocalReturn -> {}
             is SuspendingLambda -> x.cls?.let { extraClasses.remove(it) }
@@ -104,22 +115,56 @@ fun compileGenerics(p00: Program): String {
             val sa = IfaceSuperArgs.map[d.name] ?: return@map d
             InterfaceD(d.name, d.methods, d.line, d.typeParams, d.supers.map { s -> sa[s]?.let { ensure(s, it) } ?: s })
         }
-        val prog = Program(withAnyDispatch(p0.funs, inst.values), cls, plainIfaces + ifaceInst.values + extraIfaces.values, p0.globals, p0.companions)
+        val prog = withVirtualInstances(Program(withAnyDispatch(p0.funs, inst.values), cls, plainIfaces + ifaceInst.values + extraIfaces.values, p0.globals, p0.companions), virtual.values, virtualFuns)
         try {
             return NativeBackend(prog, generic, origin, genericIfaces).generate()
         } catch (n: NeedBatch) {
             // Closure classes found while instances were missing may have been typed against placeholders: when
-            // the batch has instances or interfaces, only those are added and the lambdas are rediscovered.
-            val types = n.needs.filter { it is NeedInstance || it is NeedIface }
-            for (x in types.ifEmpty { n.needs }) addNeed(x, batch = true)
+            // the batch has instances or interfaces, only those are added and the lambdas are rediscovered. A lambda
+            // found to suspend is recorded only once, so its plain class goes now or the next pass fails on it.
+            val types = n.needs.filter { it is NeedInstance || it is NeedIface || it is NeedVirtual }
+            for (x in if (types.isEmpty()) n.needs else types + n.needs.filter { it is SuspendingLambda }) addNeed(x, batch = true)
         } catch (n: NeedClass) {
             addNeed(n)
         } catch (n: NeedIface) {
             addNeed(n)
         } catch (n: NeedInstance) {
             addNeed(n)
+        } catch (n: NeedVirtual) {
+            addNeed(n)
         }
     }
+}
+
+/** Name of the method that the overridable generic method [method] has for the type arguments [args]. */
+fun virtualInstance(method: String, args: List<TypeRef>): String = mangle("$method\$\$v", args)
+
+/**
+ * [p] with a method for every use in [uses] of an overridable generic method (`fun <R> accept(v: Visitor<R>): R`), in all
+ * classes and interfaces that declare or override it. They are called through the vtable like any other method.
+ * [made] has the methods of earlier passes: a lambda in a new copy of one would be another lambda.
+ */
+private fun withVirtualInstances(p: Program, uses: Collection<NeedVirtual>, made: HashMap<String, FunD>): Program {
+    if (uses.isEmpty()) return p
+    val supers = p.classes.associate { it.name to it.supers } + p.ifaces.associate { it.name to it.supers }
+    val methods = p.classes.associate { it.name to it.methods } + p.ifaces.associate { it.name to it.methods }
+    fun closure(n: String, out: HashSet<String> = HashSet()): Set<String> { if (out.add(n)) supers[n]?.forEach { closure(it, out) }; return out }
+    val added = HashMap<String, ArrayList<FunD>>()
+    for (u in uses) {
+        fun declared(n: String) = methods[n].orEmpty().firstOrNull { it.name == u.method && it.typeParams.size == u.args.size }
+        val declaring = closure(u.type).filter { declared(it) != null }
+        for (n in methods.keys) {
+            val f = declared(n) ?: continue
+            val name = virtualInstance(u.method, u.args)
+            if (closure(n).none { it in declaring } || added[n].orEmpty().any { it.name == name }) continue
+            added.getOrPut(n) { ArrayList() }.add(made.getOrPut("$n.$name") {
+                val g = Subst(f.typeParams.zip(u.args).toMap()).fn(f)
+                FunD(name, g.params, g.ret, g.body, g.exprBody, g.line, recv = g.recv, isSuspend = g.isSuspend)
+            })
+        }
+    }
+    return Program(p.funs, p.classes.map { c -> added[c.name]?.let { ClassD(c.name, c.fields, c.supers, c.methods + it, c.line, c.ctorParams, c.inits, c.superArgs, c.typeParams, c.enumEntries, c.isValue, c.superTypeArgs) } ?: c },
+        p.ifaces.map { d -> added[d.name]?.let { InterfaceD(d.name, d.methods + it, d.line, d.typeParams, d.supers) } ?: d }, p.globals, p.companions)
 }
 
 /**
@@ -130,6 +175,9 @@ private val INLINE_LAMBDAS = setOf("map", "filter", "forEach", "sumOf", "count",
 
 private fun boxCapturedVars(p: Program): Program {
     var used = false
+    /** Variables of a function type with a receiver: `s.f(1)` is a use of `f`. */
+    val receiverFuns = HashSet<String>()
+    fun receiverFun(callee: E): String? = (callee as? MemberE)?.n?.takeIf { it in receiverFuns && !callee.safe }
     /** Lambda nesting depth of each `var` declaration (min) and of assignments to each name (max). */
     fun names(b: Block, out: MutableMap<String, Int>, decl: MutableMap<String, Int>, reads: MutableMap<String, Int>, inline: Boolean = true) {
         val w = object {
@@ -145,7 +193,7 @@ private fun boxCapturedVars(p: Program): Program {
                     is NameE -> if (x.n !in shadow) reads[x.n] = maxOf(reads[x.n] ?: -1, d)
                     is PostIncE -> { asg(x.target, d); e(x.target, d) }
                     is StrL -> x.parts.forEach { if (it is E) e(it, d) }
-                    is CallE -> { e(x.callee, d); x.args.forEach { e(it, d) }; x.lambda?.let { lam(it, if (inline && x.callee is MemberE && x.callee.n in INLINE_LAMBDAS) d else d + 1) } }
+                    is CallE -> { receiverFun(x.callee)?.let { if (it !in shadow) reads[it] = maxOf(reads[it] ?: -1, d) }; e(x.callee, d); x.args.forEach { e(it, d) }; x.lambda?.let { lam(it, if (inline && x.callee is MemberE && x.callee.n in INLINE_LAMBDAS) d else d + 1) } }
                     is MemberE -> e(x.recv, d)
                     is IndexE -> { e(x.recv, d); e(x.idx, d) }
                     is BinE -> { e(x.l, d); e(x.r, d) }
@@ -179,11 +227,14 @@ private fun boxCapturedVars(p: Program): Program {
         w.blk(b, 0)
     }
     fun box(body: Block): Block {
+        receiverFuns.clear()
+        Subst(emptyMap(), srw = { x -> if (x is VarS && x.isVar && (x.type?.name == "\$FnR" || x.type?.name == "\$FnRS")) receiverFuns.add(x.name); null }).block(body)
         // Box a var assigned inside a closure, or read by a closure and reassigned anywhere (the closure must see it).
         fun captured(inline: Boolean): Set<String> {
             val assigned = HashMap<String, Int>(); val decl = HashMap<String, Int>(); val reads = HashMap<String, Int>()
             names(body, assigned, decl, reads, inline)
-            return decl.filter { (n, d) -> (assigned[n] ?: -1) > d || (reads[n] ?: -1) > d && n in assigned }.keys
+            // Not the value of `return@label` ([returnLocal]): the jump after it needs the lambda expanded in place anyway.
+            return decl.filter { (n, d) -> !n.startsWith(RETURN_LOCAL) && ((assigned[n] ?: -1) > d || (reads[n] ?: -1) > d && n in assigned) }.keys
         }
         // Whether `x.forEach { }` is inlined depends on the type of `x`, not known yet: genLambda reports the variables of
         // the ones that are not.
@@ -193,7 +244,11 @@ private fun boxCapturedVars(p: Program): Program {
         if (boxed.isEmpty()) return body
         used = true
         lateinit var sub: Subst
-        sub = Subst(emptyMap(), { x -> if (x is NameE && x.n in boxed) MemberE(NameE(x.n, line = x.line), "v", false, line = x.line) else null },
+        fun cell(n: String, line: Int) = MemberE(NameE(n, line = line), "v", false, line = line)
+        sub = Subst(emptyMap(), { x -> if (x is NameE && x.n in boxed) cell(x.n, x.line)
+            else if (x is CallE && receiverFun(x.callee)?.let { it in boxed } == true)
+                CallE(cell((x.callee as MemberE).n, x.line), x.typeArgs, (listOf(x.callee.recv) + x.args).map { sub.e(it) }, x.lambda?.let { sub.block(it) }, line = x.line)
+            else null },
             { x -> if (x is VarS && x.isVar && x.name in boxed)
                 VarS(x.name, false, null, CallE(NameE("\$Ref"), listOfNotNull(x.type), listOf(sub.e(x.init)), null, line = x.line), line = x.line)
                 else null })
@@ -210,7 +265,7 @@ private fun boxCapturedVars(p: Program): Program {
     fun cls(c: ClassD): ClassD {
         val fm = HashMap<FieldD, FieldD>()
         val inits = c.inits.map { i -> when (i) {
-            is FieldD -> i.init?.let { x -> boxE(x).takeIf { it !== x }?.let { nx -> FieldD(i.name, i.type, i.isVar, nx, i.lateinit).also { fm[i] = it } } } ?: i
+            is FieldD -> i.init?.let { x -> boxE(x).takeIf { it !== x }?.let { nx -> FieldD(i.name, i.type, i.isVar, nx, i.lateinit, i.modifier).also { fm[i] = it } } } ?: i
             is Block -> box(i)
             else -> i
         } }
@@ -259,8 +314,11 @@ fun isFnSuper(s: String) = s == "\$Fn" || s == "\$FnR"
 fun mangle(n: String, args: List<TypeRef>): String =
     n + args.joinToString("") { "$" + it.toString().replace("<", "$").replace(">", "$$").replace(",", "$").replace("?", "_N") }
 
+private val RUNTIME_MAP_KEYS = setOf("Byte", "Int", "Long", "UInt", "ULong", "Char", "String")
+
 /** Canonical spelling of a concrete type argument (`List<Int>` -> `ArrayList<Int>`), matching [tyRef]. */
-fun canon(t: TypeRef): TypeRef = TypeRef(when (t.name) { "List", "MutableList" -> "ArrayList"; "Map", "MutableMap" -> "HashMap"; else -> t.name },
+fun canon(t: TypeRef): TypeRef = TypeRef(when (t.name) { "List", "MutableList" -> "ArrayList"; "Map", "MutableMap", "LinkedHashMap" -> "HashMap"
+    "Set", "MutableSet", "LinkedHashSet" -> "HashSet"; "Short" -> "Int"; "UByte", "UShort" -> "UInt"; else -> t.name },
     t.args.map { canon(it) }, t.nullable && t.name in ANY_BOXED && t.name != "String")
 
 /** Concrete type back to a type reference (for type arguments inferred from values). */
@@ -370,7 +428,8 @@ internal class ScopedNames(names: (E) -> E?) : Subst(emptyMap()) {
 open class Subst(val env: Map<String, TypeRef>, open val rw: ((E) -> E?)? = null, val srw: ((S) -> S?)? = null) {
     val fieldMemo = HashMap<FieldD, FieldD>()
 
-    fun ty(t: TypeRef): TypeRef = env[t.name]?.let { if (t.nullable) TypeRef(it.name, it.args, true) else it }
+    // `Outer.Box<Int>` for a nested class: the replacement `Box` takes the arguments.
+    open fun ty(t: TypeRef): TypeRef = env[t.name]?.let { if (t.args.isNotEmpty() && it.args.isEmpty()) TypeRef(it.name, t.args.map { a -> ty(a) }, t.nullable) else if (t.nullable) TypeRef(it.name, it.args, true) else it }
         ?: TypeRef(t.name, t.args.map { ty(it) }, t.nullable)
 
     fun cls(c: ClassD, name: String, keepTypeParams: Boolean = false): ClassD {
@@ -383,7 +442,7 @@ open class Subst(val env: Map<String, TypeRef>, open val rw: ((E) -> E?)? = null
 
     fun iface(d: InterfaceD, name: String): InterfaceD = InterfaceD(name, d.methods.map { fn(it) }, d.line)
 
-    fun field(f: FieldD): FieldD = fieldMemo.getOrPut(f) { FieldD(f.name, f.type?.let { ty(it) }, f.isVar, f.init?.let { e(it) }, f.lateinit) }
+    fun field(f: FieldD): FieldD = fieldMemo.getOrPut(f) { FieldD(f.name, f.type?.let { ty(it) }, f.isVar, f.init?.let { e(it) }, f.lateinit, f.modifier) }
 
     open fun fn(f: FunD): FunD = FunD(f.name, f.params.map { Param(it.name, ty(it.type), it.default?.let { d -> e(d) }, it.vararg, it.ctx) }, f.ret?.let { ty(it) },
         f.body?.let { block(it) }, f.exprBody?.let { e(it) }, f.line, f.typeParams, isSuspend = f.isSuspend)
@@ -410,7 +469,7 @@ open class Subst(val env: Map<String, TypeRef>, open val rw: ((E) -> E?)? = null
         is PostIncE -> PostIncE(e(x.target), x.op)
         is StrL -> StrL(x.parts.map { if (it is E) e(it) else it })
         is CallE -> CallE(e(x.callee), x.typeArgs.map { ty(it) }, x.args.map { e(it) }, blockN(x.lambda))
-        is MemberE -> MemberE(e(x.recv), x.n, x.safe)
+        is MemberE -> MemberE(e(x.recv), x.n, x.safe, x.implicit)
         is IndexE -> IndexE(e(x.recv), e(x.idx))
         is BinE -> BinE(x.op, e(x.l), e(x.r))
         is UnE -> UnE(x.op, e(x.e), x.ref)
@@ -422,8 +481,67 @@ open class Subst(val env: Map<String, TypeRef>, open val rw: ((E) -> E?)? = null
         is LambdaE -> LambdaE(block(x.body))
         is TryE -> TryE(block(x.body), x.catches.map { Catch(it.name, ty(it.type), block(it.body, it.name)) }, blockN(x.fin), cleanup = x.cleanup)
         is WhenE -> WhenE(x.subj?.let { e(it) }, x.branches.map { (c, b) -> WhenBranch(c?.map { e(it) }, block(b)) })
-    }.also { if (it !== x) it.line = x.line }
+    }.also { if (it !== x) { it.line = x.line; it.outerThis = x.outerThis } }
 }
 
 /** Type names whose nullable form is boxed (a cast to them stays non-null in generic instances). */
 private val VALUE_TYPE_NAMES = setOf("Int", "Long", "Short", "Byte", "Double", "Float", "Boolean", "Char", "UInt", "ULong", "UShort", "UByte", "Unit", "Any", "Nothing")
+
+/**
+ * Instances of generic types with an argument `Nothing` (`Res<Nothing>`) -> the other instances they can stand for
+ * (`Res<Int>`), as an `out T` allows: no value of type `T` can come out of them. Objects of both are laid out alike as far
+ * as they can exist, so they are used as they are, unless a method takes a `T`: its parameter differs. One that no class
+ * overrides (`fun <T> Res<T>.or(other: T)`) is called without the vtable of the object ([takesOwnArgs]).
+ */
+internal fun NativeBackend.nothingInstances(): Map<String, List<String>> {
+    fun nothing(t: TypeRef) = t.name == "Nothing" && !t.nullable
+    val res = HashMap<String, List<String>>()
+    for ((n, o) in instOrigin) {
+        if (o.second.none(::nothing) || n !in classes && n !in ifaces) continue
+        val tps = genericClasses[o.first]?.typeParams ?: genericIfaces[o.first]?.typeParams ?: continue
+        val methods = genericClasses[o.first]?.methods ?: genericIfaces.getValue(o.first).methods
+        val free = tps.filterIndexed { i, _ -> nothing(o.second[i]) }
+        if (methods.any { m -> m.typeParams.isEmpty() && m.params.any { it.type.name in free } && (o.first !in genericClasses || m.body == null && m.exprBody == null || overridden(o.first, m.name)) }) continue
+        res[n] = instOrigin.filter { (m, x) -> m != n && x.first == o.first && (m in classes || m in ifaces) &&
+            o.second.indices.all { i -> nothing(o.second[i]) || o.second[i].toString() == x.second[i].toString() } }.keys.sorted()
+    }
+    return res
+}
+
+/** A class below the generic class [name] has a method [m] of its own. */
+private fun NativeBackend.overridden(name: String, m: String): Boolean {
+    fun below(c: ClassD): Boolean = c.supers.any { s -> (instOrigin[s]?.first ?: s) == name || (classDecls[s] ?: genericClasses[s])?.let(::below) == true }
+    return (classDecls.values + genericClasses.values).any { c -> c.name != name && c.methods.any { it.name == m } && below(c) }
+}
+
+/** Is method [n] of class [c] one that takes a `T` of its class, although instances for `Nothing` are among its objects? */
+internal fun NativeBackend.takesOwnArgs(c: String, n: String): Boolean {
+    if (nothingInstances.values.none { c in it }) return false
+    val d = instOrigin[c]?.first?.let { genericClasses[it] } ?: return false
+    return d.methods.firstOrNull { it.name == n }?.params?.any { it.type.name in d.typeParams } == true
+}
+
+/** Supertypes of [c] that it has only because its declared ones have an argument `Nothing` ([nothingInstances]). */
+internal fun NativeBackend.nothingSupers(c: ClassInfo): Set<String> =
+    if (nothingInstances.isEmpty()) emptySet() else (c.supers + c.ancestors + c.name).flatMap { nothingInstances[it].orEmpty() }.toSet()
+
+/** `is Ok` for `is Ok<Int>`: the arguments of the generic type [t] that follow from the static type [from] of the value. */
+internal fun NativeBackend.inferTypeArgs(t: TypeRef, from: Ty?): TypeRef {
+    if (t.args.isNotEmpty() || t.name in tenv) return t
+    val tps = genericClasses[t.name]?.typeParams ?: genericIfaces[t.name]?.typeParams ?: return t
+    val (base, args) = instOrigin[(from as? Ty.Cls)?.name ?: (from as? Ty.Iface)?.name ?: return t] ?: return t
+    fun find(x: TypeRef): TypeRef? {
+        if (x.name == base) return x
+        val own = genericClasses[x.name]?.typeParams ?: genericIfaces[x.name]?.typeParams ?: return null
+        val sub = Subst(own.zip(x.args).toMap())
+        val supers = genericClasses[x.name]?.superTypeArgs ?: IfaceSuperArgs.map[x.name].orEmpty()
+        return supers.firstNotNullOfOrNull { (n, a) -> find(TypeRef(n, a.map { sub.ty(it) }, false)) }
+    }
+    val sup = find(TypeRef(t.name, tps.map { TypeRef(it, emptyList(), false) }, false)) ?: return t
+    val env = HashMap<String, TypeRef>()
+    fun bind(p: TypeRef, a: TypeRef) {
+        if (p.name in tps && p.args.isEmpty()) { if (p.name !in env) env[p.name] = a } else if (p.args.size == a.args.size) p.args.forEachIndexed { i, x -> bind(x, a.args[i]) }
+    }
+    sup.args.forEachIndexed { i, p -> bind(p, args[i]) }
+    return if (tps.all { it in env }) TypeRef(t.name, tps.map { env.getValue(it) }, t.nullable) else t
+}

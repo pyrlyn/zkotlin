@@ -1,0 +1,5 @@
+[{"type":"text","s":"a"},{"type":"Msg.Error","code":3}]
+[Text(s=a), Error(code=3)]
+[{"type":"Cmd.Text","t":1},{"type":"stop"}]
+{"items":[{"a":1}],"kind":"List"}
+Book(items=[Item(b=x)])

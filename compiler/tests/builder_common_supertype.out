@@ -1,0 +1,12 @@
+[(0, done-0), (1, done-1), (2, done-2), (3, done-3)]
+loading
+a, b
+loading
+error net
+st 0
+st 1
+st 2
+null
+42
+9
+caught boom

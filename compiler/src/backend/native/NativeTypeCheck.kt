@@ -24,7 +24,8 @@ internal fun NativeBackend.isInstance(p: String, cls: String): String {
 }
 
 /** i1 for `v is t` (does not consume [v]). */
-internal fun NativeBackend.isCheck(v: Val, t: TypeRef): String {
+internal fun NativeBackend.isCheck(v: Val, t0: TypeRef): String {
+    val t = inferTypeArgs(t0, v.t)
     // A nullable primitive is null or an AnyBox: checked like an `Any?`.
     if (v.t is Ty.NBox) return isCheck(Val(v.v, Ty.Iface("Any"), false), t)
     if (Regex("Function\\d+").matches(t.name)) fail("type checks against ${t.name} are not supported")
@@ -87,6 +88,31 @@ internal fun NativeBackend.boxedDoubleOperand(e: E): Boolean {
     return bound == null || bound.name !in setOf("Double", "Float")
 }
 
+/** Library functions with an overload for `Double` in Kotlin, which compares numbers: `(-0.0).coerceIn(0.0, 1.0)` is -0.0. */
+private val OVERLOADED_FOR_DOUBLE = setOf("coerceIn", "coerceAtLeast", "coerceAtMost")
+
+/**
+ * Does [e] compare two floating point numbers of a type parameter? Then `==` is `equals`, and `<` is `compareTo`, for which
+ * NaN is the greatest number and -0.0 is less than 0.0. A local variable counts as one of the type parameter's type.
+ */
+internal fun NativeBackend.comparesAsObjects(e: BinE): Boolean {
+    if (e.op == BinOp.EQ || e.op == BinOp.NE) { if (boxedDoubleOperand(e.l) || boxedDoubleOperand(e.r)) return true }
+    else if (e.op !in ORDERINGS) return false
+    val f = instFun ?: return false
+    if (tenv.none { (tp, t) -> t.isFp && TypeParamBounds.bounds["$instLine:$tp"]?.name !in setOf("Double", "Float") }) return false
+    if (f.params.firstOrNull()?.type?.name == "ClosedRange" || f.name.substringAfterLast('_').substringAfterLast('$') in OVERLOADED_FOR_DOUBLE) return false
+    fun isNumber(x: E) = x is DblL || x is NameE && f.params.any { it.name == x.n && (it.type.name == "Double" || it.type.name == "Float") }
+    return !isNumber(e.l) && !isNumber(e.r)
+}
+private val ORDERINGS = setOf(BinOp.LT, BinOp.GT, BinOp.LE, BinOp.GE)
+
+/** An Int64 that orders like `Double.compareTo`: the bits, with the order of the negative numbers reversed. */
+internal fun NativeBackend.doubleOrder(v: Val): String {
+    val bits = doubleBits(v)
+    val magnitude = emitT("lshr i64 ${emitT("ashr i64 $bits, 63")}, 1")
+    return emitT("xor i64 $bits, $magnitude")
+}
+
 internal fun NativeBackend.fpToInt(r: Val, target: Ty): Val {
     val w = if (target == Ty.I8) Ty.I32 else target
     val fn = "llvm.${if (w.isUnsigned) "fptoui" else "fptosi"}.sat.${w.llvm}.${if (r.t == Ty.F32) "f32" else "f64"}"
@@ -101,7 +127,9 @@ internal fun NativeBackend.doubleBits(v0: Val): String {
     return emitT("select i1 $nan, i64 9221120237041090560, i64 $b")
 }
 
-internal fun NativeBackend.genAs(e0: AsE): Val {
+internal fun NativeBackend.genAs(cast: AsE): Val {
+    val raw = cast.type.args.isEmpty() && (cast.type.name in genericClasses || cast.type.name in genericIfaces)
+    val e0 = if (raw) AsE(cast.e, inferTypeArgs(cast.type, probeType(cast.e)), cast.safe, line = cast.line) else cast
     // `(x as Any) as X<*>` is `x as X<*>`, which keeps the static type arguments of `x`.
     (e0.e as? AsE)?.let { inner ->
         if (e0.type.args.any { it.name == "*" } && inner.type.name == "Any" && !inner.type.nullable && !inner.safe) return genAs(AsE(inner.e, e0.type, e0.safe, line = e0.line))
@@ -153,6 +181,7 @@ internal fun NativeBackend.genAs(e0: AsE): Val {
         fail("unchecked cast from ${v.t} to $target is not supported")
     // `x as Int?` with `x: Int?`: the value itself, also when it is null.
     if (v.t is Ty.NBox && v.t.inner == target && e.type.nullable) return v
+    if (v.v == "null" && target.llvm != "ptr" && (e.type.nullable || e.safe)) return Val("null", resolve(TypeRef(e.type.name, e.type.args, true)))
     // `null as Int` (also `null as T` in an instance with T = Int): always a NullPointerException, as in Kotlin.
     if (v.v == "null" && target.llvm != "ptr") {
         if (excMode) throwNew("NullPointerException", Val("null", Ty.Str))
@@ -244,20 +273,91 @@ internal fun NativeBackend.genAsChecked(v: Val, type: TypeRef, target: Ty): Val 
 
 /** Smart casts implied by [cond] being true (positive) or false: local name -> narrowed type. */
 internal fun NativeBackend.smartCasts(cond: E, positive: Boolean): List<Pair<String, TypeRef>> = when {
-    cond is IsE && cond.e is NameE && cond.neg != positive && cond.type.args.none { it.name == "*" } && cond.type.name != "Any" -> listOf(cond.e.n to cond.type)
+    cond is IsE && isProperty(cond.e) -> if (cond.neg == positive || cond.type.args.any { it.name == "*" } || cond.type.name == "Any") emptyList()
+        else stablePath(cond.e)?.let { p -> listOf(p to inferTypeArgs(cond.type, probeType(cond.e))) }.orEmpty()
+    cond is BinE && cond.op == (if (positive) BinOp.NE else BinOp.EQ) && isProperty(cond.l) && cond.r is NullL ->
+        stablePath(cond.l)?.let { listOf(it to TypeRef("\$nn", emptyList(), false)) }.orEmpty()
+    cond is IsE && cond.e is NameE && cond.neg != positive && cond.type.args.none { it.name == "*" } && cond.type.name != "Any" -> listOf(cond.e.n to inferTypeArgs(cond.type, lookup(cond.e.n)?.t ?: owner?.takeIf { cond.e.n == "this" }?.let { Ty.Cls(it.name) }))
     // `x != null` narrows a nullable primitive local to its value.
     cond is BinE && ((cond.op == BinOp.NE && positive) || (cond.op == BinOp.EQ && !positive)) && cond.l is NameE && cond.r is NullL -> listOf(cond.l.n to TypeRef("\$nn", emptyList(), false))
-    cond is BinE && cond.op == BinOp.AND && positive -> smartCasts(cond.l, true) + smartCasts(cond.r, true)
-    cond is BinE && cond.op == BinOp.OR && !positive -> smartCasts(cond.l, false) + smartCasts(cond.r, false)
+    cond is BinE && cond.op == (if (positive) BinOp.AND else BinOp.OR) -> smartCasts(cond.l, positive).let { first ->
+        // `e is C && e.p is D`: the second one is about a property of the class of the first.
+        if (first.isEmpty()) smartCasts(cond.r, positive) else {
+            scopes.add(Scope())
+            try { first + probe { applyCasts(first); smartCasts(cond.r, positive) }.orEmpty() } finally { scopes.removeAt(scopes.size - 1) }
+        }
+    }
     cond is UnE && cond.op == UnOp.NOT -> smartCasts(cond.e, !positive)
     else -> emptyList()
 }
 
+/** Is [e] the property of an object, also of `this`, and not a local or global variable? */
+private fun NativeBackend.isProperty(e: E): Boolean = e is MemberE && !e.safe || e is NameE && e.n != "this" && e.n != "\$self" && lookup(e.n) == null
+
+/**
+ * The key of a smart cast of [e]: a chain of `val`s without getters that starts at a local `val` or `this`, whose value
+ * cannot change; null for another expression. It names the slot of the local, so another variable of its name differs.
+ */
+internal fun NativeBackend.stablePath(e: E): String? {
+    fun field(recv: String?, t: Ty?, n: String): String? {
+        val c = clsOf(t) ?: return null
+        return if (recv != null && plainField(c, n) && (c.ancestors + c.name).none { fieldIsVar(Ty.Cls(it), n) }) "$recv.$n" else null
+    }
+    return when (e) {
+        is NameE -> {
+            val l = lookup(e.n); val o = owner
+            if (l != null) (if (l.isVar) null else ".${l.slot}")
+            else if (o != null && (e.n == "this" || e.n == "\$self")) ".%this"
+            else if (extRecvHas(e.n, false)) null
+            else if (o != null && o.index(e.n) >= 0) field(".%this", Ty.Cls(o.name), e.n)
+            else lookup("this")?.let { field(".${it.slot}", it.t, e.n) }
+        }
+        is MemberE -> if (e.safe) null else stablePath(e.recv)?.let { field(it, probeType(e.recv), e.n) }
+        else -> null
+    }
+}
+
+/** The value [v] of the property [e] named [n] as the type that the smart casts around it give. */
+internal fun NativeBackend.narrowed(e: E, n: String, v: Val): Val {
+    if (scopes.none { s -> s.paths.keys.any { it.endsWith(".$n") } }) return v
+    val path = stablePath(e) ?: return v
+    val to = scopes.asReversed().firstNotNullOfOrNull { it.paths[path] } ?: return v
+    if (to.name == "\$nn") return if (v.t is Ty.NBox) unbox(v, v.t.inner) else v
+    val t = resolveOrNull(to) ?: return v
+    return when {
+        v.t is Ty.NBox -> if (!to.nullable && t == v.t.inner) unbox(v, t) else v
+        isAny(v.t) && to.nullable && canBox(t) -> Val(v.v, Ty.NBox(t), v.owned)
+        isAny(v.t) && to.nullable && anyBoxName(t) != null -> unboxOrNull(v, t)
+        isAny(v.t) && anyBoxName(t) != null -> unbox(v, t)
+        // Only a subtype: as an interface that its class does not implement, the value would lose the members of the class.
+        (t is Ty.Cls || t is Ty.Iface) && (isAny(v.t) || t != v.t && statically(t, v.t) || t is Ty.Iface && v.t is Ty.Iface && ifaceDecls[t.name]?.supers?.contains(v.t.name) == true) -> Val(v.v, t, v.owned)
+        else -> v
+    }
+}
+
 internal fun NativeBackend.nullableAlias(e: E) = e is NameE && lookup(e.n)?.slot?.let { it in nullableAliases } == true
+
+/** The value of type [t] in the box [v], or null if there is no box. */
+private fun NativeBackend.unboxOrNull(v: Val, t: Ty): Val {
+    val from = cur; val some = label("unbox.some"); val end = label("unbox.end")
+    condBr(emitT("icmp eq ptr ${v.v}, null"), end, some)
+    startBlock(some)
+    val x = unbox(v, t)
+    val someEnd = cur
+    br(end); startBlock(end)
+    return Val(emitT("phi ${t.llvm} [ null, %$from ], [ ${x.v}, %$someEnd ]"), t, x.owned)
+}
 
 /** Declares borrowed narrowed aliases of the [casts] locals in the current scope (skipping reassigned vars). */
 internal fun NativeBackend.applyCasts(casts: List<Pair<String, TypeRef>>) {
     for ((n, tr) in casts) {
+        if (n.startsWith(".")) { scopes.last().paths += n to tr; continue }
+        // `this` of a method is not a local: one with its value takes the narrowed type.
+        if (n == "this" && lookup(n) == null && owner != null) {
+            val t = resolveOrNull(tr)
+            if (t is Ty.Cls || t is Ty.Iface) if (t != Ty.Cls(owner!!.name)) emit("store ptr %this, ptr ${declare(n, t, false, false).slot}")
+            continue
+        }
         val l = lookup(n) ?: continue
         if (l.isVar || l.t.llvm != "ptr") continue
         // `a is Float` on a `Float?` local: the unboxed value.
@@ -280,7 +380,8 @@ internal fun NativeBackend.applyCasts(casts: List<Pair<String, TypeRef>>) {
         if (isAny(l.t) && tr.nullable && canBox(t)) { scopes.last().vars[n] = Local(l.slot, Ty.NBox(t), false); continue }
         if (isAny(l.t) && anyBoxName(t) != null) {
             // Smart cast of an Any to a primitive or String: a borrowed unboxed alias.
-            val x = unbox(Val(emitT("load ptr, ptr ${l.slot}"), l.t), t)
+            val boxed = Val(emitT("load ptr, ptr ${l.slot}"), l.t)
+            val x = if (tr.nullable) unboxOrNull(boxed, t) else unbox(boxed, t)
             val nl = declare(n, t, false, false)
             emit("store ${t.llvm} ${x.v}, ptr ${nl.slot}")
             if (tr.nullable) nullableAliases.add(nl.slot)
@@ -291,6 +392,18 @@ internal fun NativeBackend.applyCasts(casts: List<Pair<String, TypeRef>>) {
     }
 }
 
+internal val ENUM_FUNS = setOf("enumValues", "enumEntries", "enumValueOf")
+
+/** `enumValues<T>()`, `enumEntries<T>()` and `enumValueOf<T>(name)`: `T` is concrete here, also a reified one. */
+internal fun NativeBackend.genEnumFun(n: String, e: CallE): Val {
+    val t = resolve(e.typeArgs.single())
+    val name = (t as? Ty.Cls)?.name?.takeIf { classDecls[it]?.enumEntries != null } ?: fail("$n needs an enum class, found $t")
+    val all = NameE("$name\$values", line = line)
+    if (n != "enumValueOf") return genExpr(all)
+    return genNamedCall("kxEnumValueOf", CallE(NameE("kxEnumValueOf", line = line), emptyList(),
+        listOf(all, e.args.singleOrNull() ?: fail("enumValueOf needs one argument"), strL(name).also { it.line = line }), null, line = line))
+}
+
 /** Simple name of a value's static type when that is also its runtime class (primitives, strings, final classes). */
 internal fun NativeBackend.runtimeClassName(t: Ty): String? = when (t) {
     Ty.I32 -> "Int"; Ty.I64 -> "Long"; Ty.F64 -> "Double"; Ty.F32 -> "Float"; Ty.I1 -> "Boolean"; Ty.Char -> "Char"; Ty.I8 -> "Byte"
@@ -299,23 +412,63 @@ internal fun NativeBackend.runtimeClassName(t: Ty): String? = when (t) {
     else -> null
 }
 
+/** Simple and qualified name of the program's class [n] (a generic instance has its class's); null for one without a name. */
+private fun NativeBackend.classNames(n: String): Pair<String, String>? {
+    val base = instOrigin[n]?.first ?: n
+    if (base !in classDecls && base !in genericClasses && base !in PRELUDE_EXCEPTIONS && base !in NestedClasses.outer.values) return null
+    val outer = NestedClasses.outer[base]
+    val simple = writtenName(if (outer == null) base else base.removePrefix("$outer$"))
+    if ('$' in simple) return null
+    return simple to (if (outer == null) simple else (classNames(outer) ?: return null).second + "." + simple)
+}
+
 /**
  * `T::class` / `e::class`: a `KClass(simpleName, qualifiedName)`. A type name is resolved statically (type parameters
- * are concrete after monomorphization); for an expression (evaluated for its side effects) the static type must be
- * its runtime class. User classes have no package: their qualified name is the simple name.
+ * are concrete after monomorphization); for an expression the runtime class is its static type or, for an interface or
+ * a class with subclasses, found with `is` checks. User classes have no package: their qualified name is the simple name.
  */
 internal fun NativeBackend.classLiteral(x: E): Val {
     val tn = (x as? NameE)?.n?.takeIf { lookup(it) == null && it != "this" && owner?.let { o -> o.index(it) >= 0 } != true }
     val n: String = if (tn != null && tn in STD_KCLASS && tn !in classDecls) tn else if (tn != null) {
         val t = try { resolve(TypeRef(tn, emptyList(), false)) } catch (er: Exception) { fail("class literal of unknown type $tn is not supported") }
-        if (tn in STD_KCLASS) tn else runtimeClassName(t) ?: fail("class literal of $t is not supported")
+        if (tn in STD_KCLASS) tn else runtimeClassName(t) ?: (t as? Ty.Cls)?.name ?: (t as? Ty.Iface)?.name ?: fail("class literal of $t is not supported")
     } else {
         val v = genExpr(x)
+        if (runtimeClassName(v.t) == null && (v.t is Ty.Cls || v.t is Ty.Iface) && fnSig(v.t) == null) return classOfValue(v)
         releaseIfOwned(v)
         runtimeClassName(v.t) ?: fail("class literal of a ${v.t} value is not supported (runtime class unknown)")
     }
     if (n !in STD_KCLASS && n !in classDecls) fail("class literal of $n is not supported")
-    val q = STD_KCLASS[n] ?: n
+    val names = classNames(n)
+    val q = STD_KCLASS[n] ?: names?.second ?: n
     fun str(s: String) = strL(s).also { it.line = line }
-    return genExpr(CallE(NameE("KClass", line = line), emptyList(), listOf(str(n), str(q)), null, line = line))
+    return genExpr(CallE(NameE("KClass", line = line), emptyList(), listOf(str(names?.first ?: n), str(q)), null, line = line))
+}
+
+/** Name of the exception class [n] as the JVM prints it. */
+internal fun NativeBackend.exceptionName(n: String): String = when {
+    n in compilationContext.libClasses || n in PRELUDE_EXCEPTIONS -> EXCEPTIONS[n] ?: (if (n == "Throwable") "java.lang.$n" else "kotlin.$n")
+    else -> classNames(n)?.second?.replace('.', '$') ?: n
+}
+
+/** Name of the class of the exception [x], found with `is` checks; subclasses are checked first. */
+internal fun NativeBackend.exceptionName(x: E): Val {
+    val all = instanceClasses("Throwable", false).filter { it in classes && it != "Throwable" }.sortedByDescending { classes.getValue(it).ancestors.size }
+    fun name(n: String) = Block(listOf(ExprS(strL(exceptionName(n)).also { it.line = line }, line = line)))
+    return genExpr(WhenE(null, all.map { c -> WhenBranch(listOf(IsE(x, TypeRef(c, emptyList(), false), false, line = line)), name(c)) } + WhenBranch(null, name("Throwable")), line = line))
+}
+
+/** The `KClass` of [v], whose static type may be a supertype of its class: subclasses are checked first. */
+private fun NativeBackend.classOfValue(v: Val): Val {
+    val all = instanceClasses((v.t as? Ty.Cls)?.name ?: (v.t as Ty.Iface).name, false).filter { it in classes }.sortedByDescending { classes.getValue(it).ancestors.size }
+    if (all.isEmpty()) fail("class literal of a ${v.t} value is not supported (no class implements it)")
+    fun str(s: String) = strL(s).also { it.line = line }
+    return withTemps(listOf(v)) { (x) ->
+        val branches = all.mapIndexed { i, c ->
+            val (simple, qualified) = classNames(c) ?: fail("class literal of a ${v.t} value is not supported (it can be of the unnamed class $c)")
+            val k = CallE(NameE("KClass", line = line), emptyList(), listOf(str(simple), str(qualified)), null, line = line)
+            WhenBranch(if (i == all.lastIndex) null else listOf(IsE(x, TypeRef(c, emptyList(), false), false, line = line)), Block(listOf(ExprS(k, line = line))))
+        }
+        genExpr(WhenE(null, branches, line = line))
+    }
 }

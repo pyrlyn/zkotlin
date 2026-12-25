@@ -85,6 +85,18 @@ internal fun NativeBackend.mapEach(m: Val, t: Ty.MapTy, body: (k: Val, v: Val) -
     startBlock(le)
 }
 
+/**
+ * `equals` of two values out of a collection or a value class (borrowed), as an i1. Unlike `==` of two `Double` variables it
+ * compares floating point numbers by their bits: NaN equals NaN, and 0.0 does not equal -0.0.
+ */
+internal fun NativeBackend.elementEquals(a: Val, b: Val): String {
+    fun isFp(t: Ty) = t.isFp || t is Ty.NBox && t.inner.isFp
+    val byBits = a.t == b.t && isFp(a.t)
+    fun operand(v: Val): Val = if (byBits) method(Val(v.v, v.t, false), "\$bits", CallE(NameE("\$bits"), emptyList(), emptyList(), null, line = line)) else if (v.t == Ty.Char) Val(v.v, Ty.I32) else v
+    val x = operand(a); val y = operand(b)
+    return coerce(compare(BinOp.EQ, x, y), Ty.I1).v
+}
+
 /** `a == b` of maps of one type: the same size, and every key of `a` has an equal value in `b` (null-safe). */
 internal fun NativeBackend.mapEq(op: BinOp, a: Val, b: Val, t: Ty.MapTy): Val {
     val res = "%l.meq.${tmpN++}"
@@ -104,8 +116,7 @@ internal fun NativeBackend.mapEq(op: BinOp, a: Val, b: Val, t: Ty.MapTy): Val {
         condBr(emitT("icmp ne i32 ${emitT("call i32 @rt_map_contains(ptr ${b.v}, i64 $key)")}, 0"), has, le)
         startBlock(has)
         val w = Val(fromSlot(emitT("call i64 @rt_map_get(ptr ${b.v}, i64 $key)"), t.v), t.v)
-        val asInt = { x: Val -> if (x.t == Ty.Char) Val(x.v, Ty.I32) else x }
-        condBr(compare(BinOp.EQ, asInt(v), asInt(w)).v, same, le)
+        condBr(elementEquals(v, w), same, le)
         startBlock(same)
     }
     emit("store i1 true, ptr $res")
@@ -205,7 +216,7 @@ internal fun NativeBackend.dataMethod(r: Val, n: String, e: CallE): Val? {
         when (n) {
             "copy" -> if (isData(t)) {
                 val cd = classDecls.getValue(t.name)
-                if (cd.ctorParams.any { p -> cd.fields.none { it.name == p.name } }) fail("copy() of a data class with plain constructor parameters is not supported")
+                if (cd.ctorParams.any { p -> cd.fields.none { it.name == p.name } && "\$prop\$${p.name}" !in classes.getValue(t.name).methods }) fail("copy() of a data class with plain constructor parameters is not supported")
                 val named = e.args.filterIsInstance<NamedE>().associateBy { it.name }
                 named.keys.forEach { k -> if (cd.ctorParams.none { it.name == k }) fail("unknown copy() parameter $k") }
                 val pos = e.args.filter { it !is NamedE }
@@ -216,6 +227,7 @@ internal fun NativeBackend.dataMethod(r: Val, n: String, e: CallE): Val? {
             }
             "equals" -> return compare(BinOp.EQ, r, genExpr(e.args.single()))
             "hashCode" -> {
+                needRangeEquality(t)
                 // A value class hashes like its property, any other class by identity.
                 val only = classDecls[t.name]?.takeIf { it.isValue }?.fields?.singleOrNull()
                 if (only != null) return withTemps(listOf(r)) { (x) ->
@@ -245,6 +257,7 @@ internal fun NativeBackend.dataMethod(r: Val, n: String, e: CallE): Val? {
         return Val(emitT("select i1 $lt, i32 -1, i32 ${emitT("zext i1 $gt to i32")}"), Ty.I32)
     }
     if (n == "hashCode" && e.args.isEmpty()) when {
+        t == Ty.Unit || t == Ty.UnitV -> return Val("0", Ty.I32)
         t == Ty.Str -> { val v = Val(emitT("call i32 @rt_str_hash(ptr ${r.v})"), Ty.I32); releaseIfOwned(r); return v }
         t == Ty.I1 -> return Val(emitT("select i1 ${r.v}, i32 1231, i32 1237"), Ty.I32)
         t == Ty.F64 -> return Val(emitT("call i32 @rt_double_hash(double ${r.v})"), Ty.I32)
@@ -300,13 +313,15 @@ internal fun NativeBackend.dataMethod(r: Val, n: String, e: CallE): Val? {
 internal fun NativeBackend.isLibCollection(t: Ty?): Boolean =
     t is Ty.Cls && instOrigin[t.name]?.first.let { (it == "HashSet" || it == "ArrayDeque") && it in compilationContext.libClasses }
 
+private val TUPLES = mapOf("Pair" to listOf("first", "second"), "Triple" to listOf("first", "second", "third"))
+
 /** Library collections other than lists that have `toList()`: sets, ranges, deques. */
 internal fun NativeBackend.copiesToList(t: Ty?) = t is Ty.Cls && (t.name in compilationContext.libClasses || instOrigin[t.name]?.first in compilationContext.libClasses) && hasMember(t, "toList")
 
 /** `list + x` and `list - x` for an element or a collection [arg]. */
 private fun NativeBackend.listOperator(r: Val, t: Ty.ListTy, n: String, arg: E): Val {
     val at = probeType(arg)
-    val all = at is Ty.ListTy || at is Ty.Arr || copiesToList(at)
+    val all = at is Ty.ListTy || at is Ty.Arr || copiesToList(at) || isIterable(at)
     if (all && at == t.elem) fail("'$n' of a list of collections with a collection of its element type is not supported")
     val name = (if (n == "plus") "kxListPlus" else "kxListMinus") + if (all) "All" else ""
     val x = if (all && at !is Ty.ListTy) CallE(MemberE(arg, "toList", false, line = line), emptyList(), emptyList(), null, line = line) else arg
@@ -326,7 +341,7 @@ private fun NativeBackend.listArgs(t: Ty, n: String, e: CallE): CallE? {
     var changed = false
     val args = e.args.mapIndexed { i, a ->
         val pt = params.getOrNull(i)?.type
-        if (a is LambdaE || pt == null || pt.name !in setOf("ArrayList", "List") || probeType(a).let { it is Ty.Arr || copiesToList(it) || it == Ty.Str && t == Ty.Str }.not()) a
+        if (a is LambdaE || pt == null || pt.name !in setOf("ArrayList", "List") || probeType(a).let { it is Ty.Arr || copiesToList(it) || isIterable(it) || it == Ty.Str && t == Ty.Str }.not()) a
         else { changed = true; CallE(MemberE(a, "toList", false, line = line), emptyList(), emptyList(), null, line = line) }
     }
     return if (changed) CallE(e.callee, e.typeArgs, args, e.lambda, line = line) else null
@@ -348,12 +363,19 @@ private fun NativeBackend.hashOrZero(v: Val, e: CallE): String {
     return emitT("phi i32 [ 0, %$from ], [ $x, %$fromN ]")
 }
 
+/** The call [e] of the best one of the extensions [fs] named [n] on receiver [r]. */
+private fun NativeBackend.extensionCall(r: Val, n: String, fs: List<FunD>, e: CallE): Val = withTemps(listOf(r)) { (x) ->
+    val f = chooseExtension(fs, CallE(NameE(n), e.typeArgs, listOf(x) + e.args, e.lambda, line = line))
+    genNamedCall(f.name, CallE(NameE(f.name), e.typeArgs, listOf(x) + e.args, e.lambda, line = line))
+}
+
 internal fun NativeBackend.method(r: Val, n0: String, e0: CallE): Val {
     val n = methodName(r.t, n0, e0)
     // `map + map` and `map += map`; the extensions `plus` and `plusAssign` take a pair.
     if ((n == "plus" || n == "plusAssign") && e0.args.size == 1 && mapArgs(r.t) != null && mapArgs(probeType(e0.args[0])) != null)
         return method(r, if (n == "plus") "plusMap" else "putAll", e0)
     val t = r.t
+    if (e0.args.size == 1 && e0.lambda == null && e0.args[0] !is NamedE) operatorExtensions(t, n, e0.args[0]).takeIf { it.isNotEmpty() }?.let { return extensionCall(r, n, it, e0) }
     // `equals`/`hashCode`/`toString` that a supertype does not declare are the object's own: dispatch as `Any`.
     if (n in ANY_MEMBERS && e0.lambda == null && e0.args.size == (if (n == "equals") 1 else 0) && overriddenBelow(t, n)) {
         if (n == "equals") return compare(BinOp.EQ, r, genExpr(e0.args[0]))
@@ -433,11 +455,24 @@ internal fun NativeBackend.method(r: Val, n0: String, e0: CallE): Val {
         if ((rt is Ty.Cls && rt.name != owner?.name || rt is Ty.Iface) && hasMemberExt(rt, n, t) && !hasMember(t, n))
             return withTemps(listOf(r)) { (x) -> method(genExpr(NameE("this", line = line)), "mext\$$n", CallE(NameE("mext\$$n"), e0.typeArgs, listOf(x) + e0.args, e0.lambda, line = line)) }
     }
+    // Member extension of an object around the current lambda, which captured it (see callsMemberExt).
+    if (!hasMember(t, n)) capturedMext(n, t)?.let { o ->
+        return withTemps(listOf(r)) { (x) -> method(genExpr(o), "mext\$$n", CallE(NameE("mext\$$n"), e0.typeArgs, listOf(x) + e0.args, e0.lambda, line = line)) }
+    }
     if (isAny(t) && n == "toString" && e0.args.isEmpty()) { val s = anyCall("anyToString__", listOf(Val(r.v, t, false))); releaseIfOwned(r); return s }
-    if (isAny(t) && n == "equals" && e0.args.size == 1) return compare(BinOp.EQ, r, genExpr(e0.args[0]))
+    // With `Any` in the program [overriddenBelow] has found no class with a hashCode or toString of its own: these are
+    // the ones of the object's identity.
+    if (t is Ty.Iface && !isAny(t) && (n == "hashCode" || n == "toString") && e0.args.isEmpty() && !hasMember(t, n)) {
+        if ("Any" !in ifaces) throw NeedAny()
+        if (n == "toString") return sbMsg(r)
+        val h = Val(emitT("trunc i64 ${emitT("ptrtoint ptr ${r.v} to i64")} to i32"), Ty.I32); releaseIfOwned(r); return h
+    }
+    if ((t is Ty.Iface && !hasMember(t, n) || t is Ty.ListTy || t is Ty.MapTy) && n == "equals" && e0.args.size == 1) return compare(BinOp.EQ, r, genExpr(e0.args[0]))
     if (isAny(t) && e0.args.isEmpty() && n.startsWith("to") && "numTo${n.drop(2)}__" in funDecls) { val c = anyCall("numTo${n.drop(2)}__", listOf(Val(r.v, t, false))); releaseIfOwned(r); return c }
     if (isAny(t) && n == "hashCode" && e0.args.isEmpty()) { val h = anyCall("anyHashCode__", listOf(Val(r.v, t, false))); releaseIfOwned(r); return h }
-    // Internal: canonical bits of a Double (all NaNs equal), used by data class equals.
+    // Internal: canonical bits of a Double (all NaNs equal), used by data class equals. A property typed by a type parameter
+    // asks for them whatever its type is.
+    if (n == "\$bits" && e0.args.isEmpty() && !t.isFp) return r
     if (t.isFp && n == "\$bits" && e0.args.isEmpty()) {
         if (t == Ty.F32) return Val(doubleBits(r), Ty.I64)
         val b = emitT("bitcast double ${r.v} to i64")
@@ -455,7 +490,8 @@ internal fun NativeBackend.method(r: Val, n0: String, e0: CallE): Val {
         return Val(emitT("icmp ${if (n == "isFinite") "ult" else "eq"} ${i.llvm} $magnitude, ${if (f32) "2139095040" else "9218868437227405312"}"), Ty.I1)
     }
     // Operators of numbers and strings called as methods: `1.plus(2)`, `"a".plus("b")`, `1.rangeTo(3)`, `x.equals(y)`.
-    val opOf = mapOf("plus" to BinOp.PLUS, "minus" to BinOp.MINUS, "times" to BinOp.TIMES, "div" to BinOp.DIV, "rem" to BinOp.REM, "rangeTo" to BinOp.RANGE, "equals" to BinOp.EQ)
+    val opOf = mapOf("plus" to BinOp.PLUS, "minus" to BinOp.MINUS, "times" to BinOp.TIMES, "div" to BinOp.DIV, "rem" to BinOp.REM, "rangeTo" to BinOp.RANGE, "equals" to BinOp.EQ,
+        "until" to BinOp.UNTIL, "downTo" to BinOp.DOWN_TO)
     // `equals` is boxed equality: false for another type; Double.equals compares canonical bits (0.0 != -0.0, NaN == NaN).
     if (n == "equals" && t.isFp && e0.args.size == 1) {
         val a = genExpr(e0.args[0])
@@ -476,6 +512,10 @@ internal fun NativeBackend.method(r: Val, n0: String, e0: CallE): Val {
     // Byte (I8) is excluded: its inc() must wrap at 8 bits.
     if ((t == Ty.I32 || t == Ty.I64 || t == Ty.U32 || t == Ty.U64 || t == Ty.Char) && (n == "inc" || n == "dec") && e0.args.isEmpty() && !incViaExt)
         return withTemps(listOf(r)) { (x) -> genExpr(BinE(if (n == "inc") BinOp.PLUS else BinOp.MINUS, x, IntL(1, false), line = line)) }
+    if (e0.args.isEmpty() && (n == "not" && t == Ty.I1 || (n == "unaryMinus" || n == "unaryPlus") && (t == Ty.I32 || t == Ty.I64 || t.isFp)))
+        return withTemps(listOf(r)) { (x) -> genExpr(UnE(when (n) { "not" -> UnOp.NOT; "unaryMinus" -> UnOp.NEG; else -> UnOp.PLUS }, x, line = line)) }
+    if (t == Ty.I1 && (n == "and" || n == "or" || n == "xor") && e0.args.size == 1 && e0.lambda == null && operatorExtensions(t, n, e0.args[0]).isEmpty())
+        return withTemps(listOf(r)) { (x) -> genExpr(BinE(BinOp.of(n), x, e0.args[0], line = line)) }
     val nn = nonNullRecv; nonNullRecv = false
     // Bitwise members called as methods: `x.shl(2)`, `x.inv()` (they win over an extension when the receiver is `y!!`).
     if ((t == Ty.I32 || t == Ty.I64 || t == Ty.U32 || t == Ty.U64) && (nn || extFuns[n]?.none { extMatches(t, it.params[0].type, it.typeParams) } != false) && e0.lambda == null && e0.args.none { it is NamedE }) {
@@ -485,7 +525,10 @@ internal fun NativeBackend.method(r: Val, n0: String, e0: CallE): Val {
             return withTemps(listOf(r)) { (x) -> genExpr(BinE(BinOp.XOR, x, UnE(UnOp.NEG, IntL(1, t == Ty.I64 || t == Ty.U64), line = line), line = line)) }
     }
     // `x.pow(y)` of kotlin.math: `y` may be an Int.
-    if (n == "pow" && t.isFp && e0.args.size == 1 && n !in extFuns) return mathCall("pow", t, r, genExpr(e0.args[0]))
+    if (n == "pow" && t.isFp && e0.args.size == 1 && extFuns[n].orEmpty().none { extMatches(t, it.params[0].type, it.typeParams) }) return mathCall("pow", t, r, genExpr(e0.args[0]))
+    // `(1..9).step(2)`.
+    if (n == "step" && progKind(t) != null && e0.args.size == 1 && e0.args[0] !is NamedE)
+        return withTemps(listOf(r)) { (x) -> genExpr(BinE(BinOp.STEP, x, e0.args[0], line = line)) }
     // Enum entries compare by position.
     if (n == "compareTo" && isEnumTy(t) && !hasMember(t, n) && e0.args.size == 1) return withTemps(listOf(r)) { (x) ->
         genExpr(BinE(BinOp.MINUS, MemberE(x, "ordinal", false, line = line), MemberE(e0.args[0], "ordinal", false, line = line), line = line)) }
@@ -495,23 +538,56 @@ internal fun NativeBackend.method(r: Val, n0: String, e0: CallE): Val {
     // `filterIsInstance<R>()` is `mapNotNull { it as? R }`.
     if (n == "filterIsInstance" && e0.typeArgs.size == 1 && allArgs(e0).isEmpty() && "mapNotNull" in extFuns)
         return method(r, "mapNotNull", CallE(e0.callee, emptyList(), emptyList(), compilationContext.instanceFilters.getOrPut(e0) { Block(listOf(ExprS(AsE(NameE("it", line = line), e0.typeArgs[0], true, line = line), line = line))) }, line = line))
-    if (n == "toMutableList" && e0.args.isEmpty() && t is Ty.Cls && t.name in compilationContext.libClasses && !hasMember(t, n) && hasMember(t, "toList")) return method(r, "toList", e0)
+    // `toList` always copies here.
+    if (n == "toMutableList" && e0.args.isEmpty() && !hasMember(t, n) && extFuns[n].orEmpty().none { extMatches(t, it.params[0].type, it.typeParams) }) return method(r, "toList", e0)
     // `text.replace(regex, "x")`, `text.split(regex)`: the library's extensions under names of their own, for the members of a string take strings.
     if (t == Ty.Str && n in REGEX_ARGUMENT && "kxr_$n" in extFuns && e0.args.isNotEmpty() && (probeType(e0.args[0].let { if (it is NamedE) it.e else it }) as? Ty.Cls)?.name == "Regex")
-        return method(r, "kxr_$n", e0)
-    // `split(",", ";", limit = 2)`: several delimiters or a limit.
-    if (t == Ty.Str && n == "split" && "kxSplit" in extFuns && e0.args.size > 1 && e0.args.all { it !is NamedE || it.name == "limit" }) {
+        return method(r, if (n == "replace" && allArgs(e0).last().let { it is LambdaE || probeType(it) != Ty.Str }) "kxrp_$n" else "kxr_$n", e0)
+    // `split(",", ";", limit = 2)`: several delimiters, a limit or `ignoreCase`.
+    if (t == Ty.Str && n == "split" && "kxSplit" in extFuns && e0.args.size > 1 && e0.args.all { it !is NamedE || it.name == "limit" || it.name == "ignoreCase" }) {
         val delims = e0.args.filter { it !is NamedE }.map { if (probeType(it) == Ty.Char) strL(it) else it }
-        val limit = e0.args.firstOrNull { it is NamedE }?.let { (it as NamedE).e } ?: IntL(0, false, line = line)
-        return method(r, "kxSplit", CallE(e0.callee, emptyList(), listOf(CallE(NameE("arrayListOf", line = line), emptyList(), delims, null, line = line), limit), null, line = line))
+        fun named(n: String) = e0.args.firstNotNullOfOrNull { a -> (a as? NamedE)?.takeIf { it.name == n }?.e }
+        val limit = named("limit") ?: IntL(0, false, line = line); val ignoreCase = named("ignoreCase") ?: BoolL(false, line = line)
+        return method(r, "kxSplit", CallE(e0.callee, emptyList(), listOf(CallE(NameE("arrayListOf", line = line), emptyList(), delims, null, line = line), limit, ignoreCase), null, line = line))
+    }
+    // `trim('x', 'y')`, `trimStart('0')`, `trimEnd(',')`.
+    if (t == Ty.Str && n in TRIMS && "kxTrim" in extFuns && e0.args.isNotEmpty() && e0.lambda == null && e0.args.all { it !is NamedE && probeType(it) == Ty.Char }) {
+        val chars = e0.args.map { strL(it) as E }.reduce { a, b -> BinE(BinOp.PLUS, a, b, line = line) }
+        return method(r, "kxTrim", CallE(e0.callee, emptyList(), listOf(chars, BoolL(n != "trimEnd", line = line), BoolL(n != "trimStart", line = line)), null, line = line))
     }
     // `list + x`, `list.plus(x)`.
     if ((n == "plus" || n == "minus") && t is Ty.ListTy && e0.args.size == 1 && e0.args[0] !is NamedE && "kxListPlus" in extFuns &&
         extFuns[n]?.any { extMatches(t, it.params[0].type, it.typeParams) } != true) return listOperator(r, t, n, e0.args[0])
+    if (n == "plus" && t is Ty.Arr && e0.args.size == 1 && probeType(e0.args[0]) == t) return method(r, "kxAll_plus", e0)
+    // `pair.toList()`, `triple.toList()`: a list of the common type.
+    if (n == "toList" && t is Ty.Cls && instOrigin[t.name]?.first in TUPLES && e0.args.isEmpty() && !hasMember(t, n) && extFuns[n].orEmpty().none { it.name !in compilationContext.libFuns && extMatches(t, it.params[0].type, it.typeParams) })
+        return withTemps(listOf(r)) { (x) -> genExpr(CallE(NameE("arrayListOf", line = line), emptyList(), TUPLES.getValue(instOrigin.getValue(t.name).first).map { MemberE(x, it, false, line = line) }, null, line = line)) }
+    // `s.slice(range)`, `s.substring(range)`, `s.removeRange(range)` and `s.replaceRange(range, text)`.
+    if (t == Ty.Str && "kxRange_$n" in extFuns && e0.args.isNotEmpty() && e0.args[0] !is NamedE && (probeType(e0.args[0]) as? Ty.Cls)?.name == "IntRange") return method(r, "kxRange_$n", e0)
+    // `s.startsWith(prefix, startIndex)`; a Boolean there is `ignoreCase`.
+    if (t == Ty.Str && "kxFrom_$n" in extFuns && e0.args.getOrNull(1)?.let { a -> if (a is NamedE) a.name == "startIndex" else probeType(a) == Ty.I32 } == true) return method(r, "kxFrom_$n", e0)
+    // `list.removeAll(collection)`: without a prefix it is the overload that takes a predicate.
+    if ((n == "removeAll" || n == "retainAll") && e0.args.size == 1 && (hasMember(t, "kxAll_$n") || !hasMember(t, n) && extFuns["kxAll_$n"].orEmpty().any { extMatches(t, it.params[0].type, it.typeParams) }))
+        probeType(e0.args[0]).let { a ->
+            if (t is Ty.ListTy && "kxSet_$n" in extFuns && instOrigin[(a as? Ty.Cls)?.name]?.first == "HashSet") return method(r, "kxSet_$n", e0)
+            val empty = a == null && ((e0.args[0] as? CallE)?.callee as? NameE)?.n == "emptyList"
+            if (empty || a is Ty.ListTy || a is Ty.Arr || copiesToList(a) || isIterable(a)) return method(r, "kxAll_$n", e0)
+        }
     // `set + collection`.
     if ((n == "plus" || n == "minus") && e0.args.size == 1 && t is Ty.Cls && hasMember(t, "kxAll_$n") &&
-        probeType(e0.args[0])?.let { a -> (a is Ty.ListTy || a is Ty.Arr || copiesToList(a)) && a != instOrigin.getValue(t.name).second.singleOrNull()?.let { resolve(it) } } == true)
+        probeType(e0.args[0])?.let { a -> (a is Ty.ListTy || a is Ty.Arr || copiesToList(a) || isIterable(a)) && a != instOrigin.getValue(t.name).second.singleOrNull()?.let { resolve(it) } } == true)
         return method(r, "kxAll_$n", e0)
+    // `map - keys`, `map += pairs`.
+    if (mapArgs(t) != null && e0.args.size == 1 && extFuns["kxAll_$n"].orEmpty().any { extMatches(t, it.params[0].type, it.typeParams) } &&
+        probeType(e0.args[0])?.let { a -> (a is Ty.ListTy || a is Ty.Arr || copiesToList(a) || isIterable(a)) && a != mapArgs(t)?.first } == true) return method(r, "kxAll_$n", e0)
+    if (n == "add" && e0.args.size == 2 && hasMember(t, "kxInsert")) return method(r, "kxInsert", e0)
+    // `deque.sort()`: a list of the elements is changed and put back.
+    if (n in LIST_CHANGES && !hasMember(t, n) && hasMember(t, "kxRefill")) return withTemps(listOf(r)) { (x) ->
+        withTemps(listOf(method(genExpr(x), "toList", CallE(MemberE(x, "toList", false, line = line), emptyList(), emptyList(), null, line = line)))) { (list) ->
+            genStmt(ExprS(CallE(MemberE(list, n, false, line = line), e0.typeArgs, e0.args, e0.lambda, line = line), line = line))
+            genExpr(CallE(MemberE(x, "kxRefill", false, line = line), emptyList(), listOf(list), null, line = line))
+        }
+    }
     sequenceMethod(r, n, e0)?.let { return it }
     listArgs(t, n, e0)?.let { return method(r, n, it) }
     // `toString(16)`, `equals("a", ignoreCase = true)`: the library's overload with this number of arguments (Prelude.TEXT_FUNS).
@@ -521,7 +597,7 @@ internal fun NativeBackend.method(r: Val, n0: String, e0: CallE): Val {
         return method(r, "kxa${argc}_$n", e0)
     }
     // `first { }`, `any { }`, `joinToString { }`: the library's overload with a predicate or transform (Prelude.COLLECTION_FUNS).
-    if (t is Ty.ListTy && extFuns["kxp_$n"]?.any { extMatches(t, it.params[0].type, it.typeParams) } == true && !hasMember(t, n) && (e0.lambda != null || e0.args.lastOrNull()?.let { a -> (if (a is NamedE) a.e else a).let { it is LambdaE || it is UnE && it.op == UnOp.REF || probeType(it)?.let { x -> fnSig(x) } != null } } == true) &&
+    if ((t is Ty.ListTy || t is Ty.Cls || t == Ty.Str && (n in TRIMS || n == "chunked" || n == "windowed")) && extFuns["kxp_$n"]?.any { extMatches(t, it.params[0].type, it.typeParams) } == true && !hasMember(t, n) && (e0.lambda != null || e0.args.lastOrNull()?.let { a -> (if (a is NamedE) a.e else a).let { it is LambdaE || it is UnE && it.op == UnOp.REF || probeType(it)?.let { x -> fnSig(x) } != null } } == true) &&
         extFuns[n].orEmpty().all { it.name in compilationContext.libFuns })
         return method(r, "kxp_$n", CallE(e0.callee, e0.typeArgs, e0.args, e0.lambda, line = line))
     // The library's String functions take strings: a Char argument (`s.indexOf(',')`) is passed as a string.
@@ -529,14 +605,11 @@ internal fun NativeBackend.method(r: Val, n0: String, e0: CallE): Val {
         extFuns[n]?.firstOrNull { extMatches(t, it.params[0].type, it.typeParams) }?.let { it.name in compilationContext.libFuns && it.params.getOrNull(1)?.type?.name == "String" } == true &&
         e0.args.any { it !is NamedE && probeType(it) == Ty.Char })
         return withTemps(listOf(r)) { (x) -> method(genExpr(x), n, CallE(e0.callee, e0.typeArgs, e0.args.map { if (it !is NamedE && probeType(it) == Ty.Char) strL(it) else it }, e0.lambda, line = line)) }
-    if (!hasMember(t, n)) extFuns[n]?.filter { extMatches(t, it.params[0].type, it.typeParams) && !(nn && it.params[0].type.nullable && t.llvm != "ptr") }?.takeIf { it.isNotEmpty() }?.let { fs ->
-        return withTemps(listOf(r)) { (x) ->
-            val f = chooseExtension(fs, CallE(NameE(n), e0.typeArgs, listOf(x) + e0.args, e0.lambda, line = line))
-            genNamedCall(f.name, CallE(NameE(f.name), e0.typeArgs, listOf(x) + e0.args, e0.lambda, line = line))
-        }
-    }
+    // An extension `compareTo` that [operatorExtensions] left out above has a built-in one for these operands.
+    val ordered = n == "compareTo" && e0.args.size == 1 && (t.isNum || t == Ty.Char || t == Ty.I1 || t == Ty.Str)
+    if (!hasMember(t, n)) extFuns[n]?.filter { extMatches(t, it.params[0].type, it.typeParams) && !(nn && it.params[0].type.nullable && t.llvm != "ptr") && (!ordered || it.params[0].type.nullable) }?.takeIf { it.isNotEmpty() }?.let { return extensionCall(r, n, it, e0) }
     // The list functions of sets, ranges, primitive arrays, strings and maps work on a copy of the elements.
-    if (n in COLLECTION_FUN_NAMES && "kxEntries" in extFuns && (!hasMember(t, n) || n == "count" && argc > 0) && !(n == "forEach" && t is Ty.MapTy)) {
+    if (n in COLLECTION_FUN_NAMES && "kxEntries" in extFuns && (!hasMember(t, n) || argc > 0 && n in setOf("count", "first", "last", "firstOrNull", "lastOrNull")) && !(n == "forEach" && t is Ty.MapTy)) {
         val copy = if (mapArgs(t) != null) "kxEntries" else "toList"
         if (mapArgs(t) != null || t is Ty.Arr || t == Ty.Str || n != "reversed" && t is Ty.Cls && t.name in compilationContext.libClasses && hasMember(t, copy) || isLibCollection(t))
             return method(method(r, copy, CallE(MemberE((e0.callee as? MemberE)?.recv ?: e0.callee, copy, false, line = line), emptyList(), emptyList(), null, line = line)), n, e0)
@@ -547,11 +620,15 @@ internal fun NativeBackend.method(r: Val, n0: String, e0: CallE): Val {
         return withTemps(listOf(r)) { (x) ->
             val pe = MemberE(x, n, false, line = line)
             val f = genExpr(pe)
-            if (fnSig(f.t) == null) fail("unknown method ${t}.$n()")
-            invokeFn(f, CallE(pe, e0.typeArgs, e0.args, e0.lambda, line = line))
+            invokeValue(f, CallE(pe, e0.typeArgs, e0.args, e0.lambda, line = line)) ?: fail("unknown method ${t}.$n()")
         }
     }
     if (n == "count" && argc == 0 && t is Ty.ListTy) return property(r, "size")
+    // The operators of primitive arrays called by name: `bytes?.set(0, 1)`.
+    if (t is Ty.Arr && (n == "get" && argc == 1 || n == "set" && argc == 2) && e0.args.size == argc && e0.args.none { it is NamedE }) return withTemps(listOf(r)) { (x) ->
+        val element = IndexE(x, e0.args[0], line = line)
+        if (n == "get") genExpr(element) else { genStmt(AssignS(element, "=", e0.args[1], line = line)); Val("", Ty.Unit) }
+    }
     dataMethod(r, n, e0)?.let { return it }
     // `forEach` of a map, a string, a primitive array or a range whose receiver is already evaluated (see scopeFn).
     if (n == "forEach" && eachLoop(t) && e0.lambda != null && e0.args.isEmpty() && e0.lambda.params.size <= 1)
@@ -562,11 +639,16 @@ internal fun NativeBackend.method(r: Val, n0: String, e0: CallE): Val {
         val it0 = NameE("it", line = line)
         val tn = ((a as? UnE)?.e as? NameE)?.n
         val call: E = when {
-            a is UnE && a.op == UnOp.REF && a.e is NullL && (a.ref!! in funDecls || a.ref in Overloads.map && lookup(a.ref) == null) -> CallE(NameE(a.ref), emptyList(), listOf(it0), null)
+            a is UnE && a.op == UnOp.REF && a.e is NullL && lookup(a.ref!!) == null -> CallE(NameE(a.ref), emptyList(), listOf(it0), null)
+            // `xs.map(O::f)` of an object, `xs.map(C::f)` of a function of the companion object.
+            a is UnE && a.op == UnOp.REF && tn != null && lookup(tn) == null && tn in classes && ("\$get\$$tn" in sigs || !hasMemberNamed(Ty.Cls(tn), a.ref!!) && a.ref in prog.companions[tn]?.second.orEmpty()) ->
+                CallE(MemberE(a.e, a.ref!!, false, line = line), emptyList(), listOf(it0), null)
             a is UnE && a.op == UnOp.REF && tn != null && lookup(tn) == null && tn in classes -> {
                 val m = a.ref!!
                 if (m in classes.getValue(tn).methods && !m.startsWith("\$prop\$")) CallE(MemberE(it0, m, false), emptyList(), emptyList(), null) else MemberE(it0, m, false)
             }
+            // `xs.forEach(sb::append)`: a direct call picks the overload by the element type.
+            a is UnE && a.op == UnOp.REF && tn != null && tn != "it" && lookup(tn)?.t == Ty.SB -> CallE(MemberE(a.e, a.ref!!, false, line = line), emptyList(), listOf(it0), null)
             else -> CallE(a, emptyList(), listOf(it0), null)
         }.also { it.line = line }
         return method(r, n, CallE(e0.callee, e0.typeArgs, emptyList(), Block(listOf(ExprS(call, line = line))), line = e0.line))
@@ -607,8 +689,8 @@ internal fun NativeBackend.method(r: Val, n0: String, e0: CallE): Val {
             val i = coerce(genExpr(e.args.single()), Ty.I64)
             Val(emitT("getelementptr i8, ptr ${emitT("getelementptr i8, ptr ${r.v}, i64 8")}, i64 ${i.v}"), Ty.RawPtr)
         }
-        t is Ty.Cls && n !in classes.getValue(t.name).methods && classes.getValue(t.name).index(n) >= 0 && fnSig(classes.getValue(t.name).let { c -> c.fields[c.index(n)].second }) != null -> {
-            return invokeFn(property(r, n), e) // property() takes over an owned receiver
+        t is Ty.Cls && n !in classes.getValue(t.name).methods && classes.getValue(t.name).index(n) >= 0 && callable(classes.getValue(t.name).let { c -> c.fields[c.index(n)].second }) -> {
+            return invokeValue(property(r, n), e)!! // property() takes over an owned receiver
         }
         t is Ty.Cls || t is Ty.Iface -> {
             val v = if (t is Ty.Cls) callMethod(r, classes.getValue(t.name), n, e) else callIface(r, ifaces.getValue((t as Ty.Iface).name), n, e)
@@ -698,13 +780,14 @@ internal fun NativeBackend.method(r: Val, n0: String, e0: CallE): Val {
             Val("true", Ty.I1)
         }
         t is Ty.ListTy && n == "get" -> {
-            val i = coerce(genExpr(e.args.single()), Ty.I64)
+            val i = withPendingTemp(r) { coerce(genExpr(e.args.single()), Ty.I64) }
             listIdx(r, i)
             val v = Val(fromSlot(emitT("call i64 @rt_list_get(ptr ${r.v}, i64 ${i.v})"), t.elem), t.elem)
             if (r.owned) consume(v) else v
         }
         t is Ty.ListTy && n == "removeAt" -> {
-            val i = coerce(genExpr(e.args.single()), Ty.I64)
+            val i = withPendingTemp(r) { coerce(genExpr(e.args.single()), Ty.I64) }
+            listIdx(r, i)
             Val(fromSlot(emitT("call i64 @rt_list_remove_at(ptr ${r.v}, i64 ${i.v})"), t.elem), t.elem, t.elem.isRef)
         }
         // The read-only functions of `CharSequence` work on the current text.
@@ -801,34 +884,49 @@ internal fun NativeBackend.listLambda(r: Val, t: Ty.ListTy, n: String, lam: Bloc
     }
 }
 
-/** Element kind (I, L, C) of a range built from [a] and [b]. */
+private val TRIMS = setOf("trim", "trimStart", "trimEnd")
+
+/** Element kind (I, L, C, or O for a range that is not iterated) of a range built from [a] and [b]. */
 internal fun NativeBackend.rangeKind(a: Ty, b: Ty): String = when {
     a == Ty.Char && b == Ty.Char -> "C"
     a.isUnsigned || b.isUnsigned -> if (a == Ty.U64 || b == Ty.U64 || a == Ty.I64 || b == Ty.I64) "UL" else "U"
     a == Ty.I64 || b == Ty.I64 -> "L"
     a.isInt && b.isInt -> "I"
+    a == b && (a.isFp || a == Ty.Str) -> "O"
     else -> fail("cannot build a range of $a and $b")
 }
 
 internal fun NativeBackend.progKind(t: Ty): String? = (t as? Ty.Cls)?.let { PROGRESSIONS[it.name] }
 
+/** The library's ranges declare `equals` and `hashCode` in a program with `Any` only. */
+internal fun NativeBackend.needRangeEquality(t: Ty) {
+    val name = when (t) { is Ty.Cls -> t.name; is Ty.Iface -> t.name; else -> return }.substringBefore('$')
+    if ("Any" !in ifaces && (name in PROGRESSIONS || name == "KxClosedRange" || name == "ClosedRange")) throw NeedAny()
+}
+
 /** `a..b`, `a until b`, `a downTo b`, `p step n` as values: progression objects from the prelude. */
 internal fun NativeBackend.rangeValue(e: BinE): Val {
     val a = genExpr(e.l)
     // `C(0)..C(2)` on a class: its `operator fun rangeTo` (member or extension), not a prelude progression.
-    if (e.op == BinOp.RANGE && (a.t is Ty.Cls || a.t is Ty.Iface) && progKind(a.t) == null) return method(a, "rangeTo", opCall("rangeTo", e.r))
+    val isObject = a.t is Ty.Cls || a.t is Ty.Iface
+    if (e.op == BinOp.RANGE && isObject && progKind(a.t) == null && hasRangeTo(a.t)) return method(a, "rangeTo", opCall("rangeTo", e.r))
     val b = genExpr(e.r)
-    val k = if (e.op == BinOp.STEP) progKind(a.t) ?: fail("step on ${a.t}") else rangeKind(a.t, b.t)
+    val k = if (e.op == BinOp.STEP) progKind(a.t) ?: fail("step on ${a.t}") else if (isObject && a.t == b.t) "O" else rangeKind(a.t, b.t)
+    if (k == "O" && e.op != BinOp.RANGE) fail("'${if (e.op == BinOp.UNTIL) "until" else "downTo"}' on ${a.t} is not supported")
     val fn = "kt_" + when (e.op) { BinOp.RANGE -> "rangeTo"; BinOp.UNTIL -> "until"; BinOp.DOWN_TO -> "downTo"; BinOp.STEP -> "step"; else -> error("internal: range operator ${e.op}") } + k
     return withTemps(listOf(a, b)) { (x, y) -> genNamedCall(fn, CallE(NameE(fn), emptyList(), listOf(x, y), null)) }
 }
 
+private fun NativeBackend.hasRangeTo(t: Ty): Boolean =
+    hasMember(t, "rangeTo") || extFuns["rangeTo"].orEmpty().any { extMatches(t, it.params[0].type, it.typeParams) }
+
 /** `x in r`: range literals compare against their bounds directly; other values call `contains`. */
 internal fun NativeBackend.inRange(xe: E, re: E): Val {
-    if (re is BinE && re.op in setOf(BinOp.RANGE, BinOp.UNTIL, BinOp.DOWN_TO)) {
+    if (re is BinE && re.op in setOf(BinOp.RANGE, BinOp.UNTIL, BinOp.DOWN_TO) && probeType(re.l).let { it != Ty.Str && it !is Ty.Cls && it !is Ty.Iface }) {
         val x = genExpr(xe); val lo = genExpr(re.l); val hi = genExpr(re.r)
         val k = rangeKind(lo.t, hi.t)
-        val t0 = when (k) { "C" -> Ty.I32; "L" -> Ty.I64; "U" -> Ty.U32; "UL" -> Ty.U64; else -> if (x.t == Ty.I64) Ty.I64 else Ty.I32 }
+        if (k == "O" && (x.t != lo.t || re.op != BinOp.RANGE)) fail("'in' of ${x.t} and a range of ${lo.t} is not supported")
+        val t0 = when (k) { "O" -> x.t; "C" -> Ty.I32; "L" -> Ty.I64; "U" -> Ty.U32; "UL" -> Ty.U64; else -> if (x.t == Ty.I64) Ty.I64 else Ty.I32 }
         // A wider value is compared in its own type (`x: ULong in UInt.MIN_VALUE..UInt.MAX_VALUE`).
         val t = if (k != "C" && x.t.isInt && x.t.rank > t0.rank && x.t.isUnsigned == t0.isUnsigned) x.t else t0
         val c = { v: Val -> if (v.t == Ty.Char) Val(v.v, Ty.I32) else coerce(v, t) }
@@ -852,7 +950,7 @@ internal fun NativeBackend.charOp(op: BinOp, a: Val, b: Val): Val {
         op == BinOp.MINUS && a.t == Ty.Char && b.t == Ty.Char -> arith(BinOp.MINUS, asInt(a), asInt(b))
         // Char arithmetic wraps modulo 2^16.
         (op == BinOp.PLUS || op == BinOp.MINUS) && a.t == Ty.Char && b.t.isInt -> Val(emitT("and i32 ${arith(op, asInt(a), coerce(b, Ty.I32)).v}, 65535"), Ty.Char)
-        op == BinOp.PLUS && a.t == Ty.Str -> concat(a, b)
+        op == BinOp.PLUS && (a.t == Ty.Str || a.t == Ty.Char && b.t == Ty.Str) -> concat(a, b)
         else -> fail("operator $op on ${a.t} and ${b.t}")
     }
 }

@@ -1,0 +1,10 @@
+[Square, Rect, Square, Box]
+{Square=2, Rect=1, Box=1}
+true
+true
+Animal
+Dog
+Puppy
+Ok Result2.Ok
+Failed Result2.Failed
+Puppy [next]

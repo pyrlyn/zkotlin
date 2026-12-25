@@ -11,443 +11,12 @@ package zkotlin
  *   single-threaded scheduler: `join`, `await`, `receive`, `send` (full or rendezvous channel), `yield` and
  *   `delay` really suspend the calling coroutine. `delay` uses virtual time (timers ordered by wake-up time).
  *   `runBlocking`, `coroutineScope` and `supervisorScope` return their block's value.
- * - kotlinx.serialization subset: `@Serializable` classes get a generated `KSerializer` (`X.serializer()`), `Json`
- *   with `encodeToString`/`decodeFromString(serializer, ...)`, `parseToJsonElement`, and the `JsonElement` tree
- *   (`JsonObject`, `JsonArray`, `JsonPrimitive`, `JsonNull`). Supported property types: Int, Long, Double, Boolean,
- *   String, other @Serializable classes, List<T> and Map<K, V> of those (keys: Int, Long, String), and nullable variants.
- *   Sealed classes and interfaces are written with a "type" key holding the subclass's serial name; objects are `{}`.
+ * - kotlinx.serialization: see Serialization.kt.
  */
 
-
-val KOTLINX_SERIALIZATION = """
-class SerializationException(message: String) : IllegalArgumentException(message)
-interface JsonElement { fun render(sb: StringBuilder); override fun toString(): String }
-fun kxJsonQuote(s: String, sb: StringBuilder) {
-    sb.append('"')
-    for (c in s) {
-        if (c == '"') sb.append("\\\"") else if (c == '\\') sb.append("\\\\") else if (c == '\n') sb.append("\\n")
-        else if (c == '\t') sb.append("\\t") else if (c == '\r') sb.append("\\r") else sb.append(c)
-    }
-    sb.append('"')
-}
-fun kxParseLong(s: String): Long {
-    var i = 0; var neg = false
-    if (s.length > 0 && s[0] == '-') { neg = true; i = 1 }
-    if (i >= s.length) throw SerializationException("not a number: " + s)
-    var v = 0L
-    while (i < s.length) {
-        val c = s[i]
-        if (c < '0' || c > '9') throw SerializationException("not an integer: " + s)
-        v = v * 10L + (c - '0').toLong(); i++
-    }
-    return if (neg) 0L - v else v
-}
-fun kxParseDouble(s: String): Double {
-    var i = 0; var neg = false
-    if (s.length > 0 && s[0] == '-') { neg = true; i = 1 }
-    var v = 0.0; var digits = 0
-    while (i < s.length && s[i] >= '0' && s[i] <= '9') { v = v * 10.0 + (s[i] - '0').toDouble(); i++; digits++ }
-    if (i < s.length && s[i] == '.') {
-        i++
-        var scale = 0.1
-        while (i < s.length && s[i] >= '0' && s[i] <= '9') { v += (s[i] - '0').toDouble() * scale; scale = scale / 10.0; i++; digits++ }
-    }
-    if (digits == 0) throw SerializationException("not a number: " + s)
-    if (i < s.length && (s[i] == 'e' || s[i] == 'E')) {
-        i++
-        var eneg = false
-        if (i < s.length && (s[i] == '-' || s[i] == '+')) { eneg = s[i] == '-'; i++ }
-        var e = 0
-        while (i < s.length && s[i] >= '0' && s[i] <= '9') { e = e * 10 + (s[i] - '0'); i++ }
-        for (k in 0 until e) v = if (eneg) v / 10.0 else v * 10.0
-    }
-    if (i != s.length) throw SerializationException("not a number: " + s)
-    return if (neg) 0.0 - v else v
-}
-class JsonPrimitive(val content: String, val isString: Boolean) : JsonElement {
-    override fun render(sb: StringBuilder) { if (isString) { kxJsonQuote(content, sb); return }; sb.append(content) }
-    override fun toString(): String { val sb = StringBuilder(); render(sb); return sb.toString() }
-    val isNull: Boolean get() = !isString && content == "null"
-    val int: Int get() { val v = kxParseLong(content); if (v < -2147483648L || v > 2147483647L) throw SerializationException("not an Int: " + content); return v.toInt() }
-    val long: Long get() = kxParseLong(content)
-    val double: Double get() = kxParseDouble(content)
-    val boolean: Boolean get() = if (content == "true") true else if (content == "false") false else throw SerializationException("not a boolean: " + content)
-}
-val JsonNull: JsonPrimitive = JsonPrimitive("null", false)
-class JsonArray(val items: List<JsonElement>) : JsonElement {
-    val size: Int get() = items.size
-    fun get(i: Int): JsonElement = items[i]
-    override fun render(sb: StringBuilder) {
-        sb.append('[')
-        for (i in 0 until items.size) { if (i > 0) sb.append(','); items[i].render(sb) }
-        sb.append(']')
-    }
-    override fun toString(): String { val sb = StringBuilder(); render(sb); return sb.toString() }
-}
-class JsonObject(val keys: List<String>, val values: List<JsonElement>) : JsonElement {
-    val size: Int get() = keys.size
-    fun get(key: String): JsonElement? {
-        var i = keys.size - 1
-        while (i >= 0) { if (keys[i] == key) return values[i]; i-- }
-        return null
-    }
-    fun containsKey(key: String): Boolean = get(key) != null
-    override fun render(sb: StringBuilder) {
-        sb.append('{')
-        for (i in 0 until keys.size) { if (i > 0) sb.append(','); kxJsonQuote(keys[i], sb); sb.append(':'); values[i].render(sb) }
-        sb.append('}')
-    }
-    override fun toString(): String { val sb = StringBuilder(); render(sb); return sb.toString() }
-}
-class JsonObjectBuilder {
-    val keys = ArrayList<String>()
-    val values = ArrayList<JsonElement>()
-    fun put(key: String, v: JsonElement) { keys.add(key); values.add(v) }
-    fun build(): JsonObject = JsonObject(keys, values)
-}
-class KxJsonParser(val s: String) {
-    var i = 0
-    fun fail(msg: String): SerializationException = SerializationException("Unexpected JSON token at offset " + i + ": " + msg)
-    fun ws() { while (i < s.length && (s[i] == ' ' || s[i] == '\n' || s[i] == '\t' || s[i] == '\r')) i++ }
-    fun expect(c: Char) { ws(); if (i >= s.length || s[i] != c) throw fail("expected '" + c + "'"); i++ }
-    fun str(): String {
-        expect('"')
-        val sb = StringBuilder()
-        while (true) {
-            if (i >= s.length) throw fail("unterminated string")
-            val c = s[i]; i++
-            if (c == '"') break
-            if (c == '\\') {
-                if (i >= s.length) throw fail("bad escape")
-                val e = s[i]; i++
-                if (e == 'n') sb.append('\n') else if (e == 't') sb.append('\t') else if (e == 'r') sb.append('\r')
-                else if (e == 'u') {
-                    if (i + 4 > s.length) throw fail("bad unicode escape")
-                    var code = 0
-                    for (k in 0 until 4) {
-                        val h = s[i + k]
-                        val d = if (h >= '0' && h <= '9') h - '0' else if (h >= 'a' && h <= 'f') h - 'a' + 10 else if (h >= 'A' && h <= 'F') h - 'A' + 10 else throw fail("bad hex digit")
-                        code = code * 16 + d
-                    }
-                    i += 4
-                    sb.append(code.toChar())
-                } else sb.append(e)
-            } else sb.append(c)
-        }
-        return sb.toString()
-    }
-    fun value(): JsonElement {
-        ws()
-        if (i >= s.length) throw fail("unexpected end of input")
-        val c = s[i]
-        if (c == '{') {
-            i++
-            val b = JsonObjectBuilder()
-            ws()
-            if (i < s.length && s[i] == '}') { i++; return b.build() }
-            while (true) {
-                val k = str(); expect(':'); b.put(k, value()); ws()
-                if (i < s.length && s[i] == ',') { i++; continue }
-                expect('}'); return b.build()
-            }
-        }
-        if (c == '[') {
-            i++
-            val xs = ArrayList<JsonElement>()
-            ws()
-            if (i < s.length && s[i] == ']') { i++; return JsonArray(xs) }
-            while (true) {
-                xs.add(value()); ws()
-                if (i < s.length && s[i] == ',') { i++; continue }
-                expect(']'); return JsonArray(xs)
-            }
-        }
-        if (c == '"') return JsonPrimitive(str(), true)
-        val lb = StringBuilder()
-        while (i < s.length && (s[i] == '-' || s[i] == '+' || s[i] == '.' || (s[i] >= '0' && s[i] <= '9') || (s[i] >= 'a' && s[i] <= 'z') || s[i] == 'E')) { lb.append(s[i]); i++ }
-        if (lb.length == 0) throw fail("unexpected character '" + c + "'")
-        val lit = lb.toString()
-        if (lit == "true" || lit == "false" || lit == "null") return JsonPrimitive(lit, false)
-        if (lit[0] == '-' || (lit[0] >= '0' && lit[0] <= '9')) return JsonPrimitive(lit, false)
-        throw fail("unexpected literal '" + lit + "'")
-    }
-    fun parse(): JsonElement { val v = value(); ws(); if (i != s.length) throw fail("trailing input"); return v }
-}
-interface KSerializer<T> {
-    fun serialize(value: T): JsonElement
-    fun deserialize(element: JsonElement): T
-}
-object Json {
-    fun parseToJsonElement(s: String): JsonElement = KxJsonParser(s).parse()
-    fun <T> encodeToString(serializer: KSerializer<T>, value: T): String = serializer.serialize(value).toString()
-    fun <T> decodeFromString(serializer: KSerializer<T>, s: String): T { val e = KxJsonParser(s).parse(); return serializer.deserialize(e) }
-    fun <T> encodeToJsonElement(serializer: KSerializer<T>, value: T): JsonElement = serializer.serialize(value)
-    fun <T> decodeFromJsonElement(serializer: KSerializer<T>, e: JsonElement): T = serializer.deserialize(e)
-}
-fun kxPrim(e: JsonElement?, what: String): JsonPrimitive {
-    if (e == null) throw SerializationException("Field '" + what + "' is required, but it was missing")
-    if (e is JsonPrimitive) return e
-    throw SerializationException("Field '" + what + "': expected a JSON primitive")
-}
-fun kxObj(e: JsonElement, what: String): JsonObject {
-    if (e is JsonObject) return e
-    throw SerializationException("Expected a JSON object for " + what)
-}
-fun kxReq(e: JsonElement?, what: String): JsonElement {
-    if (e == null) throw SerializationException("Field '" + what + "' is required, but it was missing")
-    return e
-}
-fun kxUnknownKey(k: String): SerializationException = SerializationException("Encountered an unknown key '" + k + "'")
-fun kxTyped(type: String, e: JsonElement): JsonElement {
-    val o = kxObj(e, type); val b = JsonObjectBuilder()
-    b.put("type", JsonPrimitive(type, true))
-    for (i in 0 until o.size) b.put(o.keys[i], o.values[i])
-    return b.build()
-}
-fun kxUntyped(o: JsonObject): JsonElement {
-    val b = JsonObjectBuilder()
-    for (i in 0 until o.size) if (o.keys[i] != "type") b.put(o.keys[i], o.values[i])
-    return b.build()
-}
-fun kxArr(e: JsonElement?, what: String): JsonArray {
-    if (e == null) throw SerializationException("Field '" + what + "' is required, but it was missing")
-    if (e is JsonArray) return e
-    throw SerializationException("Field '" + what + "': expected a JSON array")
-}
-"""
-
-val COROUTINES_USE = Regex("""\brunBlocking\b|\bcoroutineScope\b|\bChannel<|\bflow(Of)?\s*[<{(]|\bsuspend\b|\bkotlin\.coroutines\b|\bContinuation\b|\bsupervisorScope\b|\bCoroutineExceptionHandler\b|\bkotlinx\.coroutines\.sync\b""")
+val COROUTINES_USE = Regex("""\brunBlocking\b|\bcoroutineScope\b|\bChannel<|\bflow(Of)?\s*[<{(]|\bsuspend\b|\bkotlin\.coroutines\b|\bContinuation\b|\bsupervisorScope\b|\bCoroutineExceptionHandler\b|\bkotlinx\.coroutines\b""")
 val SYNC_USE = Regex("""\bkotlinx\.coroutines\.sync\b""")
 val CLOSEABLE_USE = Regex("""\bAutoCloseable\b""")
-val SERIALIZATION_USE = Regex("""@Serializable|\bJson\.|\bKSerializer\b|\bJson(Element|Object|Array|Primitive|Null)\b""")
-/** A declaration with annotations: the annotations, the modifiers, the keyword and the name. */
-private val ANNOTATED_DECL = Regex("""((?:@\w+(?:\s*\([^()]*\))?\s+)+)((?:(?:public|internal|private|data|sealed|open|abstract|final|value|enum)\s+)*)(class|interface|object)\s+(\w+)""")
-private val SERIALIZABLE_MARK = Regex("""@Serializable(?!\w|\s*\()""")
-private val SERIAL_NAME = Regex("""@SerialName\(\s*"([^"]*)"\s*\)""")
-private val PACKAGE_NAME = Regex("""(?m)^\s*package\s+([\w.]+)""")
-
-/** `@SerialName`s of the entries of `enum class name` in [src], by entry name. */
-private fun enumSerialNames(src: String, name: String, entries: List<String>): Map<String, String> {
-    val at = Regex("""\benum\s+class\s+$name\b""").find(src)?.range?.last ?: return emptyMap()
-    val open = src.indexOf("{", at); if (open < 0) return emptyMap()
-    var d = 0; var i = open
-    while (i < src.length) { when (src[i]) { '{' -> d++; '}' -> d--; '"' -> { i++; while (i < src.length && src[i] != '"') { if (src[i] == '\\') i++; i++ } } }; if (d == 0) break; i++ }
-    return Regex("""@SerialName\(\s*"([^"]*)"\s*\)\s*(\w+)""").findAll(src.substring(open, minOf(i, src.length))).filter { it.groupValues[2] in entries }
-        .associate { it.groupValues[2] to it.groupValues[1] }
-}
-
-/** The primary-constructor parameter list text of `class name(...)` in [src] (null if none). */
-private fun ctorText(src: String, name: String): String? {
-    val m = Regex("""\bclass\s+$name\s*\(""").find(src) ?: return null
-    var d = 1; var i = m.range.last + 1; val st = i
-    while (i < src.length && d > 0) { when (src[i]) { '(' -> d++; ')' -> d-- ; '"' -> { i++; while (i < src.length && src[i] != '"') { if (src[i] == '\\') i++; i++ } } }; i++ }
-    return src.substring(st, i - 1)
-}
-/** Splits [s] at top-level commas (outside (), <>, [], {} and strings). */
-private fun splitTop(s: String): List<String> {
-    val out = ArrayList<String>(); var d = 0; var st = 0; var i = 0
-    while (i < s.length) {
-        when (s[i]) { '(', '<', '[', '{' -> d++; ')', '>', ']', '}' -> d--; '"' -> { i++; while (i < s.length && s[i] != '"') { if (s[i] == '\\') i++; i++ } }; ',' -> if (d == 0) { out.add(s.substring(st, i)); st = i + 1 } }
-        i++
-    }
-    if (s.substring(st).isNotBlank()) out.add(s.substring(st))
-    return out
-}
-
-/**
- * The kotlinx.serialization plugin: for every `@Serializable class X` generates `class X_KxSerializer : KSerializer<X>`
- * with a singleton `X_kxSerializer` (JSON object with the primary-constructor properties in order), returned as source
- * text to append, and rewrites the program's tokens: `X.serializer()` -> `X_kxSerializer`, `decodeFromString<X>(` ->
- * `decodeFromString(X_kxSerializer, ` and the same for `encodeToString`. Token rewrites keep the line numbers of user
- * code and leave string literals alone. Null when the program declares no @Serializable class.
- *
- * As in kotlinx.serialization's default `Json`, a property equal to its default value is not written, and decoding
- * rejects keys the class does not have.
- */
-fun withSerializable(src: String, toks: List<Tok>): Pair<List<Tok>, String>? {
-    val decls = ANNOTATED_DECL.findAll(src).filter { SERIALIZABLE_MARK.containsMatchIn(it.groupValues[1]) }.toList()
-    if (decls.isEmpty()) return null
-    fun modified(m: MatchResult, mod: String) = Regex("""\b$mod\b""").containsMatchIn(m.groupValues[2])
-    val prog = Parser(toks).program()
-    // The annotation is found in the text; a match inside a string literal names no declared class and is ignored.
-    val classOf = prog.classes.associateBy { it.name }; val ifaceOf = prog.ifaces.associateBy { it.name }
-    val byName = decls.associateBy { it.groupValues[4] }.filterKeys { it in classOf || it in ifaceOf }
-    if (byName.isEmpty()) return null
-    val enums = byName.keys.filter { modified(byName.getValue(it), "enum") }
-    val sealedNames = byName.keys.filter { modified(byName.getValue(it), "sealed") }
-    val names = byName.keys.filter { it !in enums }
-    val enumNames = enums.associateWith { n -> enumSerialNames(src, n, classOf.getValue(n).enumEntries.orEmpty().map { it.first }) }
-    val pkg = PACKAGE_NAME.find(src)?.groupValues?.get(1)?.let { "$it." } ?: ""
-    fun qualified(n: String): String = NestedClasses.outer[n]?.let { qualified(it) + "." + n } ?: n
-    fun serialName(n: String) = byName[n]?.let { SERIAL_NAME.find(it.groupValues[1])?.groupValues?.get(1) } ?: (pkg + qualified(n))
-    fun ancestors(n: String): Set<String> {
-        val seen = LinkedHashSet<String>(); val todo = ArrayList(classOf[n]?.supers ?: ifaceOf[n]?.supers ?: emptyList())
-        while (todo.isNotEmpty()) { val x = todo.removeAt(todo.size - 1); if (seen.add(x)) todo.addAll(classOf[x]?.supers ?: ifaceOf[x]?.supers ?: emptyList()) }
-        return seen
-    }
-    val gen = StringBuilder()
-    var n = 0
-    fun ty(t: TypeRef): String = t.name + (if (t.args.isEmpty()) "" else t.args.joinToString(", ", "<", ">") { ty(it) }) + (if (t.nullable) "?" else "")
-    fun nonNull(t: TypeRef) = TypeRef(t.name, t.args, false)
-    // JSON object keys are strings, so other key types are written as their text.
-    fun encKey(t: TypeRef): String = when {
-        t.nullable -> throw CompileError("@Serializable: unsupported map key type ${ty(t)}")
-        t.name == "String" -> "k"
-        t.name == "Int" || t.name == "Long" -> "\"\" + k"
-        else -> throw CompileError("@Serializable: unsupported map key type ${ty(t)}")
-    }
-    fun enc(t: TypeRef, v: String): String {
-        if (t.nullable) {
-            val f = "kxEnc_${n++}"
-            gen.append("fun $f(v: ${ty(t)}): JsonElement { if (v == null) return JsonNull; return ${enc(nonNull(t), "v!!")} }\n")
-            return "$f($v)"
-        }
-        return when (t.name) {
-            "Int", "Long", "Double", "Boolean" -> "JsonPrimitive(\"\" + $v, false)"
-            "String" -> "JsonPrimitive($v, true)"
-            "List", "MutableList", "ArrayList" -> {
-                val f = "kxEnc_${n++}"
-                gen.append("fun $f(v: ${ty(t)}): JsonElement { val r = ArrayList<JsonElement>(); for (x in v) r.add(${enc(t.args.single(), "x")}); return JsonArray(r) }\n")
-                "$f($v)"
-            }
-            "Map", "MutableMap", "HashMap", "LinkedHashMap" -> {
-                val f = "kxEnc_${n++}"
-                gen.append("fun $f(v: ${ty(t)}): JsonElement { val b = JsonObjectBuilder(); for ((k, x) in v) b.put(${encKey(t.args[0])}, ${enc(t.args[1], "x")}); return b.build() }\n")
-                "$f($v)"
-            }
-            in names -> "${t.name}_kxSerializer.serialize($v)"
-            in enums -> if (enumNames.getValue(t.name).isEmpty()) "JsonPrimitive($v.name, true)" else "JsonPrimitive(kxEnumName_${t.name}($v), true)"
-            else -> throw CompileError("@Serializable: unsupported property type ${ty(t)}")
-        }
-    }
-    fun dec(t: TypeRef, e: String, what: String): String {
-        if (t.nullable) {
-            val f = "kxDec_${n++}"
-            gen.append("fun $f(e: JsonElement?): ${ty(t)} { if (e == null) return null; if (e is JsonPrimitive && e.isNull) return null; return ${dec(nonNull(t), "e", what)} }\n")
-            return "$f($e)"
-        }
-        return when (t.name) {
-            "Int" -> "kxPrim($e, \"$what\").int"
-            "Long" -> "kxPrim($e, \"$what\").long"
-            "Double" -> "kxPrim($e, \"$what\").double"
-            "Boolean" -> "kxPrim($e, \"$what\").boolean"
-            "String" -> "kxPrim($e, \"$what\").content"
-            "List", "MutableList", "ArrayList" -> {
-                val f = "kxDec_${n++}"
-                val el = t.args.single()
-                gen.append("fun $f(a: JsonArray): ArrayList<${ty(el)}> { val r = ArrayList<${ty(el)}>(); for (i in 0 until a.size) r.add(${dec(el, "a.get(i)", what)}); return r }\n")
-                "$f(kxArr($e, \"$what\"))"
-            }
-            "Map", "MutableMap", "HashMap", "LinkedHashMap" -> {
-                val f = "kxDec_${n++}"
-                val key = dec(t.args[0], "JsonPrimitive(o.keys[i], true)", what)
-                val made = "LinkedHashMap<${ty(t.args[0])}, ${ty(t.args[1])}>"
-                gen.append("fun $f(o: JsonObject): $made { val r = $made(); for (i in 0 until o.size) r[$key] = ${dec(t.args[1], "o.values[i]", what)}; return r }\n")
-                "$f(kxObj(kxReq($e, \"$what\"), \"$what\"))"
-            }
-            in names -> {
-                val f = "kxDec_${n++}"
-                gen.append("fun $f(e: JsonElement?): ${t.name} { val r = kxReq(e, \"$what\"); return ${t.name}_kxSerializer.deserialize(r) }\n")
-                "$f($e)"
-            }
-            in enums -> {
-                val f = "kxDec_${n++}"
-                gen.append("fun $f(s: String): ${t.name} { for (x in ${t.name}.values()) if (${if (enumNames.getValue(t.name).isEmpty()) "x.name" else "kxEnumName_${t.name}(x)"} == s) return x; throw SerializationException(\"${t.name} does not contain element with name '\" + s + \"'\") }\n")
-                "$f(kxPrim($e, \"$what\").content)"
-            }
-            else -> throw CompileError("@Serializable: unsupported property type ${ty(t)}")
-        }
-    }
-    for ((e, renamed) in enumNames) if (renamed.isNotEmpty())
-        gen.append("fun kxEnumName_$e(v: $e): String { " + renamed.entries.joinToString("") { (k, v) -> "if (v.name == \"$k\") return \"$v\"; " } + "return v.name }\n")
-    fun serializer(name: String, encode: String, decode: String) {
-        gen.append("class ${name}_KxSerializer : KSerializer<$name> {\n" +
-            "    override fun serialize(value: $name): JsonElement { $encode }\n" +
-            "    override fun deserialize(element: JsonElement): $name { $decode }\n}\n")
-        gen.append("val ${name}_kxSerializer: KSerializer<$name> = ${name}_KxSerializer()\n")
-    }
-    for (name in names) {
-        if (name in sealedNames) {
-            // Subclasses before their superclasses, so that `is` finds the exact class.
-            val subs = classOf.keys.filter { name in ancestors(it) && it !in sealedNames && !it.startsWith("\$") }.sortedByDescending { ancestors(it).size }
-            subs.firstOrNull { it !in names }?.let { throw CompileError("@Serializable: subclass $it of sealed $name must be @Serializable too") }
-            subs.groupBy { serialName(it) }.values.firstOrNull { it.size > 1 }?.let { throw CompileError("@Serializable: subclasses ${it.joinToString(", ")} of $name have the same serial name") }
-            serializer(name,
-                subs.joinToString("") { "if (value is $it) return kxTyped(\"${serialName(it)}\", ${it}_kxSerializer.serialize(value)); " } +
-                    "throw SerializationException(\"unknown subclass of $name\")",
-                "val o = kxObj(element, \"$name\"); val t = kxPrim(o.get(\"type\"), \"type\").content; " +
-                    subs.joinToString("") { "if (t == \"${serialName(it)}\") return ${it}_kxSerializer.deserialize(kxUntyped(o)); " } +
-                    "throw SerializationException(\"Serializer for subclass '\" + t + \"' is not found in the polymorphic scope of '$name'\")")
-            continue
-        }
-        val c = classOf[name] ?: throw CompileError("@Serializable: interface $name must be sealed")
-        val ps = c.ctorParams
-        // State outside the constructor would be lost silently.
-        for (k in listOf(name) + ancestors(name)) (classOf[k] ?: continue).let { d -> d.fields.firstOrNull { f -> !f.name.startsWith("\$") && (k != name || ps.none { it.name == f.name }) && !(byName[name]!!.groupValues[3] == "object" && k == name) }
-            ?.let { throw CompileError("@Serializable class $name: property $k.${it.name} is not a primary constructor property of $name, which is not supported") } }
-        // `@SerialName("x")` on a property and `= default` values, read from the constructor's source text.
-        val texts = ctorText(src, name)?.let { splitTop(it) } ?: emptyList()
-        fun textOf(pn: String) = texts.firstOrNull { Regex("""(?:\bva[lr]\s+)?\b$pn\s*:""").containsMatchIn(it) }
-        fun key(pn: String) = textOf(pn)?.let { SERIAL_NAME.find(it)?.groupValues?.get(1) } ?: pn
-        fun default(pn: String): String? = textOf(pn)?.let { t -> var d = 0; var at = -1
-            for ((i, ch) in t.withIndex()) { when (ch) { '(', '<', '[', '{' -> d++; ')', '>', ']', '}' -> d--; '=' -> if (d == 0 && at < 0) at = i } }
-            if (at < 0) null else t.substring(at + 1).trim() }
-        val defaults = ps.map { default(it.name) }
-        // A default may use the parameters before it: they are locals of the same names.
-        val used = ps.indices.filter { i -> defaults.any { d -> d != null && Regex("""\b${ps[i].name}\b""").containsMatchIn(d) } }.toSet()
-        val encs = ps.indices.joinToString("") { i ->
-            val p = ps[i]; val put = "kxB.put(\"${key(p.name)}\", ${enc(p.type, "value." + p.name)}); "
-            (if (i in used) "val ${p.name}: ${ty(p.type)} = value.${p.name}; " else "") +
-                (defaults[i]?.let { "val kxD$i: ${ty(p.type)} = $it; if (value.${p.name} != kxD$i) $put" } ?: put) }
-        // Decoded into locals first: a throwing decoder inside a constructor argument list would leak the
-        // already evaluated arguments. A missing key takes the property's default.
-        fun local(i: Int) = if (i in used) ps[i].name else "kxP$i"
-        val decs = ps.indices.joinToString("") { i ->
-            val p = ps[i]; val k = key(p.name); val d = defaults[i]; val v = dec(p.type, "kxO.get(\"$k\")", k)
-            "val ${local(i)}: ${ty(p.type)} = " + (if (d == null) "$v; " else "if (kxO.get(\"$k\") == null) ($d) else $v; ") }
-        val known = if (ps.isEmpty()) "throw kxUnknownKey(k)" else "if (" + ps.joinToString(" && ") { "k != \"${key(it.name)}\"" } + ") throw kxUnknownKey(k)"
-        val made = if (byName.getValue(name).groupValues[3] == "object") name else "$name(${ps.indices.joinToString(", ") { local(it) }})"
-        serializer(name, "val kxB = JsonObjectBuilder(); ${encs}return kxB.build()",
-            "val kxO = kxObj(element, \"$name\"); for (k in kxO.keys) { $known }; ${decs}return $made")
-    }
-    return rewriteSerializerRefs(toks, names.toSet()) to gen.toString()
-}
-
-/**
- * `X.serializer()` -> `X_kxSerializer`; `decodeFromString<X>(` / `encodeToString<X>(` -> `...(X_kxSerializer, `.
- * `X` may be qualified (`Outer.X`): nested classes are known by their simple names.
- */
-private fun rewriteSerializerRefs(toks: List<Tok>, names: Set<String>): List<Tok> {
-    fun op(i: Int, s: String) = i < toks.size && toks[i].k == K.OP && toks[i].s == s
-    fun id(i: Int, s: String) = i < toks.size && toks[i].k == K.ID && toks[i].s == s
-    /** The index of the last name of the class reference `A.B.X` at [i], or -1 if it is not one of [names]. */
-    fun classRef(i: Int): Int {
-        if (i >= toks.size || toks[i].k != K.ID) return -1
-        var j = i
-        while (op(j + 1, ".") && j + 2 < toks.size && toks[j + 2].k == K.ID && toks[j + 2].s != "serializer") j += 2
-        return if (toks[j].s in names) j else -1
-    }
-    val out = ArrayList<Tok>(toks.size)
-    var i = 0
-    while (i < toks.size) {
-        val t = toks[i]
-        val c = if (i > 0 && (op(i - 1, "::") || op(i - 1, "."))) -1 else classRef(i)
-        if (c >= 0 && op(c + 1, ".") && id(c + 2, "serializer") && op(c + 3, "(") && op(c + 4, ")")) {
-            out.add(Tok(K.ID, "${toks[c].s}_kxSerializer", t.line)); i = c + 5; continue
-        }
-        if ((id(i, "decodeFromString") || id(i, "encodeToString")) && op(i + 1, "<")) {
-            val x = classRef(i + 2)
-            if (x >= 0 && op(x + 1, ">") && op(x + 2, "(")) {
-                val l = toks[x].line
-                out.add(t); out.add(Tok(K.OP, "(", l)); out.add(Tok(K.ID, "${toks[x].s}_kxSerializer", l)); out.add(Tok(K.OP, ",", l))
-                i = x + 3; continue
-            }
-        }
-        out.add(t); i++
-    }
-    return out
-}
-
 /**
  * kotlinx.coroutines on CPS: every suspend function and suspend lambda is an LLVM coroutine (state machine with a
  * heap frame, NativeBackend.genCoroutine); `kxCoSuspend()` is the primitive suspension point, `kxCoStart` /
@@ -457,6 +26,7 @@ val KOTLINX_COROUTINES = """
 open class CancellationException(message: String) : IllegalStateException(message)
 class TimeoutCancellationException(message: String) : CancellationException(message)
 class ClosedReceiveChannelException(message: String) : IllegalStateException(message)
+enum class CoroutineStart { DEFAULT, LAZY, UNDISPATCHED }
 object KxSched {
     // For selectUnbiased: a linear congruential generator with a fixed seed, so runs are repeatable like the clock.
     var seed = 1L
@@ -494,6 +64,12 @@ object KxSched {
         }
         ready[(readyHead + readySize) and (ready.size - 1)] = j
         readySize++
+    }
+    fun begin(j: Job, start: CoroutineStart) {
+        if (start == CoroutineStart.LAZY) j.lazy = true
+        // Runs at once, up to its first suspension.
+        else if (start == CoroutineStart.UNDISPATCHED) j.step()
+        else wake(j)
     }
     fun popReady(): Job {
         val j = ready[readyHead]!!
@@ -594,9 +170,9 @@ object KxSched {
         if (liveCount == 0) while (live.size > 0) live.removeAt(live.size - 1)
     }
     fun isReady(j: Job): Boolean = j.queued
-    // Resumes a suspended job so its suspension point can observe a cancellation.
+    // Resumes a suspended job so its suspension point can observe a cancellation; one under NonCancellable goes on waiting.
     fun poke(j: Job) {
-        if (current === j || j.isCompleted) return
+        if (current === j || j.isCompleted || !j.cancelling()) return
         dropTimer(j)
         wake(j)
     }
@@ -641,14 +217,17 @@ object KxSched {
 }
 // Every suspension goes through here: a cancelled job (or one inside a failed scope) resumes with CancellationException.
 suspend fun kxSuspend() {
-    kxCoSuspend()
     val j = KxSched.me()
+    if (j.cancelling()) { KxSched.dropTimer(j); throw CancellationException("Job was cancelled") }
+    kxCoSuspend()
     if (j.cancelling()) throw CancellationException("Job was cancelled")
 }
-open class Job(body0: suspend () -> Unit) {
+open class Job(body0: suspend () -> Unit = {}) : CoroutineContext {
     var body: suspend () -> Unit = body0
     var handle = 0L
     var started = false
+    // Created with CoroutineStart.LAZY and not started yet.
+    var lazy = false
     var running = false
     var isCompleted = false
     var isCancelled = false
@@ -665,11 +244,20 @@ open class Job(body0: suspend () -> Unit) {
     val waiters = ArrayList<Job>()
     // Jobs suspended in a select that waits for this one.
     val selectors = ArrayList<Job>()
-    val isActive: Boolean get() = !isCompleted && !isCancelled
+    // Of `Job()` and `SupervisorJob()`: the coroutines that have this job in their context or in that of their scope.
+    val kids = ArrayList<Job>()
+    var kxSupervisor = false
+    val isActive: Boolean get() = !isCompleted && !isCancelled && !lazy
+    fun start(): Boolean {
+        if (!lazy || isCompleted) return false
+        lazy = false
+        KxSched.wake(this)
+        return true
+    }
     fun cancelling(): Boolean {
-        if (isCancelled) return true
-        for (s in scopes) if (s.failure != null) return true
-        return false
+        var i = scopes.size - 1
+        while (i >= 0) { val s = scopes[i]; if (s.failure != null) return true; if (s.shield) return false; i-- }
+        return isCancelled
     }
     fun step() {
         if (isCompleted || running) return
@@ -698,12 +286,14 @@ open class Job(body0: suspend () -> Unit) {
         isCancelled = true
         val sc = scope
         if (sc != null) for (c in sc.children) c.cancel()
+        for (k in kids) k.cancel()
         if (!started) { finish(); return }
         KxSched.poke(this)
     }
     // The joiner registers once per join (a spurious resume does not add it again) and unregisters when it leaves.
     suspend fun join() {
         val me = KxSched.me()
+        start()
         try {
             while (!isCompleted) {
                 if (me.joinTarget !== this) { waiters.add(me); me.joinTarget = this }
@@ -739,75 +329,107 @@ class Deferred<T>(val compute: suspend () -> T) {
         return kxUnchecked(result)
     }
     fun cancel() { job.cancel() }
+    fun start(): Boolean = job.start()
+    suspend fun join() { job.join() }
 }
-open class CoroutineScope {
+open class CoroutineScope(context: CoroutineContext? = null) {
     val children = ArrayList<Job>()
     var failure: Throwable? = null
     var owner: Job? = null
     // supervisorScope: a failed child does not fail the scope; its exception goes to the handler instead.
     var supervisor = false
+    // withContext(NonCancellable): what happens to the scopes and the job around it does not reach the code in it.
+    var shield = false
     var handler: CoroutineExceptionHandler? = null
+    // `CoroutineScope(context)` is outside the tree of jobs: nothing waits for its coroutines. It ends when it or the
+    // job in its context is cancelled, or when a coroutine fails and that job is no supervisor.
+    val free = context != null
+    var freeJob: Job? = null
+    init {
+        if (context != null) {
+            handler = kxHandlerOf(context)
+            val j = kxJobOf(context)
+            freeJob = j
+            if (j != null) supervisor = j.kxSupervisor
+        }
+    }
+    fun ended(): Boolean { val j = freeJob; return failure != null || j != null && j.isCancelled }
+    // Enters the new job j, whose context has the job own; one that comes too late is cancelled.
+    fun adopt(j: Job, own: Job?) {
+        val of = if (own != null) own else freeJob
+        if (of != null) { kxForgetDone(of.kids); of.kids.add(j) }
+        // A coroutine with a job of its own is not a child: the scope neither waits for it nor cancels it.
+        if (own == null) { if (free) kxForgetDone(children); children.add(j) }
+        if (of != null && of.isCancelled || own == null && free && ended()) j.cancel()
+    }
     suspend fun yield() { kxYield() }
-    val isActive: Boolean get() { val c = KxSched.current; return c == null || !c.cancelling() }
-    fun ensureActive() { val c = KxSched.current; if (c != null && c.cancelling()) throw CancellationException("Job was cancelled") }
+    val isActive: Boolean get() { if (free) return !ended(); val c = KxSched.current; return c == null || !c.cancelling() }
+    fun ensureActive() { val c = KxSched.current; if (if (free) ended() else c != null && c.cancelling()) throw CancellationException("Job was cancelled") }
     // A child failed (or the body threw): the first failure wins; siblings and the scope's body are cancelled.
     fun fail(e: Throwable) {
         if (failure == null) failure = e
         cancelChildren()
+        val j = freeJob
+        if (j != null) j.cancel()
         val o = owner
         if (o != null) KxSched.poke(o)
     }
-    fun launch(context: CoroutineContext = EmptyCoroutineContext, block: suspend CoroutineScope.() -> Unit): Job {
+    fun launch(context: CoroutineContext = EmptyCoroutineContext, start: CoroutineStart = CoroutineStart.DEFAULT, block: suspend CoroutineScope.() -> Unit): Job {
         val child = CoroutineScope()
-        return kxLaunch(child, context) { block(child) }
+        return kxLaunch(child, context, start) { block(child) }
     }
     // Starts body as a child job that runs in the given (new) scope.
-    fun kxLaunch(child: CoroutineScope, context: CoroutineContext, body: suspend () -> Unit): Job {
+    fun kxLaunch(child: CoroutineScope, context: CoroutineContext, start: CoroutineStart, body: suspend () -> Unit): Job {
         val parent = this
         val h = kxHandlerOf(context)
         child.handler = if (h != null) h else handler
         // launch(SupervisorJob()): not a child for failure purposes, its exception goes to the handler.
-        val detached = kxIsSupervisor(context)
+        val own = kxJobOf(context)
         val j = Job {
             kxRunScoped(child, body)
             val f = child.failure
-            if (f != null) { if (detached) kxHandle(child.handler, f) else parent.childFailed(f, child.handler) }
+            if (f != null) { if (own != null) { if (!own.kxSupervisor) own.cancel(); kxHandle(child.handler, f) } else parent.childFailed(f, child.handler) }
         }
         j.scope = child; child.owner = j; j.scopes.add(child)
-        // A detached job is not a child: the scope neither waits for it nor cancels it.
-        if (!detached) children.add(j)
-        KxSched.wake(j)
+        adopt(j, own)
+        if (!j.isCancelled) KxSched.begin(j, start)
         return j
     }
     // A launched child failed: a supervisor hands the exception to the handler, a regular scope fails.
     fun childFailed(e: Throwable, h: CoroutineExceptionHandler?) {
-        if (!supervisor) { fail(e); return }
+        if (!supervisor) { fail(e); if (!free) return }
         kxHandle(h, e)
     }
     // Like launch: the context's handler is inherited by the child scope, and async(SupervisorJob()) is detached
     // (its failure stays in the Deferred, for await, instead of failing this scope).
-    fun <T> async(context: CoroutineContext = EmptyCoroutineContext, block: suspend CoroutineScope.() -> T): Deferred<T> {
+    fun <T> async(context: CoroutineContext = EmptyCoroutineContext, start: CoroutineStart = CoroutineStart.DEFAULT, block: suspend CoroutineScope.() -> T): Deferred<T> {
         val child = CoroutineScope()
         val h = kxHandlerOf(context)
         child.handler = if (h != null) h else handler
-        val detached = kxIsSupervisor(context)
+        val own = kxJobOf(context)
         val parent = this
         val d = Deferred<T> {
             try { val r = block(child); child.joinChildren(); r }
             catch (e: CancellationException) {
                 child.joinChildrenQuiet()
                 val f = child.failure
-                if (f != null) { if (!parent.supervisor && !detached) parent.fail(f); throw f }
+                if (f != null) { parent.asyncFailed(f, own); throw f }
                 throw e
             }
-            catch (e: Throwable) { child.fail(e); child.joinChildrenQuiet(); if (!parent.supervisor && !detached) parent.fail(e); throw e }
+            catch (e: Throwable) { child.fail(e); child.joinChildrenQuiet(); parent.asyncFailed(e, own); throw e }
         }
         d.job.scope = child; child.owner = d.job; d.job.scopes.add(child)
-        if (!detached) children.add(d.job)
-        KxSched.wake(d.job)
+        adopt(d.job, own)
+        if (!d.job.isCancelled) KxSched.begin(d.job, start)
         return d
     }
+    fun asyncFailed(e: Throwable, own: Job?) { if (own != null) { if (!own.kxSupervisor) own.cancel() } else if (!supervisor) fail(e) }
     fun cancelChildren() { for (c in children) c.cancel() }
+    // The scope of a coroutine is cancelled with it; a nested one (coroutineScope, withContext) ends alone, by throwing.
+    fun cancel() {
+        val o = owner
+        if (o != null && o.scope === this) o.cancel() else fail(CancellationException("Scope was cancelled"))
+    }
     suspend fun joinChildren() {
         var i = 0
         while (i < children.size) { children[i].join(); i++ }
@@ -879,8 +501,10 @@ suspend fun <T> supervisorScope(block: suspend CoroutineScope.() -> T): T {
     return r[0]
 }
 class CoroutineExceptionHandler(val handler: (CoroutineContext, Throwable) -> Unit) : CoroutineContext
-class KxSupervisorJob : CoroutineContext
-fun SupervisorJob(): CoroutineContext = KxSupervisorJob()
+data class CoroutineName(val name: String) : CoroutineContext
+fun SupervisorJob(): Job { val j = Job(); j.kxSupervisor = true; return j }
+fun MainScope(): CoroutineScope = CoroutineScope(SupervisorJob())
+fun kxForgetDone(jobs: ArrayList<Job>) { while (jobs.size > 0 && jobs[jobs.size - 1].isCompleted) jobs.removeAt(jobs.size - 1) }
 class KxCtx(val a: CoroutineContext, val b: CoroutineContext) : CoroutineContext
 operator fun CoroutineContext.plus(other: CoroutineContext): CoroutineContext = KxCtx(this, other)
 fun kxHandlerOf(c: CoroutineContext): CoroutineExceptionHandler? {
@@ -889,11 +513,13 @@ fun kxHandlerOf(c: CoroutineContext): CoroutineExceptionHandler? {
     return null
 }
 fun kxHandle(h: CoroutineExceptionHandler?, e: Throwable) { if (h != null) h.handler(EmptyCoroutineContext, e) }
-fun kxIsSupervisor(c: CoroutineContext): Boolean {
-    if (c is KxSupervisorJob) return true
-    if (c is KxCtx) return kxIsSupervisor(c.a) || kxIsSupervisor(c.b)
-    return false
+fun kxJobOf(c: CoroutineContext): Job? {
+    if (c is Job) return c
+    if (c is KxCtx) { val r = kxJobOf(c.b); if (r != null) return r; return kxJobOf(c.a) }
+    return null
 }
+object NonCancellable : CoroutineContext
+fun kxIsNonCancellable(c: CoroutineContext): Boolean = c === NonCancellable || c is KxCtx && (kxIsNonCancellable(c.a) || kxIsNonCancellable(c.b))
 suspend fun kxYield() { KxSched.wake(KxSched.me()); kxSuspend() }
 suspend fun yield() { kxYield() }
 suspend fun delay(ms: Long) {
@@ -908,6 +534,7 @@ suspend fun delay(ms: Long) {
     KxSched.dropTimer(j)
 }
 fun currentTimeVirtual(): Long = KxSched.now
+suspend fun Job.cancelAndJoin() { cancel(); join() }
 suspend fun joinAll(jobs: List<Job>) { for (j in jobs) j.join() }
 suspend fun <T> awaitAll(ds: List<Deferred<T>>): List<T> { val r = ArrayList<T>(); for (d in ds) r.add(d.await()); return r }
 suspend fun List<Job>.joinAll() { for (j in this) j.join() }
@@ -1131,7 +758,7 @@ class ProducerScope<T>(val channel: Channel<T>) : CoroutineScope(), SendChannel<
 fun <T> CoroutineScope.produce(context: CoroutineContext = EmptyCoroutineContext, capacity: Int = 0, block: suspend ProducerScope<T>.() -> Unit): ReceiveChannel<T> {
     val ch = Channel<T>(capacity)
     val p = ProducerScope<T>(ch)
-    ch.producer = kxLaunch(p, context) {
+    ch.producer = kxLaunch(p, context, CoroutineStart.DEFAULT) {
         try { block(p); p.joinChildren(); ch.close() }
         catch (e: Throwable) { val f = p.failure; ch.close(if (f != null) f else e); throw e }
     }
@@ -1310,11 +937,11 @@ fun <T, R> Flow<T>.flatMapLatest(f: suspend (T) -> Flow<R>): Flow<R> {
     }
 }
 // Pairs elements by position; the result ends, and the longer flow is cancelled, when the shorter one ends.
-fun <A, B, R> Flow<A>.zip(other: Flow<B>, f: suspend (A, B) -> R): Flow<R> {
+fun <XA, XB, R> Flow<XA>.zip(other: Flow<XB>, f: suspend (XA, XB) -> R): Flow<R> {
     val src = this
     return Flow<R> { out ->
         coroutineScope {
-            val second = produce<B> { other.collect { send(it) } }
+            val second = produce<XB> { other.collect { send(it) } }
             val it2 = second.iterator()
             val tag = KxTag()
             try { src.collect { a -> if (!it2.hasNext()) throw KxFlowAbort(tag); out.emit(f(a, it2.next())) } }
@@ -1324,14 +951,14 @@ fun <A, B, R> Flow<A>.zip(other: Flow<B>, f: suspend (A, B) -> R): Flow<R> {
     }
 }
 // Emits for every new element of either flow, with the latest element of the other, once both have one.
-fun <A, B, R> Flow<A>.combine(other: Flow<B>, f: suspend (A, B) -> R): Flow<R> {
+fun <XA, XB, R> Flow<XA>.combine(other: Flow<XB>, f: suspend (XA, XB) -> R): Flow<R> {
     val src = this
     return Flow<R> { out ->
         coroutineScope {
-            val lastA = ArrayList<A>()
-            val lastB = ArrayList<B>()
-            val newA = ArrayList<A>()
-            val newB = ArrayList<B>()
+            val lastA = ArrayList<XA>()
+            val lastB = ArrayList<XB>()
+            val newA = ArrayList<XA>()
+            val newB = ArrayList<XB>()
             val changes = produce<Int>(capacity = 2) {
                 launch { src.collect { newA.add(it); send(0); yield() } }
                 launch { other.collect { newB.add(it); send(1); yield() } }
@@ -1355,6 +982,7 @@ fun <A, B, R> Flow<A>.combine(other: Flow<B>, f: suspend (A, B) -> R): Flow<R> {
         }
     }
 }
+suspend fun <T> ReceiveChannel<T>.toList(): List<T> { val out = ArrayList<T>(); consumeEach { out.add(it) }; return out }
 fun <T> ReceiveChannel<T>.receiveAsFlow(): Flow<T> { val ch = this; return Flow<T> { out -> ch.kxEach { out.emit(it) } } }
 // ---- withTimeout / withContext / Dispatchers (single-threaded: dispatchers only name the context) ----
 object Dispatchers {
@@ -1368,6 +996,7 @@ suspend fun <T> withContext(context: CoroutineContext, block: suspend CoroutineS
     val s = CoroutineScope()
     s.owner = j
     if (j.scopes.size > 0) s.handler = j.scopes[j.scopes.size - 1].handler
+    s.shield = kxIsNonCancellable(context)
     j.scopes.add(s)
     val r = ArrayList<T>()
     var err: Throwable? = null
@@ -1414,11 +1043,11 @@ class KcLambdaContinuation<T>(override val context: CoroutineContext, val f: (Re
 }
 fun <T> Continuation(context: CoroutineContext, resumeWith: (Result<T>) -> Unit): Continuation<T> = KcLambdaContinuation<T>(context, resumeWith)
 // `c as Continuation<B>` for a `Continuation<A>` (unchecked in Kotlin): resumes c with the value cast back to A.
-class KcCastCont<A, B>(val c: Continuation<A>) : Continuation<B> {
+class KcCastCont<XA, XB>(val c: Continuation<XA>) : Continuation<XB> {
     override val context: CoroutineContext get() = c.context
-    override fun resumeWith(result: Result<B>) {
+    override fun resumeWith(result: Result<XB>) {
         val e = result.exceptionOrNull()
-        if (e != null) c.resumeWith(Result.failure<A>(e)) else c.resumeWith(Result.success<A>(result.getOrNull() as A))
+        if (e != null) c.resumeWith(Result.failure<XA>(e)) else c.resumeWith(Result.success<XA>(result.getOrNull() as XA))
     }
 }
 fun <T> Continuation<T>.resume(value: T) { resumeWith(Result.success(value)) }
@@ -1495,12 +1124,19 @@ fun <R, T> (suspend R.() -> T).createCoroutine(receiver: R, completion: Continua
 }
 """
 
-/** Flow operators beyond the core ones above, and `StateFlow`: only for programs that import `kotlinx.coroutines.flow`. */
+/** Flow operators beyond the core ones above, `SharedFlow` and `StateFlow`: only for programs that import `kotlinx.coroutines.flow`. */
 val FLOW_USE = Regex("""\bkotlinx\.coroutines\.flow\b""")
 val KOTLINX_FLOW = """
-suspend fun Job.cancelAndJoin() { cancel(); join() }
 fun <T> emptyFlow(): Flow<T> = Flow<T> { }
 fun <T> channelFlow(block: suspend ProducerScope<T>.() -> Unit): Flow<T> = Flow<T> { out -> coroutineScope { produce<T>(block = block).consumeEach { out.emit(it) } } }
+fun <T> ReceiveChannel<T>.consumeAsFlow(): Flow<T> {
+    val ch = this; var used = false
+    return Flow<T> { out ->
+        if (used) throw IllegalStateException("ReceiveChannel.consumeAsFlow can be collected just once")
+        used = true
+        ch.consumeEach { out.emit(it) }
+    }
+}
 suspend fun <T> FlowCollector<T>.emitAll(flow: Flow<T>) { flow.collect { emit(it) } }
 fun <T> Flow<T>.launchIn(scope: CoroutineScope): Job { val src = this; return scope.launch { src.collect { } } }
 // Handles what the flow above it throws: not what the collector below throws, nor the cancellation of the job itself.
@@ -1578,27 +1214,234 @@ suspend fun <T> Flow<T>.single(): T {
     if (r.size == 0) throw NoSuchElementException("Flow is empty")
     return r[0]
 }
-// ---- StateFlow: a value and the collectors waiting for another one ----
-class KxState<T>(var value: T) {
-    val waiting = ArrayList<Job>()
-    fun put(x: T) { if (x != value) { value = x; KxSched.wakeAll(waiting) } }
-    // A slow collector sees the latest value only, and never the same one twice in a row.
-    suspend fun follow(out: FlowCollector<T>) {
-        val seen = ArrayList<T>()
-        val me = KxSched.me()
-        while (true) {
-            val x = value
-            if (seen.size == 0) { seen.add(x); out.emit(x) }
-            else if (seen[0] != x) { seen[0] = x; out.emit(x) }
-            else { waiting.add(me); try { kxSuspend() } finally { kxForget(waiting, me) } }
+fun <XA, XB, R> combine(flow: Flow<XA>, flow2: Flow<XB>, transform: suspend (XA, XB) -> R): Flow<R> = flow.combine(flow2, transform)
+fun <XA, XB, XC, R> combine(flow: Flow<XA>, flow2: Flow<XB>, flow3: Flow<XC>, transform: suspend (XA, XB, XC) -> R): Flow<R> =
+    flow.combine(flow2) { a, b -> KxBoth<XA, XB>(a, b) }.combine(flow3) { p, c -> transform(p.a, p.b, c) }
+class KxBoth<XA, XB>(val a: XA, val b: XB)
+// Emits an element once the flow was quiet for the timeout; the last element does not wait when the flow ends.
+fun <T> Flow<T>.debounce(timeoutMillis: Long): Flow<T> {
+    if (timeoutMillis < 0L) throw IllegalArgumentException("Debounce timeout should not be negative")
+    return kxDebounce { timeoutMillis }
+}
+fun <T> Flow<T>.kxp_debounce(timeoutMillis: (T) -> Long): Flow<T> = kxDebounce { x ->
+    val ms = timeoutMillis(x)
+    if (ms < 0L) throw IllegalArgumentException("Debounce timeout should not be negative")
+    ms
+}
+fun <T> Flow<T>.kxDebounce(timeout: (T) -> Long): Flow<T> {
+    val src = this
+    return Flow<T> { out ->
+        coroutineScope {
+            val values = produce<T> { src.collect { send(it) } }
+            val last = ArrayList<T>()
+            var open = true
+            while (open) {
+                val ms = if (last.size > 0) timeout(last[0]) else 0L
+                if (last.size > 0 && ms == 0L) out.emit(last.removeAt(0))
+                select<Unit> {
+                    if (last.size > 0) onTimeout(ms) { out.emit(last.removeAt(0)) }
+                    values.onReceiveCatching { r ->
+                        if (r.isSuccess) { last.clear(); last.add(r.getOrThrow()) }
+                        else {
+                            val c = r.exceptionOrNull()
+                            if (c != null) throw c
+                            if (last.size > 0) out.emit(last.removeAt(0))
+                            open = false
+                        }
+                    }
+                }
+            }
         }
     }
 }
-open class StateFlow<T>(val kxState: KxState<T>) : Flow<T>({ out: FlowCollector<T> -> kxState.follow(out) }) { open val value: T get() = kxState.value }
+// Emits the latest element of every period that brought one; what came after the last tick is lost, as in kotlinx.coroutines.
+fun <T> Flow<T>.sample(periodMillis: Long): Flow<T> {
+    if (periodMillis <= 0L) throw IllegalArgumentException("Sample period should be positive")
+    val src = this
+    return Flow<T> { out ->
+        coroutineScope {
+            val values = produce<T>(capacity = -1) { src.collect { send(it) } }
+            val ticks = produce<Int> { while (true) { delay(periodMillis); send(0) } }
+            val last = ArrayList<T>()
+            var open = true
+            while (open) {
+                select<Unit> {
+                    values.onReceiveCatching { r ->
+                        if (r.isSuccess) { last.clear(); last.add(r.getOrThrow()) }
+                        else {
+                            val c = r.exceptionOrNull()
+                            if (c != null) throw c
+                            ticks.cancel()
+                            open = false
+                        }
+                    }
+                    ticks.onReceive { if (last.size > 0) out.emit(last.removeAt(0)) }
+                }
+            }
+        }
+    }
+}
+// ---- SharedFlow: a log of elements, and for each collector the index of the one it takes next ----
+enum class BufferOverflow { SUSPEND, DROP_OLDEST, DROP_LATEST }
+// emitter: the coroutine whose emit() waits until there is room for the element (null: the element is in the buffer).
+class KxShared<T>(val value: T, var emitter: Job?)
+class KxSubscriber(val job: Job, var next: Long) { var waits = false }
+class KxSharedLog<T>(val replay: Int, val capacity: Int, val overflow: BufferOverflow) {
+    // The elements from index head on: first the buffered ones, up to end, then those of waiting emitters.
+    val log = ArrayList<KxShared<T>>()
+    var head = 0L
+    var end = 0L
+    // Where a new collector starts.
+    var replayFrom = 0L
+    val subscribers = ArrayList<KxSubscriber>()
+    val count = KxState<Int>(0)
+    private fun slowest(): Long {
+        var m = -1L
+        for (s in subscribers) if (m < 0L || s.next < m) m = s.next
+        return m
+    }
+    private fun canTake(s: KxSubscriber): Boolean = s.next < end || (capacity == 0 && s.next == end && head + log.size > end)
+    // Brings the log up to date after an emission or a step of a collector: takes in the elements of waiting emitters
+    // there is room for, drops what nobody will read, and resumes the coroutines this concerns.
+    private fun settle() {
+        while (head + log.size > end) {
+            val low = slowest()
+            // Without a buffer an emitter waits until every collector took its element.
+            if (low >= 0L && low <= end && end - low >= capacity) break
+            val x = log[(end - head).toInt()]
+            val e = x.emitter
+            x.emitter = null
+            end++
+            if (e != null) KxSched.wake(e)
+        }
+        if (end - replay > replayFrom) replayFrom = end - replay
+        val low = slowest()
+        val keep = if (low >= 0L && low < replayFrom) low else replayFrom
+        while (head < keep && log.size > 0) { log.removeAt(0); head++ }
+        for (s in subscribers) if (s.waits && canTake(s)) { s.waits = false; KxSched.wake(s.job) }
+    }
+    fun offer(x: T): Boolean {
+        val low = slowest()
+        if (low >= 0L && end - low >= capacity) {
+            if (overflow == BufferOverflow.SUSPEND) return false
+            if (overflow == BufferOverflow.DROP_LATEST) return true
+            for (s in subscribers) if (s.next <= end - capacity) s.next = end - capacity + 1
+        }
+        log.add(KxShared<T>(x, null))
+        end++
+        settle()
+        return true
+    }
+    suspend fun put(x: T) {
+        if (offer(x)) return
+        val item = KxShared<T>(x, KxSched.me())
+        log.add(item)
+        settle()
+        try { while (item.emitter != null) kxSuspend() }
+        finally { if (item.emitter != null) withdraw(item) }
+    }
+    // The emitter was cancelled: collectors that did not take its element yet do not get it.
+    private fun withdraw(item: KxShared<T>) {
+        var i = 0
+        while (log[i] !== item) i++
+        log.removeAt(i)
+        for (s in subscribers) if (s.next > head + i) s.next--
+        settle()
+    }
+    suspend fun follow(out: FlowCollector<T>, subscribed: suspend (FlowCollector<T>) -> Unit) {
+        val me = KxSched.me()
+        val s = KxSubscriber(me, replayFrom)
+        subscribers.add(s)
+        count.put(subscribers.size)
+        try {
+            subscribed(out)
+            while (true) {
+                while (!canTake(s)) { s.waits = true; kxSuspend() }
+                if (me.cancelling()) throw CancellationException("Job was cancelled")
+                val x = log[(s.next - head).toInt()].value
+                s.next++
+                settle()
+                out.emit(x)
+            }
+        } finally {
+            var i = subscribers.size - 1
+            while (i >= 0) { if (subscribers[i] === s) subscribers.removeAt(i); i-- }
+            count.put(subscribers.size)
+            settle()
+        }
+    }
+    fun cache(): List<T> { val r = ArrayList<T>(); var i = replayFrom; while (i < end) { r.add(log[(i - head).toInt()].value); i++ }; return r }
+    fun forget() { replayFrom = end; settle() }
+}
+abstract class SharedFlow<T>(run: suspend (FlowCollector<T>) -> Unit) : Flow<T>(run) {
+    abstract val replayCache: List<T>
+    // Collects like the flow itself, with an action between the subscription and the first element.
+    abstract suspend fun kxFollow(out: FlowCollector<T>, subscribed: suspend (FlowCollector<T>) -> Unit)
+}
+class KxSubscribing<T>(val src: SharedFlow<T>, val action: suspend (FlowCollector<T>) -> Unit) : SharedFlow<T>({ out: FlowCollector<T> -> src.kxFollow(out, action) }) {
+    override val replayCache: List<T> get() = src.replayCache
+    override suspend fun kxFollow(out: FlowCollector<T>, subscribed: suspend (FlowCollector<T>) -> Unit) { src.kxFollow(out) { subscribed(it); action(it) } }
+}
+fun <T> SharedFlow<T>.onSubscription(action: suspend FlowCollector<T>.() -> Unit): SharedFlow<T> = KxSubscribing<T>(this) { out -> action(out) }
+open class KxSharedFlow<T>(val kxLog: KxSharedLog<T>) : SharedFlow<T>({ out: FlowCollector<T> -> kxLog.follow(out) { } }) {
+    override val replayCache: List<T> get() = kxLog.cache()
+    override suspend fun kxFollow(out: FlowCollector<T>, subscribed: suspend (FlowCollector<T>) -> Unit) { kxLog.follow(out, subscribed) }
+}
+fun <T> kxSharedLog(replay: Int, extra: Int, overflow: BufferOverflow): KxSharedLog<T> {
+    if (replay < 0) throw IllegalArgumentException("replay cannot be negative, but was " + replay)
+    if (extra < 0) throw IllegalArgumentException("extraBufferCapacity cannot be negative, but was " + extra)
+    if (replay == 0 && extra == 0 && overflow != BufferOverflow.SUSPEND) throw IllegalArgumentException("replay or extraBufferCapacity must be positive with non-default onBufferOverflow strategy " + overflow)
+    val total = replay + extra
+    return KxSharedLog<T>(replay, if (total < 0) 2147483647 else total, overflow)
+}
+class MutableSharedFlow<T>(replay: Int = 0, extraBufferCapacity: Int = 0, onBufferOverflow: BufferOverflow = BufferOverflow.SUSPEND) : KxSharedFlow<T>(kxSharedLog<T>(replay, extraBufferCapacity, onBufferOverflow)) {
+    val subscriptionCount: StateFlow<Int> get() = StateFlow<Int>(kxLog.count)
+    suspend fun emit(value: T) { kxLog.put(value) }
+    fun tryEmit(value: T): Boolean = kxLog.offer(value)
+    fun resetReplayCache() { kxLog.forget() }
+    fun asSharedFlow(): SharedFlow<T> = this
+}
+// ---- StateFlow: a value and the collectors waiting for another one ----
+class KxState<T>(var value: T) {
+    val waiting = ArrayList<Job>()
+    // The number of collectors, for those who ask for it: itself a state, so made on demand.
+    var collectors = 0
+    var count: KxState<Int>? = null
+    fun put(x: T) { if (x != value) { value = x; KxSched.wakeAll(waiting) } }
+    private fun add(n: Int) { collectors += n; val c = count; if (c != null) c.put(collectors) }
+    fun counted(): KxState<Int> {
+        val c = count
+        if (c != null) return c
+        val made = KxState<Int>(collectors)
+        count = made
+        return made
+    }
+    // A slow collector sees the latest value only, and never the same one twice in a row.
+    suspend fun follow(out: FlowCollector<T>, subscribed: suspend (FlowCollector<T>) -> Unit) {
+        val seen = ArrayList<T>()
+        val me = KxSched.me()
+        add(1)
+        try {
+            subscribed(out)
+            while (true) {
+                val x = value
+                if (seen.size == 0) { seen.add(x); out.emit(x) }
+                else if (seen[0] != x) { seen[0] = x; out.emit(x) }
+                else { waiting.add(me); try { kxSuspend() } finally { kxForget(waiting, me) } }
+            }
+        } finally { add(-1) }
+    }
+}
+open class StateFlow<T>(val kxState: KxState<T>) : SharedFlow<T>({ out: FlowCollector<T> -> kxState.follow(out) { } }) {
+    open val value: T get() = kxState.value
+    override val replayCache: List<T> get() { val r = ArrayList<T>(); r.add(kxState.value); return r }
+    override suspend fun kxFollow(out: FlowCollector<T>, subscribed: suspend (FlowCollector<T>) -> Unit) { kxState.follow(out, subscribed) }
+}
 class MutableStateFlow<T>(initial: T) : StateFlow<T>(KxState<T>(initial)) {
     override var value: T
         get() = kxState.value
         set(x) { kxState.put(x) }
+    val subscriptionCount: StateFlow<Int> get() = StateFlow<Int>(kxState.counted())
     fun compareAndSet(expect: T, update: T): Boolean { if (kxState.value != expect) return false; kxState.put(update); return true }
     suspend fun emit(value: T) { kxState.put(value) }
     fun tryEmit(value: T): Boolean { kxState.put(value); return true }
@@ -1606,6 +1449,69 @@ class MutableStateFlow<T>(initial: T) : StateFlow<T>(KxState<T>(initial)) {
     fun updateAndGet(function: (T) -> T): T { kxState.put(function(kxState.value)); return kxState.value }
     fun getAndUpdate(function: (T) -> T): T { val old = kxState.value; kxState.put(function(old)); return old }
     fun asStateFlow(): StateFlow<T> = this
+}
+// ---- shareIn, stateIn: one collector of a cold flow serves many ----
+class SharingStarted(val kind: Int, val stopTimeout: Long, val replayExpiration: Long) {
+    companion object {
+        val Eagerly = SharingStarted(0, 0L, 0L)
+        val Lazily = SharingStarted(1, 0L, 0L)
+        fun WhileSubscribed(stopTimeoutMillis: Long = 0L, replayExpirationMillis: Long = 9223372036854775807L): SharingStarted {
+            if (stopTimeoutMillis < 0L) throw IllegalArgumentException("stopTimeout(" + stopTimeoutMillis + " ms) cannot be negative")
+            if (replayExpirationMillis < 0L) throw IllegalArgumentException("replayExpiration(" + replayExpirationMillis + " ms) cannot be negative")
+            return SharingStarted(2, stopTimeoutMillis, replayExpirationMillis)
+        }
+    }
+}
+// Runs collect while the policy wants it; reset is for the end of the replay expiration.
+suspend fun SharingStarted.kxShare(count: KxState<Int>, collect: suspend () -> Unit, reset: () -> Unit) {
+    val policy = this
+    val subscribers = StateFlow<Int>(count)
+    if (policy.kind == 1) subscribers.filter { it > 0 }.first()
+    if (policy.kind < 2) { collect(); return }
+    coroutineScope {
+        var job: Job? = null
+        var stopping: Job? = null
+        subscribers.map { it > 0 }.dropWhile { !it }.distinctUntilChanged().collectLatest { on ->
+            // A collector that came back within the timeout finds the upstream still running.
+            if (on) {
+                val old = stopping
+                if (old != null) old.join()
+                if (job == null) job = launch { collect() }
+            } else {
+                delay(policy.stopTimeout)
+                val old = job
+                job = null
+                stopping = old
+                if (old != null) old.cancelAndJoin()
+                if (policy.replayExpiration < 9223372036854775807L) { delay(policy.replayExpiration); reset() }
+            }
+        }
+    }
+}
+fun <T> Flow<T>.shareIn(scope: CoroutineScope, started: SharingStarted, replay: Int = 0): SharedFlow<T> {
+    val src = this
+    val shared = MutableSharedFlow<T>(replay, if (replay < 64) 64 - replay else 0)
+    scope.launch { started.kxShare(shared.kxLog.count, { src.collect { shared.emit(it) } }, { shared.resetReplayCache() }) }
+    return shared
+}
+fun <T> Flow<T>.stateIn(scope: CoroutineScope, started: SharingStarted, initialValue: T): StateFlow<T> {
+    val src = this
+    val state = KxState<T>(initialValue)
+    scope.launch { started.kxShare(state.counted(), { src.collect { state.put(it) } }, { state.put(initialValue) }) }
+    return StateFlow<T>(state)
+}
+// Waits for the first element, which is the initial value.
+suspend fun <T> Flow<T>.kxa1_stateIn(scope: CoroutineScope): StateFlow<T> {
+    val src = this
+    val made = ArrayList<KxState<T>>()
+    val ready = Channel<Int>(1)
+    scope.launch {
+        try { src.collect { if (made.size == 0) { made.add(KxState<T>(it)); ready.send(0) } else made[0].put(it) } }
+        catch (e: Throwable) { ready.close(e); throw e }
+        ready.close(NoSuchElementException("Expected at least one element"))
+    }
+    ready.receive()
+    return StateFlow<T>(made[0])
 }
 """
 

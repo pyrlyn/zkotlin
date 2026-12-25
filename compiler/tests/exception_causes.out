@@ -1,0 +1,12 @@
+AppError(app) <- IllegalStateException(root) <- .
+AppError(alone) <- .
+Plain(null) <- .
+Coded(coded) <- .
+Named(named) <- IllegalStateException(root) <- .
+IllegalArgumentException(bad) <- IllegalStateException(root) <- .
+RuntimeException(null) <- .
+Exception(e) <- AppError(in) <- IllegalStateException(root) <- .
+RuntimeException(java.lang.IllegalStateException: root) <- IllegalStateException(root) <- .
+Wrapped(java.lang.IllegalStateException: root) <- IllegalStateException(root) <- .
+true
+Error(err) <- IllegalStateException(root) <- .

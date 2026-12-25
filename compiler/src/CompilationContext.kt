@@ -14,12 +14,17 @@ class CompilationContext {
     val overloads = HashMap<String, List<FunD>>()
     /** Source names of the methods that have overloads (renameMethodOverloads). */
     val methodOverloads = HashSet<String>()
-    val refLambdas = HashMap<UnE, LambdaE>()
-    val refSetters = HashMap<UnE, LambdaE>()
+    /** By reference and parameter types, which differ between the instances of a generic function. */
+    val refLambdas = HashMap<Pair<UnE, String>, LambdaE>()
+    val refSetters = HashMap<Pair<UnE, String>, LambdaE>()
+    /** Body of a lambda with a set or an array as its value -> the body that makes a list of it. */
+    val listBodies = HashMap<Block, Block>()
     val recvCaps = HashMap<Block, Block>()
     val thisCaps = HashMap<Block, Block>()
     val suspConvLambdas = HashMap<String, LambdaE>()
     val recvLambdas = HashMap<Block, Block>()
+    /** Body of a receiver lambda and the class of its receiver -> the body that finds the members of that class in it. */
+    val ownReceiverNames = HashMap<Pair<Block, String>, Block>()
     val typeParamBounds = HashMap<String, TypeRef>()
     val unboundedTypeParams = HashSet<String>()
     val recvLocalClasses = HashMap<String, String>()
@@ -27,6 +32,8 @@ class CompilationContext {
     val recvCapTypes = HashMap<String, TypeRef>()
     val liftedLocals = HashSet<String>()
     val nestedClasses = HashMap<String, String>()
+    /** Names that [uniqueNestedNames] gave to nested classes -> the names that the program wrote. */
+    val uniqueNested = HashMap<String, String>()
     val ctxRecvFnTypes = ArrayList<Pair<List<TypeRef>, Int>>()
     val recvCallNames = HashMap<CallE, NameE>()
     /** The lambda of each `filterIsInstance<R>()` call: one per call, as a lambda class is found by its block. */
@@ -56,6 +63,7 @@ class CompilationContext {
     val nonLocalCalls = HashMap<Pair<Block, Ty>, E>()
     /** Calls of `Result` functions lowered to blocks, see [resultCall]. */
     val resultCalls = HashMap<CallE, Block>()
+    val subListCalls = HashMap<CallE, CallE>()
     /** Lambdas compiled to classes, by class name. */
     val lambdaBlocks = HashMap<String, Block>()
     /** Lambdas passed to plain (inline) functions that call suspend functions, found by earlier passes (SuspendingLambdas.kt). */

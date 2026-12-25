@@ -114,6 +114,11 @@ These are always on; none of them has a flag.
   Kotlin's UTF-16 formula; ordering (`<` on strings) does not. See
   [ARCHITECTURE.md](../compiler/docs/ARCHITECTURE.md).
 - **Shifts** on `UInt` and `ULong` are unsigned and keep 32 or 64 bits. The shift count is masked to 31 or 63 bits.
+- **Views of collections** are copies: `keys`, `values` and `entries` of a map, `subList` and `asReversed` of a list
+  do not follow later changes of the collection. A change written directly on the view (`m.keys.remove(k)`,
+  `m.values.removeAll { }`, `xs.subList(0, 2).clear()`) changes the collection itself; a change through a variable
+  that holds a view is a compile error. `MutableIterator.remove()` and `MutableEntry.setValue()` change the
+  collection.
 - **`suspend fun main`** may sit after `;` on the same line as another declaration. It runs inside `runBlocking`.
 
 ## Exit codes
