@@ -1941,7 +1941,7 @@ class NativeBackend(internal val prog: Program, internal val genericClasses: Map
     internal fun genExpr(e: E): Val {
         if (e.line != 0) line = e.line
         return when (e) {
-            is IntL -> when {
+            is IntL -> expectedTails.lastOrNull { it.first === e }?.second.takeIf { !e.unsigned && (it == Ty.I64 || it == Ty.I8) }?.let { Val("${e.v}", it) } ?: when {
                 e.unsigned -> if (e.long || e.v !in 0L..0xFFFF_FFFFL) Val("${e.v}", Ty.U64) else Val("${e.v.toInt()}", Ty.U32)
                 e.long || e.v !in Int.MIN_VALUE..Int.MAX_VALUE -> Val("${e.v}", Ty.I64)
                 else -> Val("${e.v}", Ty.I32)
@@ -4804,15 +4804,21 @@ class NativeBackend(internal val prog: Program, internal val genericClasses: Map
     internal val expected = ArrayList<Pair<CallE, Ty>>()
     /** The same for lambdas in result position (`{ a -> { b -> a - b } }`): they take their parameter types from it. */
     internal val expectedLambdas = ArrayList<Pair<LambdaE, Ty>>()
+    /** The same for integer literals (`if (c) 1 else f()` of type `Long`) and for `?:`, whose sides may have different types. */
+    private val expectedTails = ArrayList<Pair<E, Ty>>()
 
     internal fun <R> withExpected(a: E, t: Ty, f: () -> R): R {
-        val tails = ArrayList<CallE>(); val lambdas = expectedLambdas.size
+        val tails = ArrayList<CallE>(); val lambdas = expectedLambdas.size; val others = expectedTails.size
         fun collect(x: E?) {
             when (x) {
                 is CallE -> tails.add(x)
                 is LambdaE -> expectedLambdas.add(x to t)
+                is IntL -> if (x !== a) expectedTails.add(x to ((t as? Ty.NBox)?.inner ?: t))
+                is UnE -> if (x.op == UnOp.NEG && x.e is IntL && t != Ty.I8) collect(x.e)
+                is BinE -> if (x.op == BinOp.ELVIS) { expectedTails.add(x to t); collect(x.r) }
                 is IfE -> { collect((x.th.stmts.lastOrNull() as? ExprS)?.e); collect((x.el?.stmts?.lastOrNull() as? ExprS)?.e) }
                 is WhenE -> x.branches.forEach { collect((it.body.stmts.lastOrNull() as? ExprS)?.e) }
+                is TryE -> (listOf(x.body) + x.catches.map { it.body }).forEach { collect((it.stmts.lastOrNull() as? ExprS)?.e) }
                 else -> {}
             }
         }
@@ -4822,6 +4828,7 @@ class NativeBackend(internal val prog: Program, internal val genericClasses: Map
         try { return f() } finally {
             while (expected.size > n) expected.removeAt(expected.size - 1)
             while (expectedLambdas.size > lambdas) expectedLambdas.removeAt(expectedLambdas.size - 1)
+            while (expectedTails.size > others) expectedTails.removeAt(expectedTails.size - 1)
         }
     }
 
@@ -5525,13 +5532,14 @@ class NativeBackend(internal val prog: Program, internal val genericClasses: Map
                 var b: Val? = null
                 if (!term) {
                     // `ok() ?: Failed()`: neither side has the type of the other one, the result has a common supertype.
-                    if ((a.t is Ty.Cls || a.t is Ty.Iface) && b0.t != a.t && b0.v != "null" && fnSig(a.t) == null &&
+                    if (a.t !is Ty.NBox && a.t != Ty.RawPtr && b0.t != a.t && b0.v != "null" && b0.t != Ty.Unit && b0.t != Ty.RawPtr && fnSig(a.t) == null &&
                         (try { probe { coerce(b0, a.t).t } } catch (_: CompileError) { null }) == null) {
                         val rv = consume(b0); val rEnd = cur
                         br(le); startBlock(ln)
                         val lv = consume(a); val lEnd = cur
                         br(le); startBlock(le)
-                        return merge(listOf(lv to lEnd, rv to rEnd), true)
+                        val sides = listOf(lv to lEnd, rv to rEnd)
+                        return expectedTails.lastOrNull { it.first === e }?.second?.takeIf { it is Ty.Cls || it is Ty.Iface }?.let { t -> mergeAs(sides, t) { coerce(it, t) } } ?: merge(sides, true)
                     }
                     b = coerce(b0, a.t)
                     // Both arms must agree on ownership: the result is owned if either side is.
