@@ -222,7 +222,7 @@ suspend fun kxSuspend() {
     kxCoSuspend()
     if (j.cancelling()) throw CancellationException("Job was cancelled")
 }
-open class Job(body0: suspend () -> Unit) {
+open class Job(body0: suspend () -> Unit = {}) : CoroutineContext {
     var body: suspend () -> Unit = body0
     var handle = 0L
     var started = false
@@ -244,6 +244,9 @@ open class Job(body0: suspend () -> Unit) {
     val waiters = ArrayList<Job>()
     // Jobs suspended in a select that waits for this one.
     val selectors = ArrayList<Job>()
+    // Of `Job()` and `SupervisorJob()`: the coroutines that have this job in their context or in that of their scope.
+    val kids = ArrayList<Job>()
+    var kxSupervisor = false
     val isActive: Boolean get() = !isCompleted && !isCancelled && !lazy
     fun start(): Boolean {
         if (!lazy || isCompleted) return false
@@ -283,6 +286,7 @@ open class Job(body0: suspend () -> Unit) {
         isCancelled = true
         val sc = scope
         if (sc != null) for (c in sc.children) c.cancel()
+        for (k in kids) k.cancel()
         if (!started) { finish(); return }
         KxSched.poke(this)
     }
@@ -328,7 +332,7 @@ class Deferred<T>(val compute: suspend () -> T) {
     fun start(): Boolean = job.start()
     suspend fun join() { job.join() }
 }
-open class CoroutineScope {
+open class CoroutineScope(context: CoroutineContext? = null) {
     val children = ArrayList<Job>()
     var failure: Throwable? = null
     var owner: Job? = null
@@ -337,13 +341,36 @@ open class CoroutineScope {
     // withContext(NonCancellable): what happens to the scopes and the job around it does not reach the code in it.
     var shield = false
     var handler: CoroutineExceptionHandler? = null
+    // `CoroutineScope(context)` is outside the tree of jobs: nothing waits for its coroutines. It ends when it or the
+    // job in its context is cancelled, or when a coroutine fails and that job is no supervisor.
+    val free = context != null
+    var freeJob: Job? = null
+    init {
+        if (context != null) {
+            handler = kxHandlerOf(context)
+            val j = kxJobOf(context)
+            freeJob = j
+            if (j != null) supervisor = j.kxSupervisor
+        }
+    }
+    fun ended(): Boolean { val j = freeJob; return failure != null || j != null && j.isCancelled }
+    // Enters the new job j, whose context has the job own; one that comes too late is cancelled.
+    fun adopt(j: Job, own: Job?) {
+        val of = if (own != null) own else freeJob
+        if (of != null) { kxForgetDone(of.kids); of.kids.add(j) }
+        // A coroutine with a job of its own is not a child: the scope neither waits for it nor cancels it.
+        if (own == null) { if (free) kxForgetDone(children); children.add(j) }
+        if (of != null && of.isCancelled || own == null && free && ended()) j.cancel()
+    }
     suspend fun yield() { kxYield() }
-    val isActive: Boolean get() { val c = KxSched.current; return c == null || !c.cancelling() }
-    fun ensureActive() { val c = KxSched.current; if (c != null && c.cancelling()) throw CancellationException("Job was cancelled") }
+    val isActive: Boolean get() { if (free) return !ended(); val c = KxSched.current; return c == null || !c.cancelling() }
+    fun ensureActive() { val c = KxSched.current; if (if (free) ended() else c != null && c.cancelling()) throw CancellationException("Job was cancelled") }
     // A child failed (or the body threw): the first failure wins; siblings and the scope's body are cancelled.
     fun fail(e: Throwable) {
         if (failure == null) failure = e
         cancelChildren()
+        val j = freeJob
+        if (j != null) j.cancel()
         val o = owner
         if (o != null) KxSched.poke(o)
     }
@@ -357,21 +384,20 @@ open class CoroutineScope {
         val h = kxHandlerOf(context)
         child.handler = if (h != null) h else handler
         // launch(SupervisorJob()): not a child for failure purposes, its exception goes to the handler.
-        val detached = kxIsSupervisor(context)
+        val own = kxJobOf(context)
         val j = Job {
             kxRunScoped(child, body)
             val f = child.failure
-            if (f != null) { if (detached) kxHandle(child.handler, f) else parent.childFailed(f, child.handler) }
+            if (f != null) { if (own != null) { if (!own.kxSupervisor) own.cancel(); kxHandle(child.handler, f) } else parent.childFailed(f, child.handler) }
         }
         j.scope = child; child.owner = j; j.scopes.add(child)
-        // A detached job is not a child: the scope neither waits for it nor cancels it.
-        if (!detached) children.add(j)
-        KxSched.begin(j, start)
+        adopt(j, own)
+        if (!j.isCancelled) KxSched.begin(j, start)
         return j
     }
     // A launched child failed: a supervisor hands the exception to the handler, a regular scope fails.
     fun childFailed(e: Throwable, h: CoroutineExceptionHandler?) {
-        if (!supervisor) { fail(e); return }
+        if (!supervisor) { fail(e); if (!free) return }
         kxHandle(h, e)
     }
     // Like launch: the context's handler is inherited by the child scope, and async(SupervisorJob()) is detached
@@ -380,23 +406,24 @@ open class CoroutineScope {
         val child = CoroutineScope()
         val h = kxHandlerOf(context)
         child.handler = if (h != null) h else handler
-        val detached = kxIsSupervisor(context)
+        val own = kxJobOf(context)
         val parent = this
         val d = Deferred<T> {
             try { val r = block(child); child.joinChildren(); r }
             catch (e: CancellationException) {
                 child.joinChildrenQuiet()
                 val f = child.failure
-                if (f != null) { if (!parent.supervisor && !detached) parent.fail(f); throw f }
+                if (f != null) { parent.asyncFailed(f, own); throw f }
                 throw e
             }
-            catch (e: Throwable) { child.fail(e); child.joinChildrenQuiet(); if (!parent.supervisor && !detached) parent.fail(e); throw e }
+            catch (e: Throwable) { child.fail(e); child.joinChildrenQuiet(); parent.asyncFailed(e, own); throw e }
         }
         d.job.scope = child; child.owner = d.job; d.job.scopes.add(child)
-        if (!detached) children.add(d.job)
-        KxSched.begin(d.job, start)
+        adopt(d.job, own)
+        if (!d.job.isCancelled) KxSched.begin(d.job, start)
         return d
     }
+    fun asyncFailed(e: Throwable, own: Job?) { if (own != null) { if (!own.kxSupervisor) own.cancel() } else if (!supervisor) fail(e) }
     fun cancelChildren() { for (c in children) c.cancel() }
     // The scope of a coroutine is cancelled with it; a nested one (coroutineScope, withContext) ends alone, by throwing.
     fun cancel() {
@@ -474,9 +501,10 @@ suspend fun <T> supervisorScope(block: suspend CoroutineScope.() -> T): T {
     return r[0]
 }
 class CoroutineExceptionHandler(val handler: (CoroutineContext, Throwable) -> Unit) : CoroutineContext
-class KxSupervisorJob : CoroutineContext
 data class CoroutineName(val name: String) : CoroutineContext
-fun SupervisorJob(): CoroutineContext = KxSupervisorJob()
+fun SupervisorJob(): Job { val j = Job(); j.kxSupervisor = true; return j }
+fun MainScope(): CoroutineScope = CoroutineScope(SupervisorJob())
+fun kxForgetDone(jobs: ArrayList<Job>) { while (jobs.size > 0 && jobs[jobs.size - 1].isCompleted) jobs.removeAt(jobs.size - 1) }
 class KxCtx(val a: CoroutineContext, val b: CoroutineContext) : CoroutineContext
 operator fun CoroutineContext.plus(other: CoroutineContext): CoroutineContext = KxCtx(this, other)
 fun kxHandlerOf(c: CoroutineContext): CoroutineExceptionHandler? {
@@ -485,10 +513,10 @@ fun kxHandlerOf(c: CoroutineContext): CoroutineExceptionHandler? {
     return null
 }
 fun kxHandle(h: CoroutineExceptionHandler?, e: Throwable) { if (h != null) h.handler(EmptyCoroutineContext, e) }
-fun kxIsSupervisor(c: CoroutineContext): Boolean {
-    if (c is KxSupervisorJob) return true
-    if (c is KxCtx) return kxIsSupervisor(c.a) || kxIsSupervisor(c.b)
-    return false
+fun kxJobOf(c: CoroutineContext): Job? {
+    if (c is Job) return c
+    if (c is KxCtx) { val r = kxJobOf(c.b); if (r != null) return r; return kxJobOf(c.a) }
+    return null
 }
 object NonCancellable : CoroutineContext
 fun kxIsNonCancellable(c: CoroutineContext): Boolean = c === NonCancellable || c is KxCtx && (kxIsNonCancellable(c.a) || kxIsNonCancellable(c.b))
@@ -954,6 +982,7 @@ fun <XA, XB, R> Flow<XA>.combine(other: Flow<XB>, f: suspend (XA, XB) -> R): Flo
         }
     }
 }
+suspend fun <T> ReceiveChannel<T>.toList(): List<T> { val out = ArrayList<T>(); consumeEach { out.add(it) }; return out }
 fun <T> ReceiveChannel<T>.receiveAsFlow(): Flow<T> { val ch = this; return Flow<T> { out -> ch.kxEach { out.emit(it) } } }
 // ---- withTimeout / withContext / Dispatchers (single-threaded: dispatchers only name the context) ----
 object Dispatchers {
