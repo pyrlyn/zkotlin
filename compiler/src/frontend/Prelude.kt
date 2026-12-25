@@ -454,6 +454,7 @@ fun UIntArray.reversed(): ArrayList<UInt> { val r = ArrayList<UInt>(); var i = s
 fun ULongArray.reversed(): ArrayList<ULong> { val r = ArrayList<ULong>(); var i = size - 1; while (i >= 0) { r.add(this[i]); i-- }; return r }
 fun <T> ArrayList<T>.reversed(): ArrayList<T> { val r = ArrayList<T>(); var i = size - 1; while (i >= 0) { r.add(get(i)); i-- }; return r }
 fun <T> ArrayList<T>.toList(): ArrayList<T> { val r = ArrayList<T>(); for (x in this) r.add(x); return r }
+fun String.toList(): ArrayList<Char> { val r = ArrayList<Char>(); for (c in this) r.add(c); return r }
 class IntArrayIterator(val a: IntArray) { var i = 0; fun hasNext(): Boolean = i < a.size; fun next(): Int { val x = a[i]; i++; return x } }
 fun IntArray.iterator(): IntArrayIterator = IntArrayIterator(this)
 class LongArrayIterator(val a: LongArray) { var i = 0; fun hasNext(): Boolean = i < a.size; fun next(): Long { val x = a[i]; i++; return x } }
@@ -488,7 +489,7 @@ fun ULongArray.contentEquals(o: ULongArray): Boolean { if (size != o.size) retur
 fun <T> ArrayList<T>.contentToString(): String { var s = "["; var i = 0; for (x in this) { if (i > 0) s += ", "; s += x; i++ }; return s + "]" }
 fun <T> ArrayList<T>.contentEquals(o: ArrayList<T>): Boolean { if (size != o.size) return false; var i = 0; while (i < size) { if (get(i) != o.get(i)) return false; i++ }; return true }
 """
-private val ARRAY_EXT_USE = Regex("""\.(reversedArray|copyOf|contentToString|toList|reversed|iterator|contentEquals)\(|[(,=]\s*\*\s*\w|\bvararg\b[^)]*=|\bStringBuilder\b""")
+private val ARRAY_EXT_USE = Regex("""\.(reversedArray|copyOf|contentToString|toList|toMutableList|reversed|iterator|contentEquals)\(|[(,=]\s*\*\s*\w|\bvararg\b[^)]*=|\bStringBuilder\b""")
 /** Sets: an insertion-ordered `HashSet<T>` class over the keys of a map (Kotlin's default sets keep insertion order too). */
 const val SETS = """
 class HashSet<T>() {
@@ -515,6 +516,7 @@ fun <T> hashSetOf(vararg xs: T): HashSet<T> { val s = HashSet<T>(); for (x in xs
 fun <T> linkedSetOf(vararg xs: T): HashSet<T> { val s = HashSet<T>(); for (x in xs) s.add(x); return s }
 fun <T> ArrayList<T>.toSet(): HashSet<T> { val s = HashSet<T>(); for (x in this) s.add(x); return s }
 fun <T> ArrayList<T>.toMutableSet(): HashSet<T> { val s = HashSet<T>(); for (x in this) s.add(x); return s }
+fun String.toSet(): HashSet<Char> = toList().toMutableSet()
 """
 private val SETS_USE = Regex("""\b(Set|MutableSet|HashSet|LinkedHashSet|emptySet|setOf|mutableSetOf|hashSetOf|linkedSetOf|toSet|toMutableSet|buildSet|union|intersect|subtract)\b""")
 /** `zip` of two lists into pairs (needs the pair prelude). */
@@ -812,7 +814,6 @@ fun <T> ArrayList<T>.dropLastWhile(predicate: (T) -> Boolean): ArrayList<T> { va
 fun <T> ArrayList<T>.average(): Double { if (size == 0) return 0.0 / 0.0; var s = 0.0; for (x in this) s += x.toDouble(); return s / size }
 fun <T, R> ArrayList<T>.mapNotNull(transform: (T) -> R?): ArrayList<R> { val r = ArrayList<R>(); for (x in this) { val y = transform(x); if (y != null) r.add(y) }; return r }
 fun <T> ArrayList<T?>.filterNotNull(): ArrayList<T> { val r = ArrayList<T>(); for (x in this) if (x != null) r.add(x); return r }
-fun String.toList(): ArrayList<Char> { val r = ArrayList<Char>(); for (c in this) r.add(c); return r }
 fun String.filter(predicate: (Char) -> Boolean): String { val sb = StringBuilder(); for (c in this) if (predicate(c)) sb.append(c); return sb.toString() }
 fun String.filterNot(predicate: (Char) -> Boolean): String { val sb = StringBuilder(); for (c in this) if (!predicate(c)) sb.append(c); return sb.toString() }
 fun String.kxCount(n: Int): Int { if (n < 0) throw IllegalArgumentException("Requested character count " + n + " is less than zero."); return if (n < length) n else length }

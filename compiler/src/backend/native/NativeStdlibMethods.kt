@@ -499,7 +499,8 @@ internal fun NativeBackend.method(r: Val, n0: String, e0: CallE): Val {
     // `filterIsInstance<R>()` is `mapNotNull { it as? R }`.
     if (n == "filterIsInstance" && e0.typeArgs.size == 1 && allArgs(e0).isEmpty() && "mapNotNull" in extFuns)
         return method(r, "mapNotNull", CallE(e0.callee, emptyList(), emptyList(), compilationContext.instanceFilters.getOrPut(e0) { Block(listOf(ExprS(AsE(NameE("it", line = line), e0.typeArgs[0], true, line = line), line = line))) }, line = line))
-    if (n == "toMutableList" && e0.args.isEmpty() && t is Ty.Cls && t.name in compilationContext.libClasses && !hasMember(t, n) && hasMember(t, "toList")) return method(r, "toList", e0)
+    // `toList` always copies here.
+    if (n == "toMutableList" && e0.args.isEmpty() && !hasMember(t, n) && extFuns[n].orEmpty().none { extMatches(t, it.params[0].type, it.typeParams) }) return method(r, "toList", e0)
     // `text.replace(regex, "x")`, `text.split(regex)`: the library's extensions under names of their own, for the members of a string take strings.
     if (t == Ty.Str && n in REGEX_ARGUMENT && "kxr_$n" in extFuns && e0.args.isNotEmpty() && (probeType(e0.args[0].let { if (it is NamedE) it.e else it }) as? Ty.Cls)?.name == "Regex")
         return method(r, "kxr_$n", e0)
