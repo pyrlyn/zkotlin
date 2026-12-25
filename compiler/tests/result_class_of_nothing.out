@@ -1,0 +1,9 @@
+Success(value=8) Success(value=4) Success(value=2) Success(value=<8>)
+8 4 <8> 9 true
+Success(value=3) Failure(reason=odd 3) Failure(reason=odd 3) Success(value=<3>)
+3 -2 <3> 4 true
+Failure(reason=not a number: x) Failure(reason=not a number: x) Failure(reason=not a number: x) Failure(reason=not a number: x)
+-1 -2 none 0 true
+4 bad
+b 1 3
+true false Event

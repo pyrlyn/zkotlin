@@ -3937,7 +3937,8 @@ class NativeBackend(internal val prog: Program, internal val genericClasses: Map
      * or interface of the hierarchy declares it.
      */
     private fun overridable(c: ClassInfo, n: String): Boolean = c.impl[n] == null || classOrder.any { d ->
-        d.name != c.impl[n] && d.methods.any { it.name == n && it.typeParams.isNotEmpty() } && (d.name in c.ancestors || c.name in classes.getValue(d.name).ancestors) } ||
+        // `Res<Nothing>`, whose objects can stand for a `Res<Int>`, has the same method and does not override it.
+        d.name != c.impl[n] && (c.name !in instOrigin || instOrigin[d.name]?.first != instOrigin[c.name]?.first) && d.methods.any { it.name == n && it.typeParams.isNotEmpty() } && (d.name in c.ancestors || c.name in classes.getValue(d.name).ancestors) } ||
         c.supers.any { s -> ifaceDecls[s]?.methods.orEmpty().any { it.name == n && it.typeParams.isNotEmpty() } }
 
     /** Calls the generic function or method [f]; [virtual] is the type of [recv] if a subclass may override it. */
@@ -5459,12 +5460,13 @@ class NativeBackend(internal val prog: Program, internal val genericClasses: Map
 
     /** Calls the method [n] of [ci] with evaluated arguments. */
     private fun callMethod(r: Val, ci: ClassInfo, n: String, sig: FunSig, args: List<Val>): Val {
-        if (ci.name in poly) callNothingImpls(r, Ty.Cls(ci.name), n, sig, args)
-        if (ci.name in poly && compilationContext.clrObjects) {
+        val virtual = ci.name in poly && !takesOwnArgs(ci.name, n)
+        if (virtual) callNothingImpls(r, Ty.Cls(ci.name), n, sig, args)
+        if (virtual && compilationContext.clrObjects) {
             val targets = subclassesOf(ci.name).mapNotNull { sub -> classes[sub]?.impl?.get(n)?.let { clrObjectId(sub) to "m.$it.$n" } }
             return if (sig.suspend) clrSuspendDispatch(r, sig, args, targets) else clrDispatch(r, sig, n, args, targets)
         }
-        if (ci.name in poly) {
+        if (virtual) {
             val vt = emitT("load ptr, ptr ${emitT("getelementptr i8, ptr ${r.v}, i64 8")}")
             val slot = listOf("$n$NARROW:${sig.ret}", n + NARROW).firstOrNull { it in slots } ?: n
             val fp = emitT("load ptr, ptr ${emitT("getelementptr ptr, ptr $vt, i64 ${slots.indexOf(slot) + VT_HEADER}")}")

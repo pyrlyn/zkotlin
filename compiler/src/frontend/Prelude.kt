@@ -941,7 +941,7 @@ val String.lastIndex: Int get() = length - 1
 /** The same for the primitive arrays that the program [src] names. */
 private fun arrayIndices(src: String): String = listOf("Int", "Long", "Double", "Float", "Byte", "Char", "Boolean", "UInt", "ULong").filter { src.contains("${it}Array", ignoreCase = true) }
     .joinToString("") { "val ${it}Array.indices: IntRange get() = IntRange(0, size - 1)\nval ${it}Array.lastIndex: Int get() = size - 1\n" }
-private val INDICES_USE = Regex("""\.(indices|lastIndex)\b""")
+private val INDICES_USE = Regex("""\b(indices|lastIndex)\b""")
 
 /** `Array(n) { init }`, `List(n) { }`, `MutableList(n) { }`: arrays of references are lists. */
 const val LIST_INIT = """

@@ -428,7 +428,8 @@ internal class ScopedNames(names: (E) -> E?) : Subst(emptyMap()) {
 open class Subst(val env: Map<String, TypeRef>, open val rw: ((E) -> E?)? = null, val srw: ((S) -> S?)? = null) {
     val fieldMemo = HashMap<FieldD, FieldD>()
 
-    open fun ty(t: TypeRef): TypeRef = env[t.name]?.let { if (t.nullable) TypeRef(it.name, it.args, true) else it }
+    // `Outer.Box<Int>` for a nested class: the replacement `Box` takes the arguments.
+    open fun ty(t: TypeRef): TypeRef = env[t.name]?.let { if (t.args.isNotEmpty() && it.args.isEmpty()) TypeRef(it.name, t.args.map { a -> ty(a) }, t.nullable) else if (t.nullable) TypeRef(it.name, it.args, true) else it }
         ?: TypeRef(t.name, t.args.map { ty(it) }, t.nullable)
 
     fun cls(c: ClassD, name: String, keepTypeParams: Boolean = false): ClassD {
@@ -489,7 +490,8 @@ private val VALUE_TYPE_NAMES = setOf("Int", "Long", "Short", "Byte", "Double", "
 /**
  * Instances of generic types with an argument `Nothing` (`Res<Nothing>`) -> the other instances they can stand for
  * (`Res<Int>`), as an `out T` allows: no value of type `T` can come out of them. Objects of both are laid out alike as far
- * as they can exist, so they are used as they are, unless a method takes a `T`: its parameter differs.
+ * as they can exist, so they are used as they are, unless a method takes a `T`: its parameter differs. One that no class
+ * overrides (`fun <T> Res<T>.or(other: T)`) is called without the vtable of the object ([takesOwnArgs]).
  */
 internal fun NativeBackend.nothingInstances(): Map<String, List<String>> {
     fun nothing(t: TypeRef) = t.name == "Nothing" && !t.nullable
@@ -499,11 +501,24 @@ internal fun NativeBackend.nothingInstances(): Map<String, List<String>> {
         val tps = genericClasses[o.first]?.typeParams ?: genericIfaces[o.first]?.typeParams ?: continue
         val methods = genericClasses[o.first]?.methods ?: genericIfaces.getValue(o.first).methods
         val free = tps.filterIndexed { i, _ -> nothing(o.second[i]) }
-        if (methods.any { m -> m.typeParams.isEmpty() && m.params.any { it.type.name in free } }) continue
+        if (methods.any { m -> m.typeParams.isEmpty() && m.params.any { it.type.name in free } && (o.first !in genericClasses || m.body == null && m.exprBody == null || overridden(o.first, m.name)) }) continue
         res[n] = instOrigin.filter { (m, x) -> m != n && x.first == o.first && (m in classes || m in ifaces) &&
             o.second.indices.all { i -> nothing(o.second[i]) || o.second[i].toString() == x.second[i].toString() } }.keys.sorted()
     }
     return res
+}
+
+/** A class below the generic class [name] has a method [m] of its own. */
+private fun NativeBackend.overridden(name: String, m: String): Boolean {
+    fun below(c: ClassD): Boolean = c.supers.any { s -> (instOrigin[s]?.first ?: s) == name || (classDecls[s] ?: genericClasses[s])?.let(::below) == true }
+    return (classDecls.values + genericClasses.values).any { c -> c.name != name && c.methods.any { it.name == m } && below(c) }
+}
+
+/** Is method [n] of class [c] one that takes a `T` of its class, although instances for `Nothing` are among its objects? */
+internal fun NativeBackend.takesOwnArgs(c: String, n: String): Boolean {
+    if (nothingInstances.values.none { c in it }) return false
+    val d = instOrigin[c]?.first?.let { genericClasses[it] } ?: return false
+    return d.methods.firstOrNull { it.name == n }?.params?.any { it.type.name in d.typeParams } == true
 }
 
 /** Supertypes of [c] that it has only because its declared ones have an argument `Nothing` ([nothingInstances]). */

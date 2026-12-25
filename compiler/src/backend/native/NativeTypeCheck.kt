@@ -273,7 +273,7 @@ internal fun NativeBackend.genAsChecked(v: Val, type: TypeRef, target: Ty): Val 
 
 /** Smart casts implied by [cond] being true (positive) or false: local name -> narrowed type. */
 internal fun NativeBackend.smartCasts(cond: E, positive: Boolean): List<Pair<String, TypeRef>> = when {
-    cond is IsE && cond.e is NameE && cond.neg != positive && cond.type.args.none { it.name == "*" } && cond.type.name != "Any" -> listOf(cond.e.n to inferTypeArgs(cond.type, lookup(cond.e.n)?.t))
+    cond is IsE && cond.e is NameE && cond.neg != positive && cond.type.args.none { it.name == "*" } && cond.type.name != "Any" -> listOf(cond.e.n to inferTypeArgs(cond.type, lookup(cond.e.n)?.t ?: owner?.takeIf { cond.e.n == "this" }?.let { Ty.Cls(it.name) }))
     // `x != null` narrows a nullable primitive local to its value.
     cond is BinE && ((cond.op == BinOp.NE && positive) || (cond.op == BinOp.EQ && !positive)) && cond.l is NameE && cond.r is NullL -> listOf(cond.l.n to TypeRef("\$nn", emptyList(), false))
     cond is BinE && cond.op == BinOp.AND && positive -> smartCasts(cond.l, true) + smartCasts(cond.r, true)
@@ -365,7 +365,7 @@ internal fun NativeBackend.classLiteral(x: E): Val {
     val tn = (x as? NameE)?.n?.takeIf { lookup(it) == null && it != "this" && owner?.let { o -> o.index(it) >= 0 } != true }
     val n: String = if (tn != null && tn in STD_KCLASS && tn !in classDecls) tn else if (tn != null) {
         val t = try { resolve(TypeRef(tn, emptyList(), false)) } catch (er: Exception) { fail("class literal of unknown type $tn is not supported") }
-        if (tn in STD_KCLASS) tn else runtimeClassName(t) ?: fail("class literal of $t is not supported")
+        if (tn in STD_KCLASS) tn else runtimeClassName(t) ?: (t as? Ty.Cls)?.name ?: (t as? Ty.Iface)?.name ?: fail("class literal of $t is not supported")
     } else {
         val v = genExpr(x)
         if (runtimeClassName(v.t) == null && (v.t is Ty.Cls || v.t is Ty.Iface) && fnSig(v.t) == null) return classOfValue(v)
