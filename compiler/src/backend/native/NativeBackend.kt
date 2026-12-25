@@ -1603,7 +1603,10 @@ class NativeBackend(internal val prog: Program, internal val genericClasses: Map
     private fun addAssign(s: AssignS, list: Boolean) {
         val vt = probeType(s.value)
         val add = s.op == "+="
-        val all = vt is Ty.ListTy || vt is Ty.Arr || copiesToList(vt)
+        val elem = probeType(s.target).let { if (it is Ty.ListTy) it.elem else copiedElem(it!!) }
+        // A list added to a `MutableList<List<Int>>` is an element of it.
+        val element = elem != null && vt != null && (elem is Ty.ListTy || isLibCollection(elem)) && elemUpcast(vt, elem)
+        val all = !element && (vt is Ty.ListTy || vt is Ty.Arr || copiesToList(vt))
         releaseIfOwned(withTemps(listOf(genExpr(s.target))) { (target) ->
             fun change(x: E) = CallE(MemberE(target, if (add) "add" else "remove", false, line = s.line), emptyList(), listOf(x), null, line = s.line)
             if (!all) return@withTemps genExpr(change(s.value))
