@@ -121,7 +121,7 @@ class NativeBackend(internal val prog: Program, internal val genericClasses: Map
         // A nullable type parameter bound to a primitive (`T?`, T = Int) is a boxed nullable primitive.
         if (t.nullable && t.args.isEmpty() && t.name in tenv && r !is Ty.NBox && r != Ty.Str && boxName(r) != null && "AnyBox${boxName(r)}" in classDecls) return Ty.NBox(r)
         if (!t.nullable || t.name in tenv || boxName(r)?.let { "AnyBox$it" in classDecls } != true) return r
-        return if (r != Ty.Str && boxName(r) != null && t.name !in setOf("Short", "UByte", "UShort")) Ty.NBox(r) else r
+        return if (r != Ty.Str && boxName(r) != null) Ty.NBox(r) else r
     }
 
     /** Resolving a return type: a type parameter bound to Unit stays Unit (elsewhere it is the `Unit$V` value, I1). */

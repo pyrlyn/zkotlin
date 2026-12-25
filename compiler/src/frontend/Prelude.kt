@@ -1389,6 +1389,22 @@ fun Long.kxa1_toString(radix: Int): String {
     return o.toString()
 }
 fun Int.kxa1_toString(radix: Int): String = toLong().kxa1_toString(radix)
+fun UInt.kxa1_toString(radix: Int): String = toLong().kxa1_toString(radix)
+fun ULong.kxa1_toString(radix: Int): String {
+    val b = kxRadix(radix).toULong(); val high = this / b
+    return (if (high == 0uL) "" else high.toLong().kxa1_toString(radix)) + (this % b).toLong().kxa1_toString(radix)
+}
+fun kxParseUnsigned(s: String, radix: Int, max: ULong): ULong {
+    val b = kxRadix(radix).toULong(); kxParseOk = false
+    var i = if (s.length > 1 && s[0] == '+') 1 else 0; var v = 0uL
+    if (s.length == 0) return v
+    while (i < s.length) {
+        val d = kxDigit(s[i], radix)
+        if (d < 0 || v > (max - d.toULong()) / b) return 0uL
+        v = v * b + d.toULong(); i++
+    }
+    kxParseOk = true; return v
+}
 var kxParseOk = false
 fun kxParseRadix(s: String, radix: Int, min: Long, max: Long): Long {
     val b = kxRadix(radix).toLong(); kxParseOk = false
@@ -1523,7 +1539,7 @@ fun Long.kxa1_coerceIn(range: LongRange): Long { if (range.isEmpty()) throw Ille
 /** Names whose use alone does not need [TEXT_FUNS]: their one-argument forms are elsewhere. */
 private val TEXT_BASE = setOf("equals", "compareTo", "contains", "startsWith", "endsWith", "split", "toInt", "toLong", "toIntOrNull", "toLongOrNull", "toString", "shr", "shl1", "trim", "rounded")
 private val TEXT_NULLABLE_USE = Regex("""\.(to(Int|Long|Double|Float)|digitToInt)OrNull\(""")
-private val TEXT_FUNS_USE = Regex("""\.(${Regex("""fun (?:<\w+> )?\w+\??\.(?:kx(?:a\d|p)_)?(\w+)\(""").findAll(TEXT_FUNS + TEXT_FUNS_NULLABLE).map { it.groupValues[1] }.toSet().filter { it !in TEXT_BASE }.joinToString("|")})\s*[({]|\.(toInt|toLong|toIntOrNull|toLongOrNull|toString|digitToInt)\(\s*[^)\s]|\.trim\s*(\(\s*[^)\s]|\{)|\bignoreCase\b|\.split\([^)\n]*,""")
+private val TEXT_FUNS_USE = Regex("""\.(${Regex("""fun (?:<\w+> )?\w+\??\.(?:kx(?:a\d|p)_)?(\w+)\(""").findAll(TEXT_FUNS + TEXT_FUNS_NULLABLE).map { it.groupValues[1] }.toSet().filter { it !in TEXT_BASE }.joinToString("|")})\s*[({]|\.(toInt|toLong|toIntOrNull|toLongOrNull|toString|digitToInt)\(\s*[^)\s]|\bkxParseUnsigned\b|\.trim\s*(\(\s*[^)\s]|\{)|\bignoreCase\b|\.split\([^)\n]*,""")
 
 
 /**

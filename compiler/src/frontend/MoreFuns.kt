@@ -51,6 +51,16 @@ fun String.commonPrefixWith(other: String): String { var i = 0; while (i < lengt
 fun String.commonSuffixWith(other: String): String { var i = 0; while (i < length && i < other.length && this[length - 1 - i] == other[other.length - 1 - i]) i++; return substring(length - i, length) }
 fun String.toShort(): Short { val n = this.toInt(); if (n < -32768 || n > 32767) throw NumberFormatException("Value out of range. Value:\"" + this + "\" Radix:10"); return n.toShort() }
 fun String.toByte(): Byte { val n = this.toInt(); if (n < -128 || n > 127) throw NumberFormatException("Value out of range. Value:\"" + this + "\" Radix:10"); return n.toByte() }
+fun String.toUByte(radix: Int = 10): UByte { val v = kxParseUnsigned(this, radix, 255uL); if (!kxParseOk) throw NumberFormatException(kxNoNumber(this, 10)); return v.toUByte() }
+fun String.toUByteOrNull(radix: Int = 10): UByte? { val v = kxParseUnsigned(this, radix, 255uL); if (!kxParseOk) return null; return v.toUByte() }
+fun String.toUShort(radix: Int = 10): UShort { val v = kxParseUnsigned(this, radix, 65535uL); if (!kxParseOk) throw NumberFormatException(kxNoNumber(this, 10)); return v.toUShort() }
+fun String.toUShortOrNull(radix: Int = 10): UShort? { val v = kxParseUnsigned(this, radix, 65535uL); if (!kxParseOk) return null; return v.toUShort() }
+fun String.toUInt(radix: Int = 10): UInt { val v = kxParseUnsigned(this, radix, 4294967295uL); if (!kxParseOk) throw NumberFormatException(kxNoNumber(this, 10)); return v.toUInt() }
+fun String.toUIntOrNull(radix: Int = 10): UInt? { val v = kxParseUnsigned(this, radix, 4294967295uL); if (!kxParseOk) return null; return v.toUInt() }
+fun String.toULong(radix: Int = 10): ULong { val v = kxParseUnsigned(this, radix, 18446744073709551615uL); if (!kxParseOk) throw NumberFormatException(kxNoNumber(this, 10)); return v.toULong() }
+fun String.toULongOrNull(radix: Int = 10): ULong? { val v = kxParseUnsigned(this, radix, 18446744073709551615uL); if (!kxParseOk) return null; return v.toULong() }
+fun String.toShortOrNull(): Short? { val n = this.toIntOrNull(); return if (n == null || n < -32768 || n > 32767) null else n.toShort() }
+fun String.toByteOrNull(): Byte? { val n = this.toIntOrNull(); return if (n == null || n < -128 || n > 127) null else n.toByte() }
 fun String.partition(predicate: (Char) -> Boolean): Pair<String, String> { val a = StringBuilder(); val b = StringBuilder(); for (c in this) if (predicate(c)) a.append(c) else b.append(c); return Pair(a.toString(), b.toString()) }
 fun String.kxIndentWidth(): Int = length - this.trimStart().length
 fun String.kxCutLines(cut: (String) -> String): String { val all = lines(); val r = ArrayList<String>(); var i = 0; for (x in all) { if (!((i == 0 || i == all.size - 1) && x.isBlank())) r.add(cut(x)); i++ }; return r.joinToString("\n") }
