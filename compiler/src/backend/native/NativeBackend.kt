@@ -4403,9 +4403,11 @@ class NativeBackend(internal val prog: Program, internal val genericClasses: Map
     internal fun joinTypes(items: List<E>, ts: List<Ty>): Ty {
         if (ts.distinct().size == 1 || ts.any { fnSig(it) != null || it == Ty.Unit || it == Ty.UnitV }) return ts[0]
         fun lit(e: E): Boolean = e is IntL || (e is UnE && e.op == UnOp.NEG && lit(e.e))
-        val vals = ts.indices.filter { !(items[it] is NullL || ts[it] == Ty.Nothing) }
+        // `null`, also at the end of every branch of an `if` or `when`.
+        fun isNull(e: E): Boolean = e is NullL || e is WhenE && e.branches.all { b -> (b.body.stmts.lastOrNull() as? ExprS)?.let { isNull(it.e) } == true }
+        val vals = ts.indices.filter { !(isNull(items[it]) || ts[it] == Ty.Nothing) }
         if (vals.isEmpty()) return ts[0]
-        val nullable = items.any { it is NullL } || ts.any { it is Ty.NBox }
+        val nullable = items.any(::isNull) || ts.any { it is Ty.NBox }
         val plain = vals.map { i -> i to ts[i].let { if (it is Ty.NBox) it.inner else it } }
         val ds = plain.filter { (i, t) -> !(t == Ty.I32 && lit(items[i])) }.map { it.second }.distinct().takeIf { it.size == 1 && it[0].isInt } ?: plain.map { it.second }.distinct()
         val t = ds.drop(1).fold(ds[0] as Ty?) { a, b -> a?.let { lub(it, b) } } ?: if ("Any" in ifaces) Ty.Iface("Any") else throw NeedAny()

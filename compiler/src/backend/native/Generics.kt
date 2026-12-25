@@ -228,7 +228,8 @@ private fun boxCapturedVars(p: Program): Program {
         fun captured(inline: Boolean): Set<String> {
             val assigned = HashMap<String, Int>(); val decl = HashMap<String, Int>(); val reads = HashMap<String, Int>()
             names(body, assigned, decl, reads, inline)
-            return decl.filter { (n, d) -> (assigned[n] ?: -1) > d || (reads[n] ?: -1) > d && n in assigned }.keys
+            // Not the value of `return@label` ([returnLocal]): the jump after it needs the lambda expanded in place anyway.
+            return decl.filter { (n, d) -> !n.startsWith(RETURN_LOCAL) && ((assigned[n] ?: -1) > d || (reads[n] ?: -1) > d && n in assigned) }.keys
         }
         // Whether `x.forEach { }` is inlined depends on the type of `x`, not known yet: genLambda reports the variables of
         // the ones that are not.

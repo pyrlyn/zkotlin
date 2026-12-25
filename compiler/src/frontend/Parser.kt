@@ -3170,6 +3170,13 @@ class Parser(toks: List<Tok>) {
         return a
     }
 
+    /** `null.also { log() }`, a null result with a side effect: the statements of the block, then the literal null. */
+    private fun nullAlso(b: Block, line: Int): E {
+        val name = b.params.firstOrNull() ?: "it"
+        val stmts = Subst(emptyMap(), rw = { x -> if (x is NameE && x.n == name) NullL() else null }).block(b).stmts
+        return WhenE(null, listOf(WhenBranch(null, Block(stmts + ExprS(NullL().also { it.line = line }, line = line)))), line = line)
+    }
+
     /** `"literal".trimIndent()` / `.trimMargin()` on a constant string: folded at compile time. */
     private fun foldStr(e: E, a: List<E>, lam: Block?): E? {
         if (e !is MemberE || e.recv !is StrL || lam != null || !e.recv.isConstant) return null
@@ -3280,7 +3287,8 @@ class Parser(toks: List<Tok>) {
                 // Class literal `T::class` / `e::class`: UnE(UnOp.CLASS_LIT, e) (resolved by the backend to a KClass).
                 "::" -> { p++; if (isId("class")) { next(); UnE(UnOp.CLASS_LIT, e) } else UnE(UnOp.REF, e, ident()) }
                 "++", "--" -> if (e is NameE || e is MemberE || e is IndexE || e in multiIdx) { p++; PostIncE(e, tk.s) } else break
-                "{" -> if (!noBraceCall && (e is MemberE || (e is NameE && e.n !in NO_TRAILING))) CallE(e, emptyList(), emptyList(), block(lambda = true)) else break
+                "{" -> if (e is MemberE && e.recv is NullL && e.n == "also") nullAlso(block(lambda = true), line)
+                    else if (!noBraceCall && (e is MemberE || (e is NameE && e.n !in NO_TRAILING))) CallE(e, emptyList(), emptyList(), block(lambda = true)) else break
                 else -> break
             }
             e.line = line
