@@ -4635,6 +4635,7 @@ class NativeBackend(internal val prog: Program, internal val genericClasses: Map
                     ref.args.forEachIndexed { i, a -> unify(a, tys[i], tps, env) }
                 } else if (ref.name == "Iterable" && copiesToList(t)) copiedElem(t)?.let { unify(ref.args[0], it, tps, env) }
                 else if (t is Ty.Cls) classes[n]?.let { c -> val widened = nothingSupers(c); c.supers.filter { it !in widened } }?.forEach { s -> unify(ref, if (s in ifaces) Ty.Iface(s) else Ty.Cls(s), tps, env) }
+                else ifaceDecls[n]?.supers?.forEach { s -> if (s !in nothingInstances[n].orEmpty()) unify(ref, Ty.Iface(s), tps, env) }
             }
         }
     }
@@ -4676,7 +4677,7 @@ class NativeBackend(internal val prog: Program, internal val genericClasses: Map
                 recv.name in names || recv.name in SET_TYPES && instOrigin[t.name]?.first == "HashSet" && (recv.args.any { it.name in tps } || resolveOrNull(recv) == t) || names.any { instOrigin[it]?.first == recv.name } || recv.name in MAP_TYPES && instOrigin[t.name]?.first == OBJ_MAP ||
                     recv.name == "Iterable" && copiesToList(t)
             }
-            is Ty.Iface -> recv.name == t.name || instOrigin[t.name]?.first == recv.name ||
+            is Ty.Iface -> (listOf(t.name) + ifaceDecls[t.name]?.supers.orEmpty()).any { recv.name == it || instOrigin[it]?.first == recv.name } ||
                 // Extension on a function type (`fun (suspend () -> T).startCoroutine`).
                 // `(Int.() -> T).p` also takes a plain `(Int) -> T` value: the two are twins (twinFn) at run time.
                 (recv.name.startsWith("\$Fn") && (t.name.startsWith(recv.name + "$") || setOf(recv.name, "$" + t.name.drop(1).substringBefore("$")) == setOf("\$Fn", "\$FnR")) &&

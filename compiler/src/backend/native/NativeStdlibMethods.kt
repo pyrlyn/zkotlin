@@ -459,7 +459,14 @@ internal fun NativeBackend.method(r: Val, n0: String, e0: CallE): Val {
         return withTemps(listOf(r)) { (x) -> method(genExpr(o), "mext\$$n", CallE(NameE("mext\$$n"), e0.typeArgs, listOf(x) + e0.args, e0.lambda, line = line)) }
     }
     if (isAny(t) && n == "toString" && e0.args.isEmpty()) { val s = anyCall("anyToString__", listOf(Val(r.v, t, false))); releaseIfOwned(r); return s }
-    if ((isAny(t) || t is Ty.ListTy || t is Ty.MapTy) && n == "equals" && e0.args.size == 1) return compare(BinOp.EQ, r, genExpr(e0.args[0]))
+    // With `Any` in the program [overriddenBelow] has found no class with a hashCode or toString of its own: these are
+    // the ones of the object's identity.
+    if (t is Ty.Iface && !isAny(t) && (n == "hashCode" || n == "toString") && e0.args.isEmpty() && !hasMember(t, n)) {
+        if ("Any" !in ifaces) throw NeedAny()
+        if (n == "toString") return sbMsg(r)
+        val h = Val(emitT("trunc i64 ${emitT("ptrtoint ptr ${r.v} to i64")} to i32"), Ty.I32); releaseIfOwned(r); return h
+    }
+    if ((t is Ty.Iface && !hasMember(t, n) || t is Ty.ListTy || t is Ty.MapTy) && n == "equals" && e0.args.size == 1) return compare(BinOp.EQ, r, genExpr(e0.args[0]))
     if (isAny(t) && e0.args.isEmpty() && n.startsWith("to") && "numTo${n.drop(2)}__" in funDecls) { val c = anyCall("numTo${n.drop(2)}__", listOf(Val(r.v, t, false))); releaseIfOwned(r); return c }
     if (isAny(t) && n == "hashCode" && e0.args.isEmpty()) { val h = anyCall("anyHashCode__", listOf(Val(r.v, t, false))); releaseIfOwned(r); return h }
     // Internal: canonical bits of a Double (all NaNs equal), used by data class equals. A property typed by a type parameter

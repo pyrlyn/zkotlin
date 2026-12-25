@@ -31,7 +31,7 @@ private fun NativeBackend.implements(t: Ty?, iface: String): Boolean {
     if ("KxFunSeq" !in compilationContext.libClasses) return false
     fun seq(n: String) = instOrigin[n]?.first == iface
     return when (t) {
-        is Ty.Iface -> seq(t.name)
+        is Ty.Iface -> seq(t.name) || ifaceDecls[t.name]?.supers?.any(::seq) == true
         is Ty.Cls -> classes[t.name]?.let { c -> (listOf(c.name) + c.ancestors).any { a -> classes[a]?.supers?.any(::seq) == true } } == true
         else -> false
     }
@@ -59,6 +59,7 @@ internal fun NativeBackend.sequenceMethod(r: Val, n: String, e: CallE): Val? {
             isSequence(a) -> null
             a is Ty.ListTy -> call(r, "kxYieldAllList")
             a is Ty.Arr || copiesToList(a) -> call(r, "kxYieldAllList", CallE(e.callee, emptyList(), listOf(CallE(MemberE(e.args[0], "toList", false, line = line), emptyList(), emptyList(), null, line = line)), null, line = line))
+            isIterable(a) -> call(r, "kxYieldAllIter", CallE(e.callee, emptyList(), listOf(CallE(MemberE(e.args[0], "iterator", false, line = line), emptyList(), emptyList(), null, line = line)), null, line = line))
             a is Ty.Iface || a is Ty.Cls -> call(r, "kxYieldAllIter")
             else -> null
         }

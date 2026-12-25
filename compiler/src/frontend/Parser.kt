@@ -1139,10 +1139,11 @@ class Parser(toks: List<Tok>) {
                     val isVar = isId("var")
                     val line = next().line
                     val n = ident()
-                    if (!isOp(":")) fail("interface properties need a type")
-                    next(); val ty = type()
+                    val ty = if (isOp(":")) { next(); type() } else null
                     val g = getter("\$prop\$$n", ty, emptyList(), null)
                     if (isVar && g != null) fail("interface var properties with accessors are not supported")
+                    // Without a type: `inferIfaceRets` finds that of the getter.
+                    if (ty == null) { if (g?.exprBody == null) fail("interface properties need a type"); ms.add(g); continue }
                     ms.add(g ?: FunD("\$prop\$$n", emptyList(), ty, null, null, line))
                     if (isVar) ms.add(FunD("\$set\$$n", listOf(Param("v", ty)), TypeRef("Unit", emptyList(), false), null, null, line))
                     continue
@@ -1226,10 +1227,13 @@ class Parser(toks: List<Tok>) {
         if (ifaceSupers.isEmpty()) return
         val byName = ifaces.associateBy { it.name }
         // Function-type supers have no declaration: synthesized per arity (the declaring interface's type arguments).
-        // Those of AutoCloseable and Iterator are in the library, which joins the program only after it is parsed.
+        // Those of AutoCloseable, Iterator, Iterable and Comparable are in the library, which joins the program only after
+        // it is parsed.
         fun decl(s: String, args: List<TypeRef>?, line: Int): InterfaceD? = byName[s] ?: fnSuperDecl(s, args?.size, line)
             ?: if (s == "AutoCloseable") InterfaceD(s, listOf(FunD("close", emptyList(), TypeRef("Unit", emptyList(), false), null, null, line)), line)
             else if (s == "Iterator") InterfaceD(s, listOf(FunD("next", emptyList(), TypeRef("T", emptyList(), false), null, null, line), FunD("hasNext", emptyList(), TypeRef("Boolean", emptyList(), false), null, null, line)), line, listOf("T"))
+            else if (s == "Comparable") InterfaceD(s, listOf(FunD("compareTo", listOf(Param("other", TypeRef("T", emptyList(), false))), TypeRef("Int", emptyList(), false), null, null, line)), line, listOf("T"))
+            else if (s == "Iterable") InterfaceD(s, listOf(FunD("iterator", emptyList(), TypeRef("Iterator", listOf(TypeRef("T", emptyList(), false)), false), null, null, line)), line, listOf("T"))
             else null
         /** Type arguments of every generic ancestor of [n], in terms of [n]'s own type parameters. */
         val ancArgs = HashMap<String, HashMap<String, List<TypeRef>>>()
@@ -2268,11 +2272,14 @@ class Parser(toks: List<Tok>) {
      * Interface default methods must have a signature before code generation, so the return type of an
      * expression-bodied default without one is inferred syntactically: literals, string templates and `+` with a
      * string, `toString()`, `if`/`when` branches, calls of methods of this interface (or its super-interfaces) with
-     * known types. Iterated to a fixed point; methods it cannot type keep the "needs an explicit return type" error.
+     * known types. The name alone tells the type of `compareTo` and the members of `Any`, and an override has at least the
+     * type of the method of a super-interface that is not generic. Iterated to a fixed point; methods it cannot type keep
+     * the "needs an explicit return type" error.
      */
     private fun inferIfaceRets(name: String, ms: List<FunD>): List<FunD> {
         val known = HashMap<String, TypeRef>()
         for (s in ifaceSupers[name].orEmpty()) ifaceRets[s]?.let { known.putAll(it) }
+        val inherited = ifaceSupers[name].orEmpty().filter { ifaceSuperRefs[name]?.get(it) == null }.mapNotNull { ifaceRets[it] }.fold(emptyMap<String, TypeRef>()) { all, m -> all + m }
         fun simple(n: String) = TypeRef(n, emptyList(), false)
         // Abstract members without a return type return Unit.
         ms.forEach { m -> m.ret?.let { known[m.name] = it } ?: run { if (m.body == null && m.exprBody == null) known[m.name] = simple("Unit") } }
@@ -2315,7 +2322,7 @@ class Parser(toks: List<Tok>) {
                 if (m.ret != null || m.exprBody == null || m.typeParams.isNotEmpty()) m
                 else {
                     params = m.params.associate { it.name to it.type }
-                    val t = guess(m.exprBody)
+                    val t = when (m.name) { "compareTo", "hashCode" -> simple("Int"); "equals" -> simple("Boolean"); "toString" -> simple("String"); else -> guess(m.exprBody) ?: inherited[m.name] }
                     if (t == null) m else { changed = true; known[m.name] = t; FunD(m.name, m.params, t, m.body, m.exprBody, m.line, m.typeParams, m.recv, isSuspend = m.isSuspend) }
                 }
             }
