@@ -376,7 +376,7 @@ EOF
 for fixture in class-overload interface-overload; do
     "$nkc" --target dotnet "$tmp/$fixture.kt" -o "$tmp/$fixture.dll"
     dotnet "$tmp/$fixture.dll" > "$tmp/$fixture.out"
-    test "$(tr -d '\r' < "$tmp/$fixture.out")" = 1 || { echo "$fixture called the wrong overload" >&2; exit 1; }
+    [[ "$(tr -d '\r' < "$tmp/$fixture.out")" == 1 ]] || { echo "$fixture called the wrong overload" >&2; exit 1; }
 done
 # Empty tables during closure discovery must not let incomplete objects reach the CLR.
 cat > "$tmp/missing-interface.kt" <<'EOF'
@@ -403,7 +403,7 @@ fun main() { println(mapOf(1 to 2)[9]) }
 EOF
 "$nkc" --target dotnet "$tmp/missing-key.kt" -o "$tmp/missing-key.dll"
 dotnet "$tmp/missing-key.dll" >"$tmp/missing-key.out"
-test "$(tr -d '\r' < "$tmp/missing-key.out")" = null
+[[ "$(tr -d '\r' < "$tmp/missing-key.out")" == null ]] || { echo "a missing key did not give null" >&2; exit 1; }
 printf 'external fun unsupportedNative(): Int\nfun main() { println(unsupportedNative()) }\n' > "$tmp/unsupported.kt"
 if "$nkc" --target dotnet "$tmp/unsupported.kt" -o "$tmp/bad.dll" >"$tmp/bad.out" 2>"$tmp/bad.err"; then
     echo "unsupported native call accepted" >&2; exit 1
