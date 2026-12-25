@@ -494,8 +494,8 @@ fun StringBuilder.withIndex(): ArrayList<IndexedValue<Char>> { val r = ArrayList
 fun IntArray.contentEquals(o: IntArray): Boolean { if (size != o.size) return false; var i = 0; while (i < size) { if (this[i] != o[i]) return false; i++ }; return true }
 fun LongArray.contentEquals(o: LongArray): Boolean { if (size != o.size) return false; var i = 0; while (i < size) { if (this[i] != o[i]) return false; i++ }; return true }
 fun ByteArray.contentEquals(o: ByteArray): Boolean { if (size != o.size) return false; var i = 0; while (i < size) { if (this[i] != o[i]) return false; i++ }; return true }
-fun DoubleArray.contentEquals(o: DoubleArray): Boolean { if (size != o.size) return false; var i = 0; while (i < size) { if (this[i] != o[i]) return false; i++ }; return true }
-fun FloatArray.contentEquals(o: FloatArray): Boolean { if (size != o.size) return false; var i = 0; while (i < size) { if (this[i] != o[i]) return false; i++ }; return true }
+fun DoubleArray.contentEquals(o: DoubleArray): Boolean { if (size != o.size) return false; var i = 0; while (i < size) { if (!this[i].equals(o[i])) return false; i++ }; return true }
+fun FloatArray.contentEquals(o: FloatArray): Boolean { if (size != o.size) return false; var i = 0; while (i < size) { if (!this[i].equals(o[i])) return false; i++ }; return true }
 fun CharArray.contentEquals(o: CharArray): Boolean { if (size != o.size) return false; var i = 0; while (i < size) { if (this[i] != o[i]) return false; i++ }; return true }
 fun BooleanArray.contentEquals(o: BooleanArray): Boolean { if (size != o.size) return false; var i = 0; while (i < size) { if (this[i] != o[i]) return false; i++ }; return true }
 fun UIntArray.contentEquals(o: UIntArray): Boolean { if (size != o.size) return false; var i = 0; while (i < size) { if (this[i] != o[i]) return false; i++ }; return true }
@@ -789,16 +789,16 @@ fun <T, V> ArrayList<T>.associateWith(valueSelector: (T) -> V): HashMap<T, V> { 
 fun <T, K, V> ArrayList<T>.associate(transform: (T) -> Pair<K, V>): HashMap<K, V> { val m = HashMap<K, V>(); for (x in this) { val p = transform(x); m.put(p.first, p.second) }; return m }
 fun <XA, XB> ArrayList<Pair<XA, XB>>.unzip(): Pair<ArrayList<XA>, ArrayList<XB>> { val a = ArrayList<XA>(); val b = ArrayList<XB>(); for (p in this) { a.add(p.first); b.add(p.second) }; return Pair(a, b) }
 fun <K, V> ArrayList<Pair<K, V>>.toMap(): HashMap<K, V> { val m = HashMap<K, V>(); for (p in this) m.put(p.first, p.second); return m }
-fun <T> ArrayList<T>.maxOrNull(): T? { if (size == 0) return null; var m = get(0); for (x in this) if (x > m) m = x; return m }
-fun <T> ArrayList<T>.minOrNull(): T? { if (size == 0) return null; var m = get(0); for (x in this) if (x < m) m = x; return m }
-fun <T> ArrayList<T>.max(): T { if (size == 0) throw NoSuchElementException(); var m = get(0); for (x in this) if (x > m) m = x; return m }
-fun <T> ArrayList<T>.min(): T { if (size == 0) throw NoSuchElementException(); var m = get(0); for (x in this) if (x < m) m = x; return m }
+fun <T> ArrayList<T>.maxOrNull(): T? { if (size == 0) return null; var m = get(0); for (x in this) m = kxMax(m, x); return m }
+fun <T> ArrayList<T>.minOrNull(): T? { if (size == 0) return null; var m = get(0); for (x in this) m = kxMin(m, x); return m }
+fun <T> ArrayList<T>.max(): T { if (size == 0) throw NoSuchElementException(); var m = get(0); for (x in this) m = kxMax(m, x); return m }
+fun <T> ArrayList<T>.min(): T { if (size == 0) throw NoSuchElementException(); var m = get(0); for (x in this) m = kxMin(m, x); return m }
 fun <T, K> ArrayList<T>.maxBy(selector: (T) -> K): T { if (size == 0) throw NoSuchElementException(); var r = get(0); var m = selector(r); var i = 1; while (i < size) { val x = get(i); val k = selector(x); if (k > m) { m = k; r = x }; i++ }; return r }
 fun <T, K> ArrayList<T>.minBy(selector: (T) -> K): T { if (size == 0) throw NoSuchElementException(); var r = get(0); var m = selector(r); var i = 1; while (i < size) { val x = get(i); val k = selector(x); if (k < m) { m = k; r = x }; i++ }; return r }
 fun <T, K> ArrayList<T>.maxByOrNull(selector: (T) -> K): T? = if (size == 0) null else maxBy(selector)
 fun <T, K> ArrayList<T>.minByOrNull(selector: (T) -> K): T? = if (size == 0) null else minBy(selector)
-fun <T, K> ArrayList<T>.maxOf(selector: (T) -> K): K { if (size == 0) throw NoSuchElementException(); var m = selector(get(0)); var i = 1; while (i < size) { val k = selector(get(i)); if (k > m) m = k; i++ }; return m }
-fun <T, K> ArrayList<T>.minOf(selector: (T) -> K): K { if (size == 0) throw NoSuchElementException(); var m = selector(get(0)); var i = 1; while (i < size) { val k = selector(get(i)); if (k < m) m = k; i++ }; return m }
+fun <T, K> ArrayList<T>.maxOf(selector: (T) -> K): K { if (size == 0) throw NoSuchElementException(); var m = selector(get(0)); var i = 1; while (i < size) { m = kxMax(m, selector(get(i))); i++ }; return m }
+fun <T, K> ArrayList<T>.minOf(selector: (T) -> K): K { if (size == 0) throw NoSuchElementException(); var m = selector(get(0)); var i = 1; while (i < size) { m = kxMin(m, selector(get(i))); i++ }; return m }
 fun <T, K> ArrayList<T>.maxOfOrNull(selector: (T) -> K): K? = if (size == 0) null else maxOf(selector)
 fun <T, K> ArrayList<T>.minOfOrNull(selector: (T) -> K): K? = if (size == 0) null else minOf(selector)
 fun <T> ArrayList<T>.removeAll(predicate: (T) -> Boolean): Boolean {

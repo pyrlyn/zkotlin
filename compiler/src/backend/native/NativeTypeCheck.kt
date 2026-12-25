@@ -88,6 +88,31 @@ internal fun NativeBackend.boxedDoubleOperand(e: E): Boolean {
     return bound == null || bound.name !in setOf("Double", "Float")
 }
 
+/** Library functions with an overload for `Double` in Kotlin, which compares numbers: `(-0.0).coerceIn(0.0, 1.0)` is -0.0. */
+private val OVERLOADED_FOR_DOUBLE = setOf("coerceIn", "coerceAtLeast", "coerceAtMost")
+
+/**
+ * Does [e] compare two floating point numbers of a type parameter? Then `==` is `equals`, and `<` is `compareTo`, for which
+ * NaN is the greatest number and -0.0 is less than 0.0. A local variable counts as one of the type parameter's type.
+ */
+internal fun NativeBackend.comparesAsObjects(e: BinE): Boolean {
+    if (e.op == BinOp.EQ || e.op == BinOp.NE) { if (boxedDoubleOperand(e.l) || boxedDoubleOperand(e.r)) return true }
+    else if (e.op !in ORDERINGS) return false
+    val f = instFun ?: return false
+    if (tenv.none { (tp, t) -> t.isFp && TypeParamBounds.bounds["$instLine:$tp"]?.name !in setOf("Double", "Float") }) return false
+    if (f.params.firstOrNull()?.type?.name == "ClosedRange" || f.name.substringAfterLast('_').substringAfterLast('$') in OVERLOADED_FOR_DOUBLE) return false
+    fun isNumber(x: E) = x is DblL || x is NameE && f.params.any { it.name == x.n && (it.type.name == "Double" || it.type.name == "Float") }
+    return !isNumber(e.l) && !isNumber(e.r)
+}
+private val ORDERINGS = setOf(BinOp.LT, BinOp.GT, BinOp.LE, BinOp.GE)
+
+/** An Int64 that orders like `Double.compareTo`: the bits, with the order of the negative numbers reversed. */
+internal fun NativeBackend.doubleOrder(v: Val): String {
+    val bits = doubleBits(v)
+    val magnitude = emitT("lshr i64 ${emitT("ashr i64 $bits, 63")}, 1")
+    return emitT("xor i64 $bits, $magnitude")
+}
+
 internal fun NativeBackend.fpToInt(r: Val, target: Ty): Val {
     val w = if (target == Ty.I8) Ty.I32 else target
     val fn = "llvm.${if (w.isUnsigned) "fptoui" else "fptosi"}.sat.${w.llvm}.${if (r.t == Ty.F32) "f32" else "f64"}"

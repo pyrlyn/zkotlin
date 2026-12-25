@@ -85,6 +85,18 @@ internal fun NativeBackend.mapEach(m: Val, t: Ty.MapTy, body: (k: Val, v: Val) -
     startBlock(le)
 }
 
+/**
+ * `equals` of two values out of a collection or a value class (borrowed), as an i1. Unlike `==` of two `Double` variables it
+ * compares floating point numbers by their bits: NaN equals NaN, and 0.0 does not equal -0.0.
+ */
+internal fun NativeBackend.elementEquals(a: Val, b: Val): String {
+    fun isFp(t: Ty) = t.isFp || t is Ty.NBox && t.inner.isFp
+    val byBits = a.t == b.t && isFp(a.t)
+    fun operand(v: Val): Val = if (byBits) method(Val(v.v, v.t, false), "\$bits", CallE(NameE("\$bits"), emptyList(), emptyList(), null, line = line)) else if (v.t == Ty.Char) Val(v.v, Ty.I32) else v
+    val x = operand(a); val y = operand(b)
+    return coerce(compare(BinOp.EQ, x, y), Ty.I1).v
+}
+
 /** `a == b` of maps of one type: the same size, and every key of `a` has an equal value in `b` (null-safe). */
 internal fun NativeBackend.mapEq(op: BinOp, a: Val, b: Val, t: Ty.MapTy): Val {
     val res = "%l.meq.${tmpN++}"
@@ -104,8 +116,7 @@ internal fun NativeBackend.mapEq(op: BinOp, a: Val, b: Val, t: Ty.MapTy): Val {
         condBr(emitT("icmp ne i32 ${emitT("call i32 @rt_map_contains(ptr ${b.v}, i64 $key)")}, 0"), has, le)
         startBlock(has)
         val w = Val(fromSlot(emitT("call i64 @rt_map_get(ptr ${b.v}, i64 $key)"), t.v), t.v)
-        val asInt = { x: Val -> if (x.t == Ty.Char) Val(x.v, Ty.I32) else x }
-        condBr(compare(BinOp.EQ, asInt(v), asInt(w)).v, same, le)
+        condBr(elementEquals(v, w), same, le)
         startBlock(same)
     }
     emit("store i1 true, ptr $res")
@@ -451,7 +462,9 @@ internal fun NativeBackend.method(r: Val, n0: String, e0: CallE): Val {
     if (isAny(t) && n == "equals" && e0.args.size == 1) return compare(BinOp.EQ, r, genExpr(e0.args[0]))
     if (isAny(t) && e0.args.isEmpty() && n.startsWith("to") && "numTo${n.drop(2)}__" in funDecls) { val c = anyCall("numTo${n.drop(2)}__", listOf(Val(r.v, t, false))); releaseIfOwned(r); return c }
     if (isAny(t) && n == "hashCode" && e0.args.isEmpty()) { val h = anyCall("anyHashCode__", listOf(Val(r.v, t, false))); releaseIfOwned(r); return h }
-    // Internal: canonical bits of a Double (all NaNs equal), used by data class equals.
+    // Internal: canonical bits of a Double (all NaNs equal), used by data class equals. A property typed by a type parameter
+    // asks for them whatever its type is.
+    if (n == "\$bits" && e0.args.isEmpty() && !t.isFp) return r
     if (t.isFp && n == "\$bits" && e0.args.isEmpty()) {
         if (t == Ty.F32) return Val(doubleBits(r), Ty.I64)
         val b = emitT("bitcast double ${r.v} to i64")

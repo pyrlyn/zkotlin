@@ -5485,8 +5485,10 @@ class NativeBackend(internal val prog: Program, internal val genericClasses: Map
         // `Double? == Int?` after nullable smart casts: null handling plus numeric promotion is not modelled yet.
         if ((e.op == BinOp.EQ || e.op == BinOp.NE) && a.t != b.t && a.t.isNum && b.t.isNum && (nullableAlias(e.l) || nullableAlias(e.r)))
             fail("equality of smart-cast nullable ${a.t} and ${b.t} is not supported")
-        if ((e.op == BinOp.EQ || e.op == BinOp.NE) && a.t.isFp && b.t.isFp && (boxedDoubleOperand(e.l) || boxedDoubleOperand(e.r)))
-            return compare(e.op, Val(doubleBits(a), Ty.I64), Val(doubleBits(b), Ty.I64))
+        if (a.t.isFp && b.t.isFp && comparesAsObjects(e)) {
+            val key = if (e.op == BinOp.EQ || e.op == BinOp.NE) ::doubleBits else ::doubleOrder
+            return compare(e.op, Val(key(a), Ty.I64), Val(key(b), Ty.I64))
+        }
         return when (e.op) {
             BinOp.EQ, BinOp.NE, BinOp.LT, BinOp.GT, BinOp.LE, BinOp.GE -> compare(e.op, a, b)
             BinOp.PLUS -> if (a.t == Ty.Str) concat(a, b) else arith(e.op, a, b)
@@ -5830,8 +5832,7 @@ class NativeBackend(internal val prog: Program, internal val genericClasses: Map
             }, Ty.I1) else {
                 val fa = Val(emitT("load ${ft.llvm}, ptr ${emitT("getelementptr ${ci.llType}, ptr ${a.v}, i32 0, i32 2")}"), ft)
                 val fb = Val(emitT("load ${ft.llvm}, ptr ${emitT("getelementptr ${ci.llType}, ptr ${b.v}, i32 0, i32 2")}"), ft)
-                // Value class equality is boxed equality of the property: Float/Double compare by bits.
-                if (ft.isFp) compare(BinOp.EQ, Val(doubleBits(fa), Ty.I64), Val(doubleBits(fb), Ty.I64)) else coerce(compare(BinOp.EQ, fa, fb), Ty.I1)
+                Val(elementEquals(fa, fb), Ty.I1)
             }
             val fromF = cur
             br(le)
@@ -5862,10 +5863,9 @@ class NativeBackend(internal val prog: Program, internal val genericClasses: Map
             startBlock(lb)
             val ea = Val(fromSlot(emitT("call i64 @rt_list_get(ptr ${a.v}, i64 $i)"), a.t.elem), a.t.elem)
             val eb = Val(fromSlot(emitT("call i64 @rt_list_get(ptr ${b.v}, i64 $i)"), b.t.elem), b.t.elem)
-            val asInt = { v: Val -> if (v.t == Ty.Char) Val(v.v, Ty.I32) else v }
-            val eq = compare(BinOp.EQ, asInt(ea), asInt(eb))
+            val eq = elementEquals(ea, eb)
             emit("store i64 ${emitT("add i64 $i, 1")}, ptr $idx")
-            condBr(eq.v, lc, le)
+            condBr(eq, lc, le)
             startBlock(lt)
             emit("store i1 true, ptr $res")
             br(le)

@@ -111,7 +111,7 @@ class Parser(toks: List<Tok>) {
         var eq: E = BoolL(true)
         props.forEachIndexed { i, p ->
             // Double properties compare like Double.equals (bits: NaN == NaN, 0.0 != -0.0).
-            fun bits(e: E): E = if (p.type.name == "Double" || p.type.name == "Float") CallE(MemberE(e, "\$bits", false, line = l), emptyList(), emptyList(), null, line = l) else e
+            fun bits(e: E): E = if (p.type.name == "Double" || p.type.name == "Float" || p.type.name in c.typeParams) CallE(MemberE(e, "\$bits", false, line = l), emptyList(), emptyList(), null, line = l) else e
             // Arrays compare by identity in Kotlin's data-class equality (`Array<T>` is a list here, whose `==` would
             // compare contents). Short/UByte/UShort arrays share the representation of the arrays they widen to.
             val arr = p.type.name == "Array" || p.type.name in ANY_BOXED_ARRAYS || p.type.name in setOf("ShortArray", "UByteArray", "UShortArray")
