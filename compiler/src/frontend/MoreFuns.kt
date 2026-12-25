@@ -37,6 +37,8 @@ fun <T> ArrayList<T>.asList(): ArrayList<T> = this
 fun <T> ArrayList<T>.contentHashCode(): Int = hashCode()
 fun <T> ArrayList<T>.replaceAll(operator: (T) -> T) { var i = 0; while (i < size) { this[i] = operator(get(i)); i++ } }
 fun <K, V> HashMap<K, V>.putIfAbsent(key: K, value: V): V? { val old = get(key); if (old == null) put(key, value); return old }
+fun <K, V> HashMap<K, V>.ifEmpty(defaultValue: () -> HashMap<K, V>): HashMap<K, V> = if (size == 0) defaultValue() else this
+fun <K, V> MapEntry__<K, V>.toPair(): Pair<K, V> = Pair(key, value)
 fun <K, V> HashMap<K, V>.toSortedMap(): HashMap<K, V> { val m = HashMap<K, V>(); for (k in this.keys.sorted()) m.put(k, this.getValue(k)); return m }
 fun <T> listOfNotNull(vararg elements: T?): ArrayList<T> { val r = ArrayList<T>(); for (x in elements) if (x != null) r.add(x); return r }
 fun String?.toBoolean(): Boolean = this != null && this.equals("true", ignoreCase = true)
@@ -130,6 +132,7 @@ fun moreFuns(text: String): String {
         if (("${t}Array" in words || arrayOf(t) in words) && !Regex("\\bclass\\s+${t}Array\\b").containsMatchIn(text)) {
             sb.append(arrayFuns(t))
             for (f in listOf("asList", "toTypedArray")) if (f in words) sb.append("fun ${t}Array.$f(): ArrayList<$t> = this.toList()\n")
+            if ("reverse" in words) sb.append("fun ${t}Array.reverse() { var i = 0; var j = size - 1; while (i < j) { val x = this[i]; this[i] = this[j]; this[j] = x; i++; j-- } }\n")
             if ("contentHashCode" in words) sb.append("fun ${t}Array.contentHashCode(): Int = this.toList().hashCode()\n")
         }
         if ("to${t}Array" in words) sb.append("fun ArrayList<$t>.to${t}Array(): ${t}Array { val a = this; val n = size; return ${t}Array(n) { a[it] } }\n")

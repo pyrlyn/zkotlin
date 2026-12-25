@@ -677,6 +677,7 @@ class ArrayDeque<T>() {
     val kxFront = ArrayList<T>()
     val kxBack = ArrayList<T>()
     val size: Int get() = kxFront.size + kxBack.size
+    val lastIndex: Int get() = size - 1
     fun kxCheck(index: Int) { if (index < 0 || index >= size) throw IndexOutOfBoundsException("index: " + index + ", size: " + size) }
     fun kxNotEmpty() { if (size == 0) throw NoSuchElementException("ArrayDeque is empty.") }
     fun kxMove(from: ArrayList<T>, to: ArrayList<T>) {
@@ -702,6 +703,8 @@ class ArrayDeque<T>() {
     fun removeFirstOrNull(): T? = if (size == 0) null else removeFirst()
     fun removeLastOrNull(): T? = if (size == 0) null else removeLast()
     fun removeAt(index: Int): T { kxCheck(index); val f = kxFront.size; return if (index < f) kxFront.removeAt(f - 1 - index) else kxBack.removeAt(index - f) }
+    fun kxInsert(index: Int, element: T) { val n = size; if (index < 0 || index > n) kxCheck(index); add(element); var i = n; while (i > index) { set(i, get(i - 1)); i-- }; if (index < n) set(index, element) }
+    fun kxRefill(elements: ArrayList<T>) { clear(); addAll(elements) }
     fun remove(element: T): Boolean { val i = indexOf(element); if (i < 0) return false; removeAt(i); return true }
     fun indexOf(element: T): Int { var i = 0; while (i < size) { if (get(i) == element) return i; i++ }; return -1 }
     operator fun contains(element: T): Boolean = indexOf(element) >= 0
@@ -865,8 +868,8 @@ private val SET_COPIES = setOf("toSet", "toMutableSet", "toHashSet")
 /** Functions of lists that the backend implements itself or that are in [LIST_EXT]: also reached through `toList()`. */
 private val LIST_MEMBER_NAMES = setOf("map", "filter", "forEach", "forEachIndexed", "count", "sumOf", "sum", "indexOfFirst", "indexOfLast", "first", "last", "firstOrNull", "lastOrNull", "sorted", "sortedDescending", "sortedBy", "sortedByDescending", "sortedWith", "reversed", "withIndex")
 val COLLECTION_FUN_NAMES: Set<String> = LIST_MEMBER_NAMES + "asFlow" + Regex("""fun <[^>]*> ArrayList<.*?>\??\.(?:kxp_|kxAll_)?(\w+)\(""").findAll(COLLECTION_FUNS).map { it.groupValues[1] }.toSet() +
-    setOf("slice", "groupingBy", "union", "intersect", "subtract", "zip", "random", "randomOrNull", "shuffled") + SET_COPIES + MORE_LIST_FUN_NAMES - LIST_CHANGES // A change of the copy would be lost.
-private val COLLECTION_FUNS_USE = Regex("""\.(${(COLLECTION_FUN_NAMES - "forEach" - SET_COPIES + listOf("removeAll", "retainAll", "reverse", "filterIsInstance", "filterKeys", "filterValues", "mapValues", "mapKeys")).joinToString("|")})\s*[({<]|\.entries\b""")
+    setOf("slice", "groupingBy", "union", "intersect", "subtract", "zip", "random", "randomOrNull", "shuffled", "indexOf", "lastIndexOf") + SET_COPIES + MORE_LIST_FUN_NAMES - LIST_CHANGES // A change of the copy would be lost.
+private val COLLECTION_FUNS_USE = Regex("""\.(${(COLLECTION_FUN_NAMES - "forEach" - "indexOf" - "lastIndexOf" - SET_COPIES + listOf("removeAll", "retainAll", "reverse", "filterIsInstance", "filterKeys", "filterValues", "mapValues", "mapKeys")).joinToString("|")})\s*[({<]|\.entries\b""")
 
 /** `Comparator`, `compareBy` and the list functions that take a comparator. `Comparator { a, b -> }` is a function here. */
 const val COMPARATORS = """
@@ -928,6 +931,7 @@ const val INDICES = """
 val <T> ArrayList<T>.indices: IntRange get() = IntRange(0, size - 1)
 val <T> ArrayList<T>.lastIndex: Int get() = size - 1
 val <T> Array<T>.indices: IntRange get() = IntRange(0, size - 1)
+val <T> ArrayDeque<T>.indices: IntRange get() = IntRange(0, size - 1)
 val <T> Array<T>.lastIndex: Int get() = size - 1
 val String.indices: IntRange get() = IntRange(0, length - 1)
 val String.lastIndex: Int get() = length - 1
@@ -1096,6 +1100,11 @@ fun <K, V> HashMap<K, V>.plus(pair: Pair<K, V>): HashMap<K, V> { val m = HashMap
 fun <K, V> HashMap<K, V>.minus(key: K): HashMap<K, V> { val m = HashMap<K, V>(); m.putAll(this); m.remove(key); return m }
 fun <K, V> HashMap<K, V>.plusAssign(pair: Pair<K, V>) { put(pair.first, pair.second) }
 fun <K, V> HashMap<K, V>.minusAssign(key: K) { remove(key) }
+fun <K, V> HashMap<K, V>.kxAll_putAll(pairs: ArrayList<Pair<K, V>>) { for (p in pairs) put(p.first, p.second) }
+fun <K, V> HashMap<K, V>.kxAll_plusAssign(pairs: ArrayList<Pair<K, V>>) { for (p in pairs) put(p.first, p.second) }
+fun <K, V> HashMap<K, V>.kxAll_plus(pairs: ArrayList<Pair<K, V>>): HashMap<K, V> { val m = HashMap<K, V>(); m.putAll(this); for (p in pairs) m.put(p.first, p.second); return m }
+fun <K, V> HashMap<K, V>.kxAll_minusAssign(keys: ArrayList<K>) { for (k in keys) remove(k) }
+fun <K, V> HashMap<K, V>.kxAll_minus(keys: ArrayList<K>): HashMap<K, V> { val m = HashMap<K, V>(); m.putAll(this); for (k in keys) m.remove(k); return m }
 fun <K, V> HashMap<K, V>.toMap(): HashMap<K, V> { val m = HashMap<K, V>(); m.putAll(this); return m }
 fun <K, V> HashMap<K, V>.toMutableMap(): HashMap<K, V> { val m = HashMap<K, V>(); m.putAll(this); return m }
 """

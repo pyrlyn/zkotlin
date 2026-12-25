@@ -459,7 +459,7 @@ internal fun NativeBackend.method(r: Val, n0: String, e0: CallE): Val {
         return withTemps(listOf(r)) { (x) -> method(genExpr(o), "mext\$$n", CallE(NameE("mext\$$n"), e0.typeArgs, listOf(x) + e0.args, e0.lambda, line = line)) }
     }
     if (isAny(t) && n == "toString" && e0.args.isEmpty()) { val s = anyCall("anyToString__", listOf(Val(r.v, t, false))); releaseIfOwned(r); return s }
-    if (isAny(t) && n == "equals" && e0.args.size == 1) return compare(BinOp.EQ, r, genExpr(e0.args[0]))
+    if ((isAny(t) || t is Ty.ListTy || t is Ty.MapTy) && n == "equals" && e0.args.size == 1) return compare(BinOp.EQ, r, genExpr(e0.args[0]))
     if (isAny(t) && e0.args.isEmpty() && n.startsWith("to") && "numTo${n.drop(2)}__" in funDecls) { val c = anyCall("numTo${n.drop(2)}__", listOf(Val(r.v, t, false))); releaseIfOwned(r); return c }
     if (isAny(t) && n == "hashCode" && e0.args.isEmpty()) { val h = anyCall("anyHashCode__", listOf(Val(r.v, t, false))); releaseIfOwned(r); return h }
     // Internal: canonical bits of a Double (all NaNs equal), used by data class equals. A property typed by a type parameter
@@ -569,6 +569,17 @@ internal fun NativeBackend.method(r: Val, n0: String, e0: CallE): Val {
     if ((n == "plus" || n == "minus") && e0.args.size == 1 && t is Ty.Cls && hasMember(t, "kxAll_$n") &&
         probeType(e0.args[0])?.let { a -> (a is Ty.ListTy || a is Ty.Arr || copiesToList(a) || isIterable(a)) && a != instOrigin.getValue(t.name).second.singleOrNull()?.let { resolve(it) } } == true)
         return method(r, "kxAll_$n", e0)
+    // `map - keys`, `map += pairs`.
+    if (mapArgs(t) != null && e0.args.size == 1 && extFuns["kxAll_$n"].orEmpty().any { extMatches(t, it.params[0].type, it.typeParams) } &&
+        probeType(e0.args[0])?.let { a -> (a is Ty.ListTy || a is Ty.Arr || copiesToList(a) || isIterable(a)) && a != mapArgs(t)?.first } == true) return method(r, "kxAll_$n", e0)
+    if (n == "add" && e0.args.size == 2 && hasMember(t, "kxInsert")) return method(r, "kxInsert", e0)
+    // `deque.sort()`: a list of the elements is changed and put back.
+    if (n in LIST_CHANGES && !hasMember(t, n) && hasMember(t, "kxRefill")) return withTemps(listOf(r)) { (x) ->
+        withTemps(listOf(method(genExpr(x), "toList", CallE(MemberE(x, "toList", false, line = line), emptyList(), emptyList(), null, line = line)))) { (list) ->
+            genStmt(ExprS(CallE(MemberE(list, n, false, line = line), e0.typeArgs, e0.args, e0.lambda, line = line), line = line))
+            genExpr(CallE(MemberE(x, "kxRefill", false, line = line), emptyList(), listOf(list), null, line = line))
+        }
+    }
     sequenceMethod(r, n, e0)?.let { return it }
     listArgs(t, n, e0)?.let { return method(r, n, it) }
     // `toString(16)`, `equals("a", ignoreCase = true)`: the library's overload with this number of arguments (Prelude.TEXT_FUNS).
@@ -590,7 +601,7 @@ internal fun NativeBackend.method(r: Val, n0: String, e0: CallE): Val {
     val ordered = n == "compareTo" && e0.args.size == 1 && (t.isNum || t == Ty.Char || t == Ty.I1 || t == Ty.Str)
     if (!hasMember(t, n)) extFuns[n]?.filter { extMatches(t, it.params[0].type, it.typeParams) && !(nn && it.params[0].type.nullable && t.llvm != "ptr") && (!ordered || it.params[0].type.nullable) }?.takeIf { it.isNotEmpty() }?.let { return extensionCall(r, n, it, e0) }
     // The list functions of sets, ranges, primitive arrays, strings and maps work on a copy of the elements.
-    if (n in COLLECTION_FUN_NAMES && "kxEntries" in extFuns && (!hasMember(t, n) || n == "count" && argc > 0) && !(n == "forEach" && t is Ty.MapTy)) {
+    if (n in COLLECTION_FUN_NAMES && "kxEntries" in extFuns && (!hasMember(t, n) || argc > 0 && n in setOf("count", "first", "last", "firstOrNull", "lastOrNull")) && !(n == "forEach" && t is Ty.MapTy)) {
         val copy = if (mapArgs(t) != null) "kxEntries" else "toList"
         if (mapArgs(t) != null || t is Ty.Arr || t == Ty.Str || n != "reversed" && t is Ty.Cls && t.name in compilationContext.libClasses && hasMember(t, copy) || isLibCollection(t))
             return method(method(r, copy, CallE(MemberE((e0.callee as? MemberE)?.recv ?: e0.callee, copy, false, line = line), emptyList(), emptyList(), null, line = line)), n, e0)
