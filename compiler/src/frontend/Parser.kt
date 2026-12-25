@@ -952,10 +952,11 @@ class Parser(toks: List<Tok>) {
         val fields = ArrayList<FieldD>(); val inits = ArrayList<Any>()
         val superArgs = superList(supers, fields, inits)
         val sta = takeSuperArgs()
+        val savedIface = curIface; curIface = null
         val saved = curClass; curClass = null
         val savedNestOwner = nestOwner; nestOwner = name
         val savedObj = curObject; curObject = name
-        val own = try { braceOnNextLine(); if (isOp("{")) enclosed(name) { members(fields, inits) } else emptyList() } finally { curClass = saved; curObject = savedObj; nestOwner = savedNestOwner }
+        val own = try { braceOnNextLine(); if (isOp("{")) enclosed(name) { members(fields, inits) } else emptyList() } finally { curIface = savedIface; curClass = saved; curObject = savedObj; nestOwner = savedNestOwner }
         val ms = if (!isData || own.any { it.name == "toString" && it.params.isEmpty() }) own else
             own + FunD("toString", emptyList(), TypeRef("String", emptyList(), false), null, StrL(listOf(StrText(name)), line = line), line)
         if (name !in objects) objects.add(name)
@@ -1432,7 +1433,7 @@ class Parser(toks: List<Tok>) {
             !inner && isId("interface") -> interfaceDecl()
             else -> { p = save; return false }
         }
-        if (outer == null) fail("nested declarations are only supported in classes", t[save])
+        if (outer == null) fail("nested declarations are only supported in classes, objects and interfaces", t[save])
         val name = if (d is ClassD) d.name else (d as InterfaceD).name
         if (name in nestedIn) fail("two nested classes named $name are not supported", t[save])
         nestedIn[name] = outer; NestedClasses.outer[name] = outer
@@ -1470,6 +1471,9 @@ class Parser(toks: List<Tok>) {
             Subst(emptyMap(), srw = { x -> if (x is VarS) out.add(x.name); if (x is ForS) out.add(x.name); null }, rw = { x -> if (x is LambdaE) out.addAll(x.body.params); null }).fn(f)
             return out
         }
+        /** The class or interface that [e] names, also through its owners (`A.B.C`). */
+        fun typePath(e: E): String? = if (e is NameE) e.n.takeIf { n -> n in byName || n in nestedIn || ifaces.any { it.name == n } }
+            else if (e is MemberE) e.n.takeIf { n -> nestedIn[n]?.let { it == typePath(e.recv) } == true } else null
         // ctx: class whose members are being rewritten (null for top-level functions).
         fun rewriter(ctx: String?, f: FunD?): Subst {
             val own = ctx?.let { allNames(it) } ?: emptySet()
@@ -1479,7 +1483,7 @@ class Parser(toks: List<Tok>) {
             lateinit var sub: Subst
             sub = Subst(qualified, rw = { x ->
                 when {
-                    x is MemberE && x.recv is NameE && (x.recv.n in byName || x.recv.n in nestedIn) && nestedIn[x.n] == x.recv.n -> NameE(x.n, line = x.line)
+                    x is MemberE && typePath(x) != null -> NameE(x.n, line = x.line)
                     // `A::Inner` / `a::Inner`: constructor reference of an inner class, as a lambda (the outer instance first when unbound).
                     x is UnE && x.op == UnOp.REF && x.e is NameE && x.ref!! in innerOf && byName[x.ref] != null -> {
                         val n = x.ref
@@ -2271,7 +2275,9 @@ class Parser(toks: List<Tok>) {
         }
         whereClause(tps)
         val savedIface = curIface; curIface = name
-        val ms0 = try { if (isOp("{")) enclosed(name) { members() } else emptyList() } finally { curIface = savedIface }
+        val savedClass = curClass; curClass = null
+        val savedOwner = nestOwner; nestOwner = name
+        val ms0 = try { if (isOp("{")) enclosed(name) { members() } else emptyList() } finally { curIface = savedIface; curClass = savedClass; nestOwner = savedOwner }
         val ms = inferIfaceRets(name, renamePrivate(name, ms0)).let { m -> if (fnInvoke == null || m.any { it.name == "invoke" }) m else m + fnInvoke }
         val defs = ms.filter { it.body != null || it.exprBody != null }
         if (defs.isNotEmpty() && tps.isNotEmpty()) genericIfaceTps[name] = tps
@@ -2629,13 +2635,14 @@ class Parser(toks: List<Tok>) {
         if (isEnum && superArgs != null) fail("enum classes cannot have a superclass")
         headerSupers[name] = supers.toList()
         val savedCls = curClass; curClass = name
+        val savedIface = curIface; curIface = null
         try {
             val c = enclosed(name) { classBody(name, isEnum, fields, ctorParams, inits, supers, superArgs, typeParams, line) }
             if (!secCtors.containsKey(name)) return c
             val cps = ArrayList(c.ctorParams); val ins = ArrayList(c.inits); val sups = ArrayList(c.supers)
             val sa = lowerSecondaries(name, hasPrimary, c.fields, cps, ins, sups, c.superArgs, c.typeParams, c.methods)
             return ClassD(c.name, c.fields, sups, c.methods, c.line, cps, ins, sa, c.typeParams, c.enumEntries, c.isValue, c.superTypeArgs)
-        } finally { curClass = savedCls }
+        } finally { curClass = savedCls; curIface = savedIface }
     }
 
     private fun classBody(name: String, isEnum: Boolean, fields: ArrayList<FieldD>, ctorParams: List<Param>, inits: ArrayList<Any>,
