@@ -2476,6 +2476,13 @@ class NativeBackend(internal val prog: Program, internal val genericClasses: Map
             } finally { scopes.removeAt(scopes.size - 1) }
             if (!term) { res.add(v to cur); br(le) }
             startBlock(ln)
+            // The branches below run only if this one's conditions are false: after `!is Int ->` the subject is an Int.
+            if (guard == null) for (ce in conds) applyCasts(when {
+                subj == null -> smartCasts(ce, false)
+                ce is IsE && isSubjCond(ce) -> listOfNotNull(e.subj as? NameE, NameE("\$subj")).flatMap { smartCasts(IsE(it, ce.type, ce.neg), false) }
+                ce is NullL && e.subj is NameE -> smartCasts(BinE(BinOp.EQ, e.subj, ce), false)
+                else -> emptyList()
+            })
         }
         if (!hasElse && sealedEx && res.isNotEmpty()) { if (!term) { emit("unreachable"); term = true }; startBlock(le); return merge(res, true) }
         if (!hasElse) { res.add(Val("", Ty.Unit) to cur) }
