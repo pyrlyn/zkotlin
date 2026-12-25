@@ -1512,6 +1512,13 @@ class NativeBackend(internal val prog: Program, internal val genericClasses: Map
             }
             is AssignS -> {
                 (s.target as? NameE)?.let { returnValues[it.n] }?.let { vs -> vs.add(s.value to genArg(s.value).t); return }
+                (s.target as? MemberE)?.takeIf { it.safe }?.let { t ->
+                    // `a?.b = x`: neither the value nor the assignment happens when `a` is null.
+                    safe(t.recv) { r ->
+                        withTemps(listOf(r)) { (x) -> genStmt(AssignS(MemberE(x, t.n, false, line = t.line), s.op, s.value, line = s.line)); Val("", Ty.Unit) }
+                    }
+                    return
+                }
                 // `list += x` on a `val` calls add (or addAll for a collection): plusAssign. On a `var` it is `list = list + x`.
                 if ((s.op == "+=" || s.op == "-=") && s.target !is IndexE) {
                     val lt = probeType(s.target)
@@ -1924,6 +1931,9 @@ class NativeBackend(internal val prog: Program, internal val genericClasses: Map
                 else -> Val("${e.v}", Ty.I32)
             }
             is PostIncE -> {
+                (e.target as? MemberE)?.takeIf { it.safe }?.let { t ->
+                    return safe(t.recv) { r -> withTemps(listOf(r)) { (x) -> genExpr(PostIncE(MemberE(x, t.n, false, line = t.line), e.op, line = e.line)) } }
+                }
                 val pre = e.op.startsWith("pre")
                 val w16 = e.op.endsWith("s16") // Short variable: the new value wraps at 16 bits
                 val op = e.op.removePrefix("pre").removeSuffix("s16")
