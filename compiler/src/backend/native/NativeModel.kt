@@ -13,7 +13,11 @@ internal class Local(val slot: String, val t: Ty, val isVar: Boolean) {
     /** `keys`, `values`, `entries` or `subList` when the variable holds this view (here a copy) of another collection. */
     var viewOf: String? = null
 }
-internal class Scope { val vars = HashMap<String, Local>(); val refs = ArrayList<Local>() }
+internal class Scope {
+    val vars = HashMap<String, Local>(); val refs = ArrayList<Local>()
+    /** Smart casts of properties, by their [stablePath]. */
+    var paths: Map<String, TypeRef> = emptyMap()
+}
 /** Lambdas synthesized for callable references, per reference node; survives code-generation restarts. */
 internal object RefLambdas { val map get() = compilationContext.refLambdas; val setters get() = compilationContext.refSetters }
 /** [suspend]: compiled as an LLVM coroutine (see genCoroutine); calls from coroutines await it. */

@@ -273,20 +273,85 @@ internal fun NativeBackend.genAsChecked(v: Val, type: TypeRef, target: Ty): Val 
 
 /** Smart casts implied by [cond] being true (positive) or false: local name -> narrowed type. */
 internal fun NativeBackend.smartCasts(cond: E, positive: Boolean): List<Pair<String, TypeRef>> = when {
+    cond is IsE && isProperty(cond.e) -> if (cond.neg == positive || cond.type.args.any { it.name == "*" } || cond.type.name == "Any") emptyList()
+        else stablePath(cond.e)?.let { p -> listOf(p to inferTypeArgs(cond.type, probeType(cond.e))) }.orEmpty()
+    cond is BinE && cond.op == (if (positive) BinOp.NE else BinOp.EQ) && isProperty(cond.l) && cond.r is NullL ->
+        stablePath(cond.l)?.let { listOf(it to TypeRef("\$nn", emptyList(), false)) }.orEmpty()
     cond is IsE && cond.e is NameE && cond.neg != positive && cond.type.args.none { it.name == "*" } && cond.type.name != "Any" -> listOf(cond.e.n to inferTypeArgs(cond.type, lookup(cond.e.n)?.t ?: owner?.takeIf { cond.e.n == "this" }?.let { Ty.Cls(it.name) }))
     // `x != null` narrows a nullable primitive local to its value.
     cond is BinE && ((cond.op == BinOp.NE && positive) || (cond.op == BinOp.EQ && !positive)) && cond.l is NameE && cond.r is NullL -> listOf(cond.l.n to TypeRef("\$nn", emptyList(), false))
-    cond is BinE && cond.op == BinOp.AND && positive -> smartCasts(cond.l, true) + smartCasts(cond.r, true)
-    cond is BinE && cond.op == BinOp.OR && !positive -> smartCasts(cond.l, false) + smartCasts(cond.r, false)
+    cond is BinE && cond.op == (if (positive) BinOp.AND else BinOp.OR) -> smartCasts(cond.l, positive).let { first ->
+        // `e is C && e.p is D`: the second one is about a property of the class of the first.
+        if (first.isEmpty()) smartCasts(cond.r, positive) else {
+            scopes.add(Scope())
+            try { first + probe { applyCasts(first); smartCasts(cond.r, positive) }.orEmpty() } finally { scopes.removeAt(scopes.size - 1) }
+        }
+    }
     cond is UnE && cond.op == UnOp.NOT -> smartCasts(cond.e, !positive)
     else -> emptyList()
 }
 
+/** Is [e] the property of an object, also of `this`, and not a local or global variable? */
+private fun NativeBackend.isProperty(e: E): Boolean = e is MemberE && !e.safe || e is NameE && e.n != "this" && e.n != "\$self" && lookup(e.n) == null
+
+/**
+ * The key of a smart cast of [e]: a chain of `val`s without getters that starts at a local `val` or `this`, whose value
+ * cannot change; null for another expression. It names the slot of the local, so another variable of its name differs.
+ */
+internal fun NativeBackend.stablePath(e: E): String? {
+    fun field(recv: String?, t: Ty?, n: String): String? {
+        val c = clsOf(t) ?: return null
+        return if (recv != null && plainField(c, n) && (c.ancestors + c.name).none { fieldIsVar(Ty.Cls(it), n) }) "$recv.$n" else null
+    }
+    return when (e) {
+        is NameE -> {
+            val l = lookup(e.n); val o = owner
+            if (l != null) (if (l.isVar) null else ".${l.slot}")
+            else if (o != null && (e.n == "this" || e.n == "\$self")) ".%this"
+            else if (extRecvHas(e.n, false)) null
+            else if (o != null && o.index(e.n) >= 0) field(".%this", Ty.Cls(o.name), e.n)
+            else lookup("this")?.let { field(".${it.slot}", it.t, e.n) }
+        }
+        is MemberE -> if (e.safe) null else stablePath(e.recv)?.let { field(it, probeType(e.recv), e.n) }
+        else -> null
+    }
+}
+
+/** The value [v] of the property [e] named [n] as the type that the smart casts around it give. */
+internal fun NativeBackend.narrowed(e: E, n: String, v: Val): Val {
+    if (scopes.none { s -> s.paths.keys.any { it.endsWith(".$n") } }) return v
+    val path = stablePath(e) ?: return v
+    val to = scopes.asReversed().firstNotNullOfOrNull { it.paths[path] } ?: return v
+    if (to.name == "\$nn") return if (v.t is Ty.NBox) unbox(v, v.t.inner) else v
+    val t = resolveOrNull(to) ?: return v
+    return when {
+        v.t is Ty.NBox -> if (!to.nullable && t == v.t.inner) unbox(v, t) else v
+        isAny(v.t) && to.nullable && canBox(t) -> Val(v.v, Ty.NBox(t), v.owned)
+        isAny(v.t) && to.nullable && anyBoxName(t) != null -> unboxOrNull(v, t)
+        isAny(v.t) && anyBoxName(t) != null -> unbox(v, t)
+        // Only a subtype: as an interface that its class does not implement, the value would lose the members of the class.
+        (t is Ty.Cls || t is Ty.Iface) && (isAny(v.t) || t != v.t && statically(t, v.t) || t is Ty.Iface && v.t is Ty.Iface && ifaceDecls[t.name]?.supers?.contains(v.t.name) == true) -> Val(v.v, t, v.owned)
+        else -> v
+    }
+}
+
 internal fun NativeBackend.nullableAlias(e: E) = e is NameE && lookup(e.n)?.slot?.let { it in nullableAliases } == true
+
+/** The value of type [t] in the box [v], or null if there is no box. */
+private fun NativeBackend.unboxOrNull(v: Val, t: Ty): Val {
+    val from = cur; val some = label("unbox.some"); val end = label("unbox.end")
+    condBr(emitT("icmp eq ptr ${v.v}, null"), end, some)
+    startBlock(some)
+    val x = unbox(v, t)
+    val someEnd = cur
+    br(end); startBlock(end)
+    return Val(emitT("phi ${t.llvm} [ null, %$from ], [ ${x.v}, %$someEnd ]"), t, x.owned)
+}
 
 /** Declares borrowed narrowed aliases of the [casts] locals in the current scope (skipping reassigned vars). */
 internal fun NativeBackend.applyCasts(casts: List<Pair<String, TypeRef>>) {
     for ((n, tr) in casts) {
+        if (n.startsWith(".")) { scopes.last().paths += n to tr; continue }
         // `this` of a method is not a local: one with its value takes the narrowed type.
         if (n == "this" && lookup(n) == null && owner != null) {
             val t = resolveOrNull(tr)
@@ -315,7 +380,8 @@ internal fun NativeBackend.applyCasts(casts: List<Pair<String, TypeRef>>) {
         if (isAny(l.t) && tr.nullable && canBox(t)) { scopes.last().vars[n] = Local(l.slot, Ty.NBox(t), false); continue }
         if (isAny(l.t) && anyBoxName(t) != null) {
             // Smart cast of an Any to a primitive or String: a borrowed unboxed alias.
-            val x = unbox(Val(emitT("load ptr, ptr ${l.slot}"), l.t), t)
+            val boxed = Val(emitT("load ptr, ptr ${l.slot}"), l.t)
+            val x = if (tr.nullable) unboxOrNull(boxed, t) else unbox(boxed, t)
             val nl = declare(n, t, false, false)
             emit("store ${t.llvm} ${x.v}, ptr ${nl.slot}")
             if (tr.nullable) nullableAliases.add(nl.slot)

@@ -1411,6 +1411,12 @@ class NativeBackend(internal val prog: Program, internal val genericClasses: Map
                 }
                 genStmt(s)
             }
+            // `x as T` and `x!!` narrow `x` for the rest of the block, also as the value of a variable.
+            if (!term) when (val e = (s as? ExprS)?.e ?: (s as? VarS)?.init) {
+                is AsE -> if (!e.safe) applyCasts(smartCasts(IsE(e.e, e.type, false).also { it.line = s.line }, true))
+                is UnE -> if (e.op == UnOp.NOT_NULL) applyCasts(smartCasts(BinE(BinOp.NE, e.e, NullL()).also { it.line = s.line }, true))
+                else -> {}
+            }
             // So do `require(x is T)` and `requireNotNull(x)`.
             val chk = ((s as? ExprS)?.e as? CallE)?.takeIf { it.args.size == 1 }
             val chkN = (chk?.callee as? NameE)?.n
@@ -2006,7 +2012,7 @@ class NativeBackend(internal val prog: Program, internal val genericClasses: Map
                     e.n == "\$self" && owner != null -> Val("%this", Ty.Cls(owner!!.name))
                     // In a member extension the extension receiver's members win over the dispatch receiver's.
                     extRecvHas(e.n, false) -> property(genExpr(NameE("\$this_ext", line = e.line)), e.n)
-                    owner != null && (owner!!.index(e.n) >= 0 || "\$prop\$${e.n}" in owner!!.methods) -> property(Val("%this", Ty.Cls(owner!!.name)), e.n)
+                    owner != null && (owner!!.index(e.n) >= 0 || "\$prop\$${e.n}" in owner!!.methods) -> narrowed(e, e.n, property(Val("%this", Ty.Cls(owner!!.name)), e.n))
                     e.n in CONSTS -> Val("${CONSTS.getValue(e.n)}", Ty.I32)
                     // The `Unit` object as a value (`return Unit`, `else -> Unit`).
                     e.n == "Unit" && "Unit" !in classes -> Val("", Ty.Unit)
@@ -2014,7 +2020,7 @@ class NativeBackend(internal val prog: Program, internal val genericClasses: Map
                     // A class name as a value is its companion object (`val r: Random = Random`).
                     prog.companions[e.n] != null -> genExpr(NameE(prog.companions.getValue(e.n).first, line = e.line))
                     // Implicit receiver of a top-level extension function.
-                    else -> ofReceiver { MemberE(it, e.n, false, line = e.line) } ?: if (lookup("this") != null) property(genExpr(NameE("this", line = e.line)), e.n) else fail("unknown name '${e.n}'")
+                    else -> ofReceiver { MemberE(it, e.n, false, line = e.line) } ?: if (lookup("this") != null) narrowed(e, e.n, property(genExpr(NameE("this", line = e.line)), e.n)) else fail("unknown name '${e.n}'")
                 }
             }
             is MemberE -> genMember(e)
@@ -2444,7 +2450,7 @@ class NativeBackend(internal val prog: Program, internal val genericClasses: Map
     private fun branchCasts(e: WhenE, i: Int): List<Pair<String, TypeRef>> {
         val c = e.branches[i].conds?.singleOrNull()?.let(::unguarded) ?: return emptyList()
         if (e.subj == null) return smartCasts(c, true)
-        return if (e.subj is NameE && c is IsE && isSubjCond(c)) smartCasts(IsE(e.subj, c.type, c.neg), true) else emptyList()
+        return if ((e.subj is NameE || e.subj is MemberE) && c is IsE && isSubjCond(c)) smartCasts(IsE(e.subj, c.type, c.neg), true) else emptyList()
     }
 
     internal fun genWhen(e: WhenE): Val {
@@ -2483,6 +2489,7 @@ class NativeBackend(internal val prog: Program, internal val genericClasses: Map
 
     internal fun genWhenBody(e: WhenE, subj: Val?): Val {
         val le = label("when.end")
+        val casted = e.subj?.takeIf { it is NameE || it is MemberE }
         val res = ArrayList<Pair<Val, String>>()
         var hasElse = false
         // A subject of enum type whose branches name every entry is exhaustive: the last branch acts as `else`.
@@ -2516,7 +2523,7 @@ class NativeBackend(internal val prog: Program, internal val genericClasses: Map
             condBr(c!!, lt, ln)
             startBlock(lt)
             val casts = conds.singleOrNull()?.let(::unguarded)?.let { ce ->
-                if (subj != null && ce is IsE && isSubjCond(ce)) listOfNotNull((e.subj as? NameE)?.let { IsE(it, ce.type, ce.neg) }, IsE(NameE("\$subj"), ce.type, ce.neg)).flatMap { smartCasts(it, true) }
+                if (subj != null && ce is IsE && isSubjCond(ce)) listOfNotNull(casted?.let { IsE(it, ce.type, ce.neg) }, IsE(NameE("\$subj"), ce.type, ce.neg)).flatMap { smartCasts(it, true) }
                 else if (subj == null) smartCasts(ce, true) else emptyList()
             } ?: emptyList()
             scopes.add(Scope()); applyCasts(casts)
@@ -2534,8 +2541,8 @@ class NativeBackend(internal val prog: Program, internal val genericClasses: Map
             // The branches below run only if this one's conditions are false: after `!is Int ->` the subject is an Int.
             if (guard == null) for (ce in conds) applyCasts(when {
                 subj == null -> smartCasts(ce, false)
-                ce is IsE && isSubjCond(ce) -> listOfNotNull(e.subj as? NameE, NameE("\$subj")).flatMap { smartCasts(IsE(it, ce.type, ce.neg), false) }
-                ce is NullL -> listOfNotNull(e.subj as? NameE, NameE("\$subj")).flatMap { smartCasts(BinE(BinOp.EQ, it, ce), false) }
+                ce is IsE && isSubjCond(ce) -> listOfNotNull(casted, NameE("\$subj")).flatMap { smartCasts(IsE(it, ce.type, ce.neg), false) }
+                ce is NullL -> listOfNotNull(casted, NameE("\$subj")).flatMap { smartCasts(BinE(BinOp.EQ, it, ce), false) }
                 else -> emptyList()
             })
         }
