@@ -1,0 +1,5 @@
+-3 (2 + -(5 + 0)) 4 add [Num(v=2), Neg(e=Add(l=Num(v=5), r=Zero))] [Add(l=Num(v=5), r=Zero)] neg
+12 -1
+othersq 3 1610
+kid!44kidbase
+[3, 6, 0]

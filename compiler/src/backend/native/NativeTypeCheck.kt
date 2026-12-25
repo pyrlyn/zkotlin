@@ -259,6 +259,12 @@ internal fun NativeBackend.nullableAlias(e: E) = e is NameE && lookup(e.n)?.slot
 /** Declares borrowed narrowed aliases of the [casts] locals in the current scope (skipping reassigned vars). */
 internal fun NativeBackend.applyCasts(casts: List<Pair<String, TypeRef>>) {
     for ((n, tr) in casts) {
+        // `this` of a method is not a local: one with its value takes the narrowed type.
+        if (n == "this" && lookup(n) == null && owner != null) {
+            val t = resolveOrNull(tr)
+            if (t is Ty.Cls || t is Ty.Iface) if (t != Ty.Cls(owner!!.name)) emit("store ptr %this, ptr ${declare(n, t, false, false).slot}")
+            continue
+        }
         val l = lookup(n) ?: continue
         if (l.isVar || l.t.llvm != "ptr") continue
         // `a is Float` on a `Float?` local: the unboxed value.
