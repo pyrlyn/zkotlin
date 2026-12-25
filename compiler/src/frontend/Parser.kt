@@ -3388,6 +3388,7 @@ class Parser(toks: List<Tok>) {
                     // `xs.forEach({ ... })` and `xs.forEach(::println)` are `xs.forEach { ... }`.
                     val only = if (lam == null && e is MemberE && e.n in LAMBDA_METHODS) a.singleOrNull() as? LambdaE else null
                     if (only != null) CallE(e, emptyList(), emptyList(), only.body)
+                    else if (e is StrL) CallE(MemberE(e, "invoke", false, line = line), emptyList(), a, lam)
                     else foldStr(e, a, lam) ?: inSourceOrder(e, a, lam)
                 }
                 "[" -> { p++
@@ -3401,7 +3402,8 @@ class Parser(toks: List<Tok>) {
                 "::" -> { p++; if (isId("class")) { next(); UnE(UnOp.CLASS_LIT, e) } else UnE(UnOp.REF, e, ident()) }
                 "++", "--" -> if (e is NameE || e is MemberE || e is IndexE || e in multiIdx) { p++; PostIncE(e, tk.s) } else break
                 "{" -> if (e is MemberE && e.recv is NullL && e.n == "also") nullAlso(block(lambda = true), line)
-                    else if (!noBraceCall && (e is MemberE || (e is NameE && e.n !in NO_TRAILING))) CallE(e, emptyList(), emptyList(), block(lambda = true)) else break
+                    else if (!noBraceCall && (e is MemberE || e is StrL || (e is NameE && e.n !in NO_TRAILING)))
+                        CallE(if (e is StrL) MemberE(e, "invoke", false, line = line) else e, emptyList(), emptyList(), block(lambda = true)) else break
                 else -> break
             }
             e.line = line

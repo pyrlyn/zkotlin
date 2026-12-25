@@ -3035,8 +3035,9 @@ class NativeBackend(internal val prog: Program, internal val genericClasses: Map
                 return invokeFn(genExpr(callee), CallE(NameE(callee.n), e.typeArgs, listOf(r) + e.args, e.lambda, line = e.line))
             }
         }
-        // A local variable that cannot be called does not hide a function (`fun f(random: Random) = random(random)`).
-        if (callee is NameE && (funShadows || lookup(callee.n)?.let { callable(it.t) } != true || (callee.n in classes && scopes.none { callee.n in it.vars }))) return genNamedCall(callee.n, e)
+        // A local variable that cannot be called does not hide a function (`fun f(random: Random) = random(random)`), nor
+        // does one that only an extension `invoke` makes callable.
+        if (callee is NameE && (funShadows || lookup(callee.n)?.let { callableItself(it.t) || callee.n !in funDecls && invokedByExt(it.t) } != true || (callee.n in classes && scopes.none { callee.n in it.vars }))) return genNamedCall(callee.n, e)
         if (callee is MemberE) {
             if (callee.safe) return safe(callee.recv) { r -> method(r, callee.n, e) }
             // `x!!.f()`: a member of the non-null type wins over an extension on the nullable type (`fun Long?.inv()`).
@@ -3054,12 +3055,15 @@ class NativeBackend(internal val prog: Program, internal val genericClasses: Map
     private fun fnSuper(t: Ty): Ty? = (t as? Ty.Cls)?.let { classes[it.name] }?.supers?.map { Ty.Iface(it) }?.firstOrNull { fnSig(it) != null }
 
     /** Can a value of type [t] be called: a function, or an object with `operator fun invoke` (its own or of a function type)? */
-    internal fun callable(t: Ty): Boolean = fnSig(t) != null || hasMemberNamed(t, "invoke") || fnSuper(t) != null
+    internal fun callable(t: Ty): Boolean = callableItself(t) || invokedByExt(t)
+    private fun callableItself(t: Ty): Boolean = fnSig(t) != null || hasMemberNamed(t, "invoke") || fnSuper(t) != null
+    /** `operator fun String.invoke(n: Int)` makes the strings callable. */
+    private fun invokedByExt(t: Ty): Boolean = t !is Ty.NBox && (extFuns["invoke"]?.any { extMatches(t, it.params[0].type, it.typeParams) } == true || hasMext("invoke", t))
 
     /** `f(args)` for a value [f]; null if it is not [callable]. */
     internal fun invokeValue(f: Val, e: CallE): Val? = when {
         fnSig(f.t) != null -> invokeFn(f, e)
-        hasMemberNamed(f.t, "invoke") -> method(f, "invoke", e)
+        hasMemberNamed(f.t, "invoke") || invokedByExt(f.t) -> method(f, "invoke", e)
         else -> fnSuper(f.t)?.let { invokeFn(Val(f.v, it, f.owned), e) }
     }
 
