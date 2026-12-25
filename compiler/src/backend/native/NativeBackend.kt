@@ -525,10 +525,7 @@ class NativeBackend(internal val prog: Program, internal val genericClasses: Map
         val main = sigs["main"] ?: throw CompileError("no main function")
         genGlobals()
         for (f in prog.funs) if (f.typeParams.isEmpty()) skipWhileCollecting { genFun(f, null) }
-        // Throwable's message/cause are plain fields: an overriding getter would not be dispatched to.
         if (excMode && compilationContext.clrExceptions) globals.append(ClrExc.DECLS)
-        if (excMode) for (c in prog.classes) if (c.name !in PRELUDE_EXCEPTIONS && "Throwable" in classes.getValue(c.name).ancestors)
-            c.methods.firstOrNull { it.name == "\$prop\$message" || it.name == "\$prop\$cause" }?.let { fail("overriding Throwable.${it.name.removePrefix("\$prop\$")} in ${c.name} is not supported") }
         for (c in prog.classes) for (m in c.methods) if ((m.body != null || m.exprBody != null) && m.typeParams.isEmpty()) skipWhileCollecting { genFun(m, classes.getValue(c.name)) }
         for (c in prog.classes) if ((c.hasCtorBody || c.name in poly) && !clrPreludeException(c.name)) genInit(c, classes.getValue(c.name))
         for (c in prog.classes) if (c.hasCtorBody && !clrPreludeException(c.name)) genCtor(c, classes.getValue(c.name))
@@ -2275,7 +2272,11 @@ class NativeBackend(internal val prog: Program, internal val genericClasses: Map
             return
         }
         val f = StringBuilder("define internal void @k.uncaught() {\nentry:\n  %e = load ptr, ptr @rt_exc\n  %z = icmp eq ptr %e, null\n  br i1 %z, label %none, label %some\n")
-        f.append("none:\n  ret void\nsome:\n  %mp = getelementptr i8, ptr %e, i64 ${8 + llvmTarget.ptrBytes}\n  %m = load ptr, ptr %mp\n  %vt = getelementptr i8, ptr %e, i64 8\n  %v = load ptr, ptr %vt\n")
+        f.append("none:\n  ret void\nsome:\n  %vt = getelementptr i8, ptr %e, i64 8\n  %v = load ptr, ptr %vt\n")
+        val getter = slots.indexOf("\$prop\$message")
+        // An overridden `message` is computed: its getter runs like any other code, with no exception pending.
+        if (getter >= 0) f.append("  store ptr null, ptr @rt_exc\n  %gp = getelementptr ptr, ptr %v, i64 ${getter + VT_HEADER}\n  %g = load ptr, ptr %gp\n  %m = call ptr %g(ptr %e)\n")
+        else f.append("  %mp = getelementptr i8, ptr %e, i64 ${8 + llvmTarget.ptrBytes}\n  %m = load ptr, ptr %mp\n")
         val subs = subclassesOf("Throwable")
         subs.forEachIndexed { i, x ->
             val qn = exceptionName(x)

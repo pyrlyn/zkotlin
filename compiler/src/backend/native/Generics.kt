@@ -265,7 +265,7 @@ private fun boxCapturedVars(p: Program): Program {
     fun cls(c: ClassD): ClassD {
         val fm = HashMap<FieldD, FieldD>()
         val inits = c.inits.map { i -> when (i) {
-            is FieldD -> i.init?.let { x -> boxE(x).takeIf { it !== x }?.let { nx -> FieldD(i.name, i.type, i.isVar, nx, i.lateinit).also { fm[i] = it } } } ?: i
+            is FieldD -> i.init?.let { x -> boxE(x).takeIf { it !== x }?.let { nx -> FieldD(i.name, i.type, i.isVar, nx, i.lateinit, i.modifier).also { fm[i] = it } } } ?: i
             is Block -> box(i)
             else -> i
         } }
@@ -441,7 +441,7 @@ open class Subst(val env: Map<String, TypeRef>, open val rw: ((E) -> E?)? = null
 
     fun iface(d: InterfaceD, name: String): InterfaceD = InterfaceD(name, d.methods.map { fn(it) }, d.line)
 
-    fun field(f: FieldD): FieldD = fieldMemo.getOrPut(f) { FieldD(f.name, f.type?.let { ty(it) }, f.isVar, f.init?.let { e(it) }, f.lateinit) }
+    fun field(f: FieldD): FieldD = fieldMemo.getOrPut(f) { FieldD(f.name, f.type?.let { ty(it) }, f.isVar, f.init?.let { e(it) }, f.lateinit, f.modifier) }
 
     open fun fn(f: FunD): FunD = FunD(f.name, f.params.map { Param(it.name, ty(it.type), it.default?.let { d -> e(d) }, it.vararg, it.ctx) }, f.ret?.let { ty(it) },
         f.body?.let { block(it) }, f.exprBody?.let { e(it) }, f.line, f.typeParams, isSuspend = f.isSuspend)

@@ -216,7 +216,7 @@ internal fun NativeBackend.dataMethod(r: Val, n: String, e: CallE): Val? {
         when (n) {
             "copy" -> if (isData(t)) {
                 val cd = classDecls.getValue(t.name)
-                if (cd.ctorParams.any { p -> cd.fields.none { it.name == p.name } }) fail("copy() of a data class with plain constructor parameters is not supported")
+                if (cd.ctorParams.any { p -> cd.fields.none { it.name == p.name } && "\$prop\$${p.name}" !in classes.getValue(t.name).methods }) fail("copy() of a data class with plain constructor parameters is not supported")
                 val named = e.args.filterIsInstance<NamedE>().associateBy { it.name }
                 named.keys.forEach { k -> if (cd.ctorParams.none { it.name == k }) fail("unknown copy() parameter $k") }
                 val pos = e.args.filter { it !is NamedE }

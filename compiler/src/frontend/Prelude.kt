@@ -2010,7 +2010,11 @@ fun withPrelude(text: String, p: Program): Program {
     compilationContext.libClasses.addAll(lib.classes.map { it.name })
     compilationContext.libFuns.addAll(lib.funs.map { it.name })
     val taken = p.funs.map { it.name }.toSet() + p.classes.map { it.name }
-    return Program(p.funs + lib.funs.filter { it.name !in taken }, withLibraryProperties(p.classes, lib.ifaces) + lib.classes.filter { it.name !in taken }.map { if (it.name == "Result") resultFor(p, it) else it },
+    val libClasses = lib.classes.filter { it.name !in taken }.map { if (it.name == "Result") resultFor(p, it) else it }
+    val classes = ArrayList(withLibraryProperties(p.classes, lib.ifaces) + libClasses)
+    // `override val message` of an exception: the parser saw only the classes of the program.
+    if (p.classes.any { c -> libClasses.any { it.name == c.superClass } }) separateOverriddenProperties(classes) { emptyList() }
+    return Program(p.funs + lib.funs.filter { it.name !in taken }, classes,
         p.ifaces + lib.ifaces.filter { i -> p.ifaces.none { it.name == i.name } }, p.globals + lib.globals.filter { g -> p.globals.none { it.name == g.name } }, p.companions + lib.companions)
 }
 

@@ -185,11 +185,6 @@ class Parser(toks: List<Tok>) {
         else FunD(fname, emptyList(), rt, block(), null, line, typeParams, recv)
     }
 
-    /** The setter [name]; without a declared type [ty] its parameter takes the type inferred for the [getter] (inferReturnTypes). */
-    private fun setter(name: String, param: String, ty: TypeRef?, getter: String, body: Block, line: Int): FunD =
-        if (ty != null) FunD(name, listOf(Param(param, ty)), TypeRef("Unit", emptyList(), false), body, null, line)
-        else FunD(name, listOf(Param(param, TypeRef(GETTER_TYPE, listOf(TypeRef(getter, emptyList(), false)), false))), null, null, WhenE(null, listOf(WhenBranch(null, body)), line = line), line)
-
     /**
      * Accessors after a body property with an initializer (`var x: T = v` + `get() = ...` / `set(v) { field = v }`):
      * the backing field becomes `$bf$x`, the getter `$prop$x`, the setter `$set$x(v)`; `field` names the backing field.
@@ -216,13 +211,14 @@ class Parser(toks: List<Tok>) {
         }
         if (get == null && set == null) { if (!bare) p = save; return null }
         if ((set != null || bare) && !isVar) fail("val cannot have a setter")
-        val bfn = "\$bf\$$n"
+        // The class is part of the name: a property that this one overrides may have a value of its own.
+        val bfn = "\$bf\$${curClass ?: "anon$anonN"}\$$n"
         val sub = Subst(emptyMap(), rw = { x: E -> if (x is NameE && x.n == "field") NameE(bfn, line = x.line) else null },
             srw = { st: S -> if (st is AssignS && st.target is NameE && (st.target).n == "field") AssignS(NameE(bfn), st.op, sub0!!.e(st.value), line = st.line) else null })
         sub0 = sub
         val g = get?.let { sub.fn(it) } ?: FunD("\$prop\$$n", emptyList(), ty, null, NameE(bfn), f.init?.line ?: 0)
         val st = set?.let { sub.fn(it) } ?: if (isVar) setter("\$set\$$n", "v\$", ty, "\$prop\$$n", Block(listOf(AssignS(NameE(bfn), "=", NameE("v\$")))), g.line) else null
-        val bf = FieldD(bfn, f.type, true, f.init, f.lateinit)
+        val bf = FieldD(bfn, f.type, true, f.init, f.lateinit, f.modifier)
         return bf to listOfNotNull(g, st)
     }
     private var sub0: Subst? = null
@@ -418,7 +414,7 @@ class Parser(toks: List<Tok>) {
         } finally { ret = sr } }
         for (i in funs.indices) funs[i] = fn(funs[i])
         for (i in classes.indices) { val c = classes[i]
-            val fm = c.fields.associateWith { fd -> if (isLit(fd.init) && fd.type != null) FieldD(fd.name, fd.type, fd.isVar, lit(fd.type, fd.init!!), fd.lateinit) else fd }
+            val fm = c.fields.associateWith { fd -> if (isLit(fd.init) && fd.type != null) FieldD(fd.name, fd.type, fd.isVar, lit(fd.type, fd.init!!), fd.lateinit, fd.modifier) else fd }
             classes[i] = ClassD(c.name, c.fields.map { fm.getValue(it) }, c.supers, c.methods.map { fn(it) }, c.line, c.ctorParams.map { param(it) },
                 c.inits.map { if (it is FieldD) fm[it] ?: it else it }, c.superArgs, c.typeParams, c.enumEntries, c.isValue, c.superTypeArgs) }
         for (i in globals.indices) { val g = globals[i]; if (g.type != null && isLit(g.init)) globals[i] = VarS(g.name, g.isVar, g.type, lit(g.type, g.init), line = g.line) }
@@ -915,6 +911,7 @@ class Parser(toks: List<Tok>) {
             }
         }
         flattenIfaces(classes, ifaces)
+        separateOverriddenProperties(classes) { ifaceDefaults[it].orEmpty() }
         implementIfaceProps(classes, ifaces)
         // Creating an instance of a class initializes its companion object first.
         for (i in classes.indices) {
@@ -974,7 +971,7 @@ class Parser(toks: List<Tok>) {
         if (name !in objects) objects.add(name)
         // During its own initialization the object's global is not assigned yet: `Obj.x` in initializers means `this.x`.
         val self = Subst(emptyMap(), rw = { x: E -> if (x is NameE && x.n == name) NameE("this", line = x.line) else null })
-        val remap = fields.associateWith { f -> FieldD(f.name, f.type, f.isVar, f.init?.let { self.e(it) }, f.lateinit) }
+        val remap = fields.associateWith { f -> FieldD(f.name, f.type, f.isVar, f.init?.let { self.e(it) }, f.lateinit, f.modifier) }
         val inits2 = inits.map { i -> when (i) { is FieldD -> remap[i] ?: i; is Block -> self.block(i); else -> i } }
         return ClassD(name, fields.map { remap.getValue(it) }, supers, ms, line, emptyList(), inits2, superArgs, superTypeArgs = sta)
     }
@@ -1084,14 +1081,15 @@ class Parser(toks: List<Tok>) {
                 skipNL()
                 if (isOp("}")) break
                 var isConst = false; var isLate = false
-                var isPrivate = false; var isAbstract = false
+                var isPrivate = false; var isAbstract = false; var isOverride = false
                 if (isContextDecl()) { contextDecl(); continue }
                 if (pendingCtx != null && !isId("fun") && !isId("val") && !isId("var") && !(peek().k == K.ID && peek().s in MEMBER_MODS)) noCtx()
                 // `inline` on a member function (not `inline class`) only affects inlining, which we don't model.
                 while (true) {
                     if (isId("inline") && t[p + 1].k == K.ID && (t[p + 1].s == "fun" || t[p + 1].s in MEMBER_MODS)) { p++; continue }
                     if (!(peek().k == K.ID && peek().s in MEMBER_MODS && t[p + 1].k == K.ID)) break
-                    if (peek().s == "const") isConst = true; if (peek().s == "lateinit") isLate = true; if (peek().s == "private") isPrivate = true; if (peek().s == "abstract") isAbstract = true; p++ }
+                    if (peek().s == "const") isConst = true; if (peek().s == "lateinit") isLate = true; if (peek().s == "private") isPrivate = true; if (peek().s == "abstract") isAbstract = true
+                    if (peek().s == "override") isOverride = true; p++ }
                 if (pendingCtx != null && (isId("val") || isId("var"))) { ctxMemberProp(ms, props == null || isAbstract); continue }
                 if (isPrivate && curClass != null && (isId("val") || isId("var") || isId("fun")) && t[p + 1].k == K.ID) privateMembers.add(curClass!! to t[p + 1].s)
                 if (isPrivate && curIface != null && isId("fun") && t[p + 1].k == K.ID) privateIfaceFuns.getOrPut(curIface!!) { HashSet() }.add(t[p + 1].s)
@@ -1116,10 +1114,11 @@ class Parser(toks: List<Tok>) {
                     if (isAbstract && !isVar && ty != null && !isOp("=")) { ms.add(FunD("\$prop\$$n", emptyList(), ty, null, null, peek().line)); continue }
                     // Without an initializer (`lateinit var x: T`, or assigned in an `init` block) the property starts at
                     // the type's zero value (null for references) and is assignable during construction.
+                    val modifier = if (isPrivate) "private" else if (isOverride) "override" else null
                     val f = if (!isOp("=")) {
                         if (ty == null) fail("body properties need an initializer")
-                        FieldD(n, ty, true, zeroOf(ty), isLate)
-                    } else { next(); skipNLOnly(); FieldD(n, ty, isVar, expr()) }
+                        FieldD(n, ty, true, zeroOf(ty), isLate, modifier)
+                    } else { next(); skipNLOnly(); FieldD(n, ty, isVar, expr(), modifier = modifier) }
                     accessors(n, ty, f, isVar)?.let { (bf, acc) -> props.add(bf); inits.add(bf); ms.addAll(acc); continue }
                     props.add(f); inits.add(f)
                     val constOwner = curClass ?: curObject
@@ -1349,12 +1348,17 @@ class Parser(toks: List<Tok>) {
                 } else add.add(FunD(m.name, emptyList(), m.ret, null, NameE(n, line = c.line), c.line))
             }
             // `abstract val x: T` of a superclass overridden by a stored property: the getter returns the field.
-            for (m in ch.drop(1).flatMap { it.methods }) {
-                if (!m.name.startsWith("\$prop\$") || m.params.isNotEmpty() || m.body != null || m.exprBody != null) continue
-                val n = m.name.removePrefix("\$prop\$")
-                if (ch.any { x -> x.methods.any { it.name == m.name && (it.body != null || it.exprBody != null) } } || add.any { it.name == m.name }) continue
-                val fd = ch.firstNotNullOfOrNull { x -> x.fields.firstOrNull { it.name == n } } ?: continue
-                add.add(FunD(m.name, emptyList(), fd.type ?: m.ret, null, NameE(n, line = c.line), c.line))
+            var env = emptyMap<String, TypeRef>()  // the type parameters of the superclass at hand, as this class sees them
+            for ((x, a) in ch.zipWithNext()) {
+                val within = Subst(env); env = a.typeParams.zip(x.superTypeArgs[a.name].orEmpty().map { within.ty(it) }).toMap()
+                val sub = Subst(env)
+                for (m in a.methods) {
+                    if (!m.name.startsWith("\$prop\$") || m.params.isNotEmpty() || m.body != null || m.exprBody != null) continue
+                    val n = m.name.removePrefix("\$prop\$")
+                    if (ch.any { x -> x.methods.any { it.name == m.name && (it.body != null || it.exprBody != null) } } || add.any { it.name == m.name }) continue
+                    val fd = ch.firstNotNullOfOrNull { x -> x.fields.firstOrNull { it.name == n } } ?: continue
+                    add.add(FunD(m.name, emptyList(), fd.type ?: m.ret?.let { sub.ty(it) }, null, NameE(n, line = c.line), c.line))
+                }
             }
             // Found by the hidden fields: local classes may have been renamed since parsing.
             val ownAdded = add.filter { f -> c.fields.any { it.name == f.name.removePrefix("\$prop\$").removePrefix("\$set\$") } }.map { it.name }.toSet()
@@ -1420,7 +1424,7 @@ class Parser(toks: List<Tok>) {
         for (i in globals.indices) globals[i] = sub.s(globals[i]) as VarS
         for (i in classes.indices) {
             val c = classes[i]
-            val fields = c.fields.map { FieldD(it.name, it.type, it.isVar, it.init?.let { e -> sub.e(e) }, it.lateinit) }
+            val fields = c.fields.map { FieldD(it.name, it.type, it.isVar, it.init?.let { e -> sub.e(e) }, it.lateinit, it.modifier) }
             val inits = c.inits.map { if (it is FieldD) fields.first { f -> f.name == it.name } else sub.block(it as Block) }
             classes[i] = ClassD(c.name, fields, c.supers, c.methods.map { keepRecv(sub.fn(it), it) }, c.line, c.ctorParams, inits, c.superArgs?.map { sub.e(it) }, c.typeParams,
                 c.enumEntries?.map { (n, a) -> n to a.map { sub.e(it) } }, c.isValue, c.superTypeArgs)
@@ -1546,7 +1550,7 @@ class Parser(toks: List<Tok>) {
             val c = classes[i]
             val ms = c.methods.map { keepRecv(rewriter(c.name, it).fn(it), it) }
             val sub = rewriter(c.name, null)
-            val fields = c.fields.map { FieldD(it.name, it.type?.let { t -> sub.ty(t) }, it.isVar, it.init?.let { e -> sub.e(e) }, it.lateinit) }
+            val fields = c.fields.map { FieldD(it.name, it.type?.let { t -> sub.ty(t) }, it.isVar, it.init?.let { e -> sub.e(e) }, it.lateinit, it.modifier) }
             val inits = c.inits.map { if (it is FieldD) fields.first { f -> f.name == it.name } else sub.block(it as Block) }
             val o = innerOf[c.name]
             val of = if (o != null) listOf(FieldD("outer\$", TypeRef(o, generic.args(o), false), false)) else emptyList()
@@ -2043,7 +2047,7 @@ class Parser(toks: List<Tok>) {
                 val b = ((r as? WhenE)?.takeIf { it.subj == null }?.branches?.singleOrNull()?.takeIf { it.conds == null })?.body
                 return if (b != null && b.stmts.dropLast(1).all { it is ExprS && it.e is BoolL }) (b.stmts.last() as? ExprS)?.e ?: r else r
             }
-            val fields = c.fields.associateWith { f -> val x = f.init?.let { init(it, plain, c) }; if (x === f.init) f else FieldD(f.name, f.type, f.isVar, x, f.lateinit) }
+            val fields = c.fields.associateWith { f -> val x = f.init?.let { init(it, plain, c) }; if (x === f.init) f else FieldD(f.name, f.type, f.isVar, x, f.lateinit, f.modifier) }
             val inits = c.inits.map { if (it is FieldD) fields[it] ?: it else if (it is Block && declares(it)) lift(FunD("", plain, null, it, null, c.line), c, added).body!! else it }
             val superArgs = c.superArgs?.map { init(it, c.ctorParams, null) }
             if (added.isNotEmpty() || ms.zip(c.methods).any { (a, b) -> a !== b } || inits.zip(c.inits).any { (a, b) -> a !== b } || superArgs.orEmpty().zip(c.superArgs.orEmpty()).any { (a, b) -> a !== b })
@@ -2092,7 +2096,7 @@ class Parser(toks: List<Tok>) {
             return WhenE(null, listOf(WhenBranch(null, Block(ds.map { LocalDeclS(inClass(it), line = it.line) } + ExprS(x, line = line)))), line = line)
         }
         inClass = { c ->
-            val fields = c.fields.associateWith { f -> val x = f.init?.let { embed(it, c.line) }; if (x === f.init) f else FieldD(f.name, f.type, f.isVar, x, f.lateinit) }
+            val fields = c.fields.associateWith { f -> val x = f.init?.let { embed(it, c.line) }; if (x === f.init) f else FieldD(f.name, f.type, f.isVar, x, f.lateinit, f.modifier) }
             ClassD(c.name, c.fields.map { fields.getValue(it) }, c.supers, c.methods.map { inFn(it) }, c.line, c.ctorParams, c.inits.map { if (it is FieldD) fields[it] ?: it else it },
                 c.superArgs?.map { embed(it, c.line) }, c.typeParams, c.enumEntries, c.isValue, c.superTypeArgs)
         }
@@ -2124,7 +2128,7 @@ class Parser(toks: List<Tok>) {
             })
             return s.block(b)
         }
-        val fields = c.fields.associateWith { f -> f.init?.let { x -> FieldD(f.name, f.type, f.isVar, (closures(Block(listOf(ExprS(x)))).stmts.single() as ExprS).e, f.lateinit) } ?: f }
+        val fields = c.fields.associateWith { f -> f.init?.let { x -> FieldD(f.name, f.type, f.isVar, (closures(Block(listOf(ExprS(x)))).stmts.single() as ExprS).e, f.lateinit, f.modifier) } ?: f }
         return ClassD(c.name, c.fields.map { fields.getValue(it) }, c.supers, c.methods, c.line, c.ctorParams,
             c.inits.map { if (it is FieldD) fields[it] ?: it else if (it is Block) closures(it) else it }, c.superArgs, c.typeParams, c.enumEntries, c.isValue, c.superTypeArgs)
     }
@@ -2691,13 +2695,13 @@ class Parser(toks: List<Tok>) {
             next()
             nested(1) {
                 while (!isOp(")")) {
-                    var va = false
-                    while (peek().k == K.ID && (peek().s in MEMBER_MODS || peek().s == "vararg") && t[p + 1].k == K.ID) { if (peek().s == "vararg") va = true; p++ }
+                    var va = false; var modifier: String? = null
+                    while (peek().k == K.ID && (peek().s in MEMBER_MODS || peek().s == "vararg") && t[p + 1].k == K.ID) { when (val m = next().s) { "vararg" -> va = true; "private", "override" -> modifier = m } }
                     val kw = if (isId("val") || isId("var")) next().s else null
                     // `vararg val xs: T` is a list property, packed at call sites as for functions.
                     val n = ident(); expectOp(":"); val ty0 = type(); val ty = if (va) TypeRef("List", listOf(ty0), false) else ty0
                     ctorParams.add(Param(n, ty, if (isOp("=")) { next(); skipNLOnly(); defaultArg() } else null, va))
-                    if (kw != null) fields.add(FieldD(n, ty, kw == "var"))
+                    if (kw != null) fields.add(FieldD(n, ty, kw == "var", modifier = modifier))
                     commaOr(")")
                 }
             }
@@ -3020,7 +3024,7 @@ class Parser(toks: List<Tok>) {
         val sub = Subst(emptyMap(), rw = { x -> if (x is NameE && ((plain && x.n == "this") || x.n.startsWith("this@") && x.n.removePrefix("this@") !in enclosing)) { hit = true; NameE(n, line = x.line) } else null })
         val r: Any = when (d) {
             is FunD -> FunD(d.name, d.params, d.ret, d.body?.let { sub.block(it) }, d.exprBody?.let { sub.e(it) }, d.line, d.typeParams, d.recv, isSuspend = d.isSuspend)
-            is ClassD -> { val nf = HashMap<FieldD, FieldD>(); fun fd(f: FieldD) = nf.getOrPut(f) { FieldD(f.name, f.type, f.isVar, f.init?.let { sub.e(it) }, f.lateinit) }
+            is ClassD -> { val nf = HashMap<FieldD, FieldD>(); fun fd(f: FieldD) = nf.getOrPut(f) { FieldD(f.name, f.type, f.isVar, f.init?.let { sub.e(it) }, f.lateinit, f.modifier) }
                 ClassD(d.name, d.fields.map { fd(it) }, d.supers, d.methods.map { m ->
                 FunD(m.name, m.params, m.ret, m.body?.let { sub.block(it) }, m.exprBody?.let { sub.e(it) }, m.line, m.typeParams, m.recv, isSuspend = m.isSuspend) }, d.line,
                 d.ctorParams, d.inits.map { if (it is Block) sub.block(it) else if (it is FieldD) fd(it) else it }, d.superArgs?.map { sub.e(it) }, d.typeParams, d.enumEntries, d.isValue, d.superTypeArgs) }

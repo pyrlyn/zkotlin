@@ -918,9 +918,9 @@ private class SerializerGenerator(text: String, prog: Program) {
         val own = c.ctorParams.map { p -> property(p.name, p.type, texts.firstOrNull { Regex("""\bva[lr]\s+${p.name}\s*:""").containsMatchIn(it) } ?: "", false) }
         val body = bodyText(src, name) ?: ""
         val others = if (isObject(name)) emptyList() else c.fields.filter { f -> c.ctorParams.none { it.name == f.name } }.mapNotNull { f ->
-            val p = f.name.removePrefix("\$bf\$")
+            val p = if (f.name.startsWith("\$bf\$")) f.name.substringAfterLast('$') else f.name
             if (p.startsWith("\$")) return@mapNotNull null
-            if (p != f.name && !plainAccessors(c, p)) throw CompileError("@Serializable class $name: property '$p' with its own accessors and a value is not supported")
+            if (p != f.name && !plainAccessors(c, p, f.name)) throw CompileError("@Serializable class $name: property '$p' with its own accessors and a value is not supported")
             property(p, f.type, bodyProperty(body, p), true)
         }
         val all = inherited + own + others
@@ -928,11 +928,11 @@ private class SerializerGenerator(text: String, prog: Program) {
         return all
     }
 
-    /** Are the accessors of the property [p], which has a backing field, the default ones (`private set`)? */
-    private fun plainAccessors(c: ClassD, p: String): Boolean {
+    /** Are the accessors of the property [p], which has the backing field [field], the default ones (`private set`)? */
+    private fun plainAccessors(c: ClassD, p: String, field: String): Boolean {
         val get = c.methods.firstOrNull { it.name == "\$prop\$$p" }; val set = c.methods.firstOrNull { it.name == "\$set\$$p" }
         val stored = (set?.body?.stmts?.singleOrNull() as? AssignS)
-        return (get?.exprBody as? NameE)?.n == "\$bf\$$p" && stored != null && stored.op == "=" && (stored.value as? NameE)?.n == "v\$"
+        return (get?.exprBody as? NameE)?.n == field && stored != null && stored.op == "=" && (stored.value as? NameE)?.n == "v\$"
     }
 
     private fun classSerializer(name: String) {

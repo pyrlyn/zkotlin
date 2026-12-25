@@ -24,7 +24,7 @@ internal fun copyFun(n: FunD, o: FunD, name: String = n.name) = FunD(name, n.par
 
 /** Copy of [c] under [name], rewritten by [sub]. */
 internal fun copyClass(sub: Subst, c: ClassD, name: String): ClassD {
-    val fm = c.fields.associateWith { f -> FieldD(f.name, f.type?.let { sub.ty(it) }, f.isVar, f.init?.let { sub.e(it) }, f.lateinit) }
+    val fm = c.fields.associateWith { f -> FieldD(f.name, f.type?.let { sub.ty(it) }, f.isVar, f.init?.let { sub.e(it) }, f.lateinit, f.modifier) }
     return ClassD(name, c.fields.map { fm.getValue(it) }, c.supers.map { sub.ty(TypeRef(it, emptyList(), false)).name }, c.methods.map { copyFun(sub.fn(it), it) }, c.line,
         c.ctorParams.map { Param(it.name, sub.ty(it.type), it.default?.let { d -> sub.e(d) }, it.vararg) },
         c.inits.map { if (it is FieldD) fm[it] ?: it else sub.block(it as Block) }, c.superArgs?.map { sub.e(it) }, c.typeParams,
@@ -181,7 +181,7 @@ internal class OuterMembers(private val classes: List<ClassD>, private val iface
             val within = hidden + own.props.keys + own.funs + d.name
             val ctor = d.ctorParams.map { it.name }
             fun init(names: Set<String>) = Scoped(names + ctor, true).sub
-            val fields = d.fields.associateWith { f -> FieldD(f.name, f.type, f.isVar, f.init?.let { init(within).e(it) }, f.lateinit) }
+            val fields = d.fields.associateWith { f -> FieldD(f.name, f.type, f.isVar, f.init?.let { init(within).e(it) }, f.lateinit, f.modifier) }
             return ClassD(d.name, d.fields.map { fields.getValue(it) }, d.supers, d.methods.map { method(it, within) }, d.line,
                 d.ctorParams.map { p -> Param(p.name, p.type, p.default?.let { init(hidden).e(it) }, p.vararg) },
                 d.inits.map { if (it is Block) init(within).block(it) else fields[it] ?: it }, d.superArgs?.map { init(hidden).e(it) },
