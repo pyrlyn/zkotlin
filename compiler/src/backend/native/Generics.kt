@@ -175,6 +175,9 @@ private val INLINE_LAMBDAS = setOf("map", "filter", "forEach", "sumOf", "count",
 
 private fun boxCapturedVars(p: Program): Program {
     var used = false
+    /** Variables of a function type with a receiver: `s.f(1)` is a use of `f`. */
+    val receiverFuns = HashSet<String>()
+    fun receiverFun(callee: E): String? = (callee as? MemberE)?.n?.takeIf { it in receiverFuns && !callee.safe }
     /** Lambda nesting depth of each `var` declaration (min) and of assignments to each name (max). */
     fun names(b: Block, out: MutableMap<String, Int>, decl: MutableMap<String, Int>, reads: MutableMap<String, Int>, inline: Boolean = true) {
         val w = object {
@@ -190,7 +193,7 @@ private fun boxCapturedVars(p: Program): Program {
                     is NameE -> if (x.n !in shadow) reads[x.n] = maxOf(reads[x.n] ?: -1, d)
                     is PostIncE -> { asg(x.target, d); e(x.target, d) }
                     is StrL -> x.parts.forEach { if (it is E) e(it, d) }
-                    is CallE -> { e(x.callee, d); x.args.forEach { e(it, d) }; x.lambda?.let { lam(it, if (inline && x.callee is MemberE && x.callee.n in INLINE_LAMBDAS) d else d + 1) } }
+                    is CallE -> { receiverFun(x.callee)?.let { if (it !in shadow) reads[it] = maxOf(reads[it] ?: -1, d) }; e(x.callee, d); x.args.forEach { e(it, d) }; x.lambda?.let { lam(it, if (inline && x.callee is MemberE && x.callee.n in INLINE_LAMBDAS) d else d + 1) } }
                     is MemberE -> e(x.recv, d)
                     is IndexE -> { e(x.recv, d); e(x.idx, d) }
                     is BinE -> { e(x.l, d); e(x.r, d) }
@@ -224,6 +227,8 @@ private fun boxCapturedVars(p: Program): Program {
         w.blk(b, 0)
     }
     fun box(body: Block): Block {
+        receiverFuns.clear()
+        Subst(emptyMap(), srw = { x -> if (x is VarS && x.isVar && (x.type?.name == "\$FnR" || x.type?.name == "\$FnRS")) receiverFuns.add(x.name); null }).block(body)
         // Box a var assigned inside a closure, or read by a closure and reassigned anywhere (the closure must see it).
         fun captured(inline: Boolean): Set<String> {
             val assigned = HashMap<String, Int>(); val decl = HashMap<String, Int>(); val reads = HashMap<String, Int>()
@@ -239,7 +244,11 @@ private fun boxCapturedVars(p: Program): Program {
         if (boxed.isEmpty()) return body
         used = true
         lateinit var sub: Subst
-        sub = Subst(emptyMap(), { x -> if (x is NameE && x.n in boxed) MemberE(NameE(x.n, line = x.line), "v", false, line = x.line) else null },
+        fun cell(n: String, line: Int) = MemberE(NameE(n, line = line), "v", false, line = line)
+        sub = Subst(emptyMap(), { x -> if (x is NameE && x.n in boxed) cell(x.n, x.line)
+            else if (x is CallE && receiverFun(x.callee)?.let { it in boxed } == true)
+                CallE(cell((x.callee as MemberE).n, x.line), x.typeArgs, (listOf(x.callee.recv) + x.args).map { sub.e(it) }, x.lambda?.let { sub.block(it) }, line = x.line)
+            else null },
             { x -> if (x is VarS && x.isVar && x.name in boxed)
                 VarS(x.name, false, null, CallE(NameE("\$Ref"), listOfNotNull(x.type), listOf(sub.e(x.init)), null, line = x.line), line = x.line)
                 else null })

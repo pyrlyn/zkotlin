@@ -2953,6 +2953,12 @@ class NativeBackend(internal val prog: Program, internal val genericClasses: Map
             }
             return invokeFn(genExpr(callee), e)
         }
+        // The same with a `var fn` that closures share through a cell: the call is `fn.v()`.
+        if (callee is MemberE && callee.n == "v") {
+            val ft = (probeType(callee.recv) as? Ty.Cls)?.takeIf { it.name.startsWith("\$Ref\$") }?.let { classes[it.name]?.fields?.firstOrNull()?.second }
+            if (ft != null && isRecvFn(ft) && fnSig(ft)!!.params.size == allArgs(e).size + 1 && (lookup("this") != null || owner != null))
+                return invokeFn(genExpr(callee), CallE(callee, e.typeArgs, listOf(receiverOf(fnSig(ft)!!.params[0]) ?: NameE("this", line = line)) + e.args, e.lambda, line = e.line))
+        }
         // `x.fn(args)` / `x?.fn(args)` for a local `fn: R.(A) -> X` or `fn: context(C) R.(A) -> X`: invoke with `x` as the receiver argument.
         // In a lambda `fn` can also be a property of the object around it. (One `is` check for all of this: with a nullable
         // `callee as? MemberE` next to it Kotlin/Native 2.4.21 takes the later `callee is MemberE` for true.)
