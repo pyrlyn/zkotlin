@@ -1950,7 +1950,7 @@ private val EXTRA_PARTS = listOf(
     Regex("""\.(mod|floorDiv|count(One|LeadingZero|TrailingZero)Bits|take(Highest|Lowest)OneBit|rotate(Left|Right))\(""") to NUMBER_FUNS,
 )
 
-private val IMPLICIT_RECEIVER = Regex("""\b(apply|run|with|build(String|List|Set|Map))\b|\bfun\s+(<[^>]*>\s*)?\w+(<[^>\n]*>)?\??\.\w+\(""")
+private val IMPLICIT_RECEIVER = Regex("""\b(apply|run|with|build(String|List|Set|Map))\s*[({<]|\bfun\s+(<[^>]*>\s*)?\w+(<[^>\n]*>)?\??\.\w+\(""")
 private val IMPLICIT_CALL = Regex("""[{;(=\n]\s*(\w+)\s*([({<])""")
 
 /** Calls that may have an implicit receiver (`xs.apply { removeAll { it > 1 } }`), written with a dot as the parts of the library are looked for. */
