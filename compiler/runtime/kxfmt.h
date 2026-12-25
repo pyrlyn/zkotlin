@@ -2,8 +2,9 @@
  * runtime.js formats with JS numbers). printf would link musl's printf_core and, on wasm32, 128-bit soft-float for
  * long double: about 17 KB of every wasm module. Tested against snprintf/strtod by compiler/tests/runtime/fmt_test.c.
  *
- * kx_fmt_fp produces the digits the old snprintf("%.*e", p) / strtod loop did: the first precision p = 0..16 whose
- * correctly rounded (half to even) decimal reads back as the same double (or float), found with exact big-number
+ * kx_fmt_fp produces the digits the old snprintf("%.*e", p) / strtod loop did: the first precision p = 1..16 (never one
+ * digit: Kotlin prints the nearer 4.9E-324, not the shorter 5E-324) whose correctly rounded (half to even) decimal
+ * reads back as the same double (or float), found with exact big-number
  * arithmetic on the value and the two midpoints to its neighbours. */
 #ifndef KXFMT_H
 #define KXFMT_H
@@ -59,8 +60,6 @@ static int kx_fmt_fp(char *buf, double d, int f32) {
     uint64_t bits; memcpy(&bits, &d, 8);
     int neg = (int)(bits >> 63);
     if (d == 1.0 / 0.0 || d == -1.0 / 0.0) { const char *s = neg ? "-Infinity" : "Infinity"; size_t n = strlen(s); memcpy(buf, s, n + 1); return (int)n; }
-    /* MIN_VALUE: Kotlin prints the nearer two digits, not the shortest form (5E-324, 1E-45). */
-    if (f32 ? (d == 0x1p-149 || d == -0x1p-149) : (bits << 1) == 2) { const char *s = f32 ? "-1.4E-45" : "-4.9E-324"; if (!neg) s++; memcpy(buf, s, strlen(s) + 1); return (int)strlen(s); }
     if (d == 0) { const char *s = neg ? "-0.0" : "0.0"; memcpy(buf, s, strlen(s) + 1); return (int)strlen(s); }
     /* d = m * 2^e with the neighbours of the target format (double: 53-bit, float: 24-bit significand). */
     uint64_t m; int e, lowerTight;
@@ -82,7 +81,7 @@ static int kx_fmt_fp(char *buf, double d, int f32) {
     int nh = kxf_exact(2 * m + 1, e - 1, hi, &xh);
     int even = (m & 1) == 0; /* round-to-nearest-even: a midpoint reads back as d iff d's significand is even */
     char digits[24]; int nd = 0, exp = xv;
-    for (int p = 0; p <= 16; p++) {
+    for (int p = 1; p <= 16; p++) {
         int keep = p + 1; exp = xv;
         if (keep >= nv) { memcpy(digits, v, (size_t)nv); for (nd = nv; nd < keep; nd++) digits[nd] = '0'; }
         else {

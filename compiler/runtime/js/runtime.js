@@ -337,7 +337,8 @@ function _i64s(a, ah, u) {
 // Kotlin's Double/Float toString as runtime.c's fmt_fp writes it: the fewest digits (correctly rounded, ties to even)
 // that read back as x (f: the float reader for a float, else 0); plain for 1e-3 <= |x| < 1e7, else D.DDDE<exp>.
 // toExponential() gives those digits for a double, except a power of two (its lower neighbour is nearer than its
-// upper one); a power of two and a float take fmt_fp's loop over the precision p. toExponential(p) rounds ties up,
+// upper one) and a subnormal (Kotlin prints two digits at least, the nearest ones: 4.9E-324, not 5E-324); these and
+// floats take fmt_fp's loop over the precision p. toExponential(p) rounds ties up,
 // so an exact tie (the exact digits t are p + 2 long and end in 5) is rounded to even here.
 function _kfmt(x, f) {
   if (x !== x) return "NaN";
@@ -345,9 +346,9 @@ function _kfmt(x, f) {
   if (x === 1 / 0 || x === -1 / 0) return x < 0 ? "-Infinity" : "Infinity";
   let s = x.toExponential();
   _cd[0] = x;
-  if (f || !_ci[0] && !(_ci[1] & 1048575)) {
+  if (f || !_ci[0] && !(_ci[1] & 1048575) || Math.abs(x) < 1e-307) {
     const T = x.toExponential(100), t = T.replace(/^-|\.|0*e.*/g, "");
-    for (let p = 0; ; p++) {
+    for (let p = 1; ; p++) {
       s = t.length === p + 2 && t[p + 1] === "5" && t[p] % 2 === 0 ? (x < 0 ? "-" : "") + t[0] + "." + t.slice(1, p + 1) + "e" + T.split("e")[1] : x.toExponential(p);
       if (p === 16 || (f ? f(s) : +s) === x) break; // fmt_fp stops at 17 digits too (x may not be a float)
     }
