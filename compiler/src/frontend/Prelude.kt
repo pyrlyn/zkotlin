@@ -650,7 +650,7 @@ fun <T> ArrayList<T>.kxListMinusAll(elements: ArrayList<T>): ArrayList<T> { val 
 """
 private val LIST_OPERATORS_USE = Regex("""([lL]ist|[aA]rray)|\.(map|filter|sorted|split|distinct|reversed|take|drop|chunked|keys|values)""")
 
-/** Set algebra. `kxAll_plus` and `kxAll_minus` are the overloads that take a collection. */
+/** Set algebra. `kxAll_` marks the overloads that take a collection, `kxSet_` those of lists that take a set. */
 private const val SET_FUNS = """
 fun <T> ArrayList<T>.union(other: ArrayList<T>): HashSet<T> { val s = HashSet<T>(); for (x in this) s.add(x); for (x in other) s.add(x); return s }
 fun <T> ArrayList<T>.intersect(other: ArrayList<T>): HashSet<T> { val o = other.toSet(); val s = HashSet<T>(); for (x in this) if (o.contains(x)) s.add(x); return s }
@@ -659,6 +659,13 @@ operator fun <T> HashSet<T>.plus(element: T): HashSet<T> { val s = toList().toSe
 operator fun <T> HashSet<T>.minus(element: T): HashSet<T> { val s = toList().toSet(); s.remove(element); return s }
 fun <T> HashSet<T>.kxAll_plus(elements: ArrayList<T>): HashSet<T> = toList().union(elements)
 fun <T> HashSet<T>.kxAll_minus(elements: ArrayList<T>): HashSet<T> = toList().subtract(elements)
+fun <T> HashSet<T>.containsAll(elements: ArrayList<T>): Boolean { for (x in elements) if (!contains(x)) return false; return true }
+fun <T> HashSet<T>.removeAll(predicate: (T) -> Boolean): Boolean { val n = size; for (x in toList()) if (predicate(x)) remove(x); return size != n }
+fun <T> HashSet<T>.retainAll(predicate: (T) -> Boolean): Boolean { val n = size; for (x in toList()) if (!predicate(x)) remove(x); return size != n }
+fun <T> HashSet<T>.kxAll_removeAll(elements: ArrayList<T>): Boolean { val n = size; for (x in elements) remove(x); return size != n }
+fun <T> HashSet<T>.kxAll_retainAll(elements: ArrayList<T>): Boolean { val o = elements.toSet(); val n = size; for (x in toList()) if (!o.contains(x)) remove(x); return size != n }
+fun <T> ArrayList<T>.kxSet_removeAll(elements: HashSet<T>): Boolean { val n = size; val r = ArrayList<T>(); for (x in this) if (!elements.contains(x)) r.add(x); if (r.size == n) return false; clear(); for (x in r) add(x); return true }
+fun <T> ArrayList<T>.kxSet_retainAll(elements: HashSet<T>): Boolean { val n = size; val r = ArrayList<T>(); for (x in this) if (elements.contains(x)) r.add(x); if (r.size == n) return false; clear(); for (x in r) add(x); return true }
 """
 
 /**
@@ -706,6 +713,11 @@ class ArrayDeque<T>() {
     override fun toString(): String = "" + toList()
 }
 fun <T> kxDequeOf(elements: ArrayList<T>): ArrayDeque<T> { val d = ArrayDeque<T>(); d.addAll(elements); return d }
+fun <T> ArrayDeque<T>.kxChange(to: ArrayList<T>): Boolean { if (to.size == size) return false; clear(); addAll(to); return true }
+fun <T> ArrayDeque<T>.removeAll(predicate: (T) -> Boolean): Boolean { val r = toList(); r.removeAll(predicate); return kxChange(r) }
+fun <T> ArrayDeque<T>.retainAll(predicate: (T) -> Boolean): Boolean { val r = toList(); r.retainAll(predicate); return kxChange(r) }
+fun <T> ArrayDeque<T>.kxAll_removeAll(elements: ArrayList<T>): Boolean { val r = toList(); r.kxAll_removeAll(elements); return kxChange(r) }
+fun <T> ArrayDeque<T>.kxAll_retainAll(elements: ArrayList<T>): Boolean { val r = toList(); r.kxAll_retainAll(elements); return kxChange(r) }
 """
 private val DEQUE_USE = Regex("""\bArrayDeque\b""")
 
@@ -809,6 +821,8 @@ fun <T> ArrayList<T>.removeAll(predicate: (T) -> Boolean): Boolean {
     return changed
 }
 fun <T> ArrayList<T>.retainAll(predicate: (T) -> Boolean): Boolean = removeAll { !predicate(it) }
+fun <T> ArrayList<T>.kxAll_removeAll(elements: ArrayList<T>): Boolean = removeAll { elements.indexOf(it) >= 0 }
+fun <T> ArrayList<T>.kxAll_retainAll(elements: ArrayList<T>): Boolean = removeAll { elements.indexOf(it) < 0 }
 fun <T> ArrayList<T>?.isNullOrEmpty(): Boolean = this == null || this.size == 0
 fun <T> ArrayList<T>?.orEmpty(): ArrayList<T> = if (this == null) ArrayList<T>() else this
 fun <T> ArrayList<T>.ifEmpty(defaultValue: () -> ArrayList<T>): ArrayList<T> = if (size == 0) defaultValue() else this
@@ -849,10 +863,10 @@ fun <K, V, R> HashMap<K, V>.mapKeys(transform: (MapEntry__<K, V>) -> R): HashMap
 """
 private val SET_COPIES = setOf("toSet", "toMutableSet", "toHashSet")
 /** Functions of lists that the backend implements itself or that are in [LIST_EXT]: also reached through `toList()`. */
-private val LIST_MEMBER_NAMES = setOf("map", "filter", "forEach", "forEachIndexed", "count", "sumOf", "sum", "indexOfFirst", "indexOfLast", "first", "last", "firstOrNull", "lastOrNull", "sorted", "sortedDescending", "sortedBy", "sortedByDescending", "reversed")
-val COLLECTION_FUN_NAMES: Set<String> = LIST_MEMBER_NAMES + "asFlow" + Regex("""fun <[^>]*> ArrayList<.*?>\??\.(?:kxp_)?(\w+)\(""").findAll(COLLECTION_FUNS).map { it.groupValues[1] }.toSet() +
-    setOf("slice", "groupingBy", "union", "intersect", "subtract", "zip", "random", "randomOrNull", "shuffled") + SET_COPIES + MORE_LIST_FUN_NAMES
-private val COLLECTION_FUNS_USE = Regex("""\.(${(COLLECTION_FUN_NAMES - "forEach" - SET_COPIES + listOf("filterIsInstance", "filterKeys", "filterValues", "mapValues", "mapKeys")).joinToString("|")})\s*[({<]|\.entries\b""")
+private val LIST_MEMBER_NAMES = setOf("map", "filter", "forEach", "forEachIndexed", "count", "sumOf", "sum", "indexOfFirst", "indexOfLast", "first", "last", "firstOrNull", "lastOrNull", "sorted", "sortedDescending", "sortedBy", "sortedByDescending", "sortedWith", "reversed", "withIndex")
+val COLLECTION_FUN_NAMES: Set<String> = LIST_MEMBER_NAMES + "asFlow" + Regex("""fun <[^>]*> ArrayList<.*?>\??\.(?:kxp_|kxAll_)?(\w+)\(""").findAll(COLLECTION_FUNS).map { it.groupValues[1] }.toSet() +
+    setOf("slice", "groupingBy", "union", "intersect", "subtract", "zip", "random", "randomOrNull", "shuffled") + SET_COPIES + MORE_LIST_FUN_NAMES - LIST_CHANGES // A change of the copy would be lost.
+private val COLLECTION_FUNS_USE = Regex("""\.(${(COLLECTION_FUN_NAMES - "forEach" - SET_COPIES + listOf("removeAll", "retainAll", "reverse", "filterIsInstance", "filterKeys", "filterValues", "mapValues", "mapKeys")).joinToString("|")})\s*[({<]|\.entries\b""")
 
 /** `Comparator`, `compareBy` and the list functions that take a comparator. `Comparator { a, b -> }` is a function here. */
 const val COMPARATORS = """

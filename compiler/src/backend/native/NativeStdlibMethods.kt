@@ -557,6 +557,13 @@ internal fun NativeBackend.method(r: Val, n0: String, e0: CallE): Val {
     if (t == Ty.Str && "kxRange_$n" in extFuns && e0.args.isNotEmpty() && e0.args[0] !is NamedE && (probeType(e0.args[0]) as? Ty.Cls)?.name == "IntRange") return method(r, "kxRange_$n", e0)
     // `s.startsWith(prefix, startIndex)`; a Boolean there is `ignoreCase`.
     if (t == Ty.Str && "kxFrom_$n" in extFuns && e0.args.getOrNull(1)?.let { a -> if (a is NamedE) a.name == "startIndex" else probeType(a) == Ty.I32 } == true) return method(r, "kxFrom_$n", e0)
+    // `list.removeAll(collection)`: without a prefix it is the overload that takes a predicate.
+    if ((n == "removeAll" || n == "retainAll") && e0.args.size == 1 && (hasMember(t, "kxAll_$n") || !hasMember(t, n) && extFuns["kxAll_$n"].orEmpty().any { extMatches(t, it.params[0].type, it.typeParams) }))
+        probeType(e0.args[0]).let { a ->
+            if (t is Ty.ListTy && "kxSet_$n" in extFuns && instOrigin[(a as? Ty.Cls)?.name]?.first == "HashSet") return method(r, "kxSet_$n", e0)
+            val empty = a == null && ((e0.args[0] as? CallE)?.callee as? NameE)?.n == "emptyList"
+            if (empty || a is Ty.ListTy || a is Ty.Arr || copiesToList(a) || isIterable(a)) return method(r, "kxAll_$n", e0)
+        }
     // `set + collection`.
     if ((n == "plus" || n == "minus") && e0.args.size == 1 && t is Ty.Cls && hasMember(t, "kxAll_$n") &&
         probeType(e0.args[0])?.let { a -> (a is Ty.ListTy || a is Ty.Arr || copiesToList(a)) && a != instOrigin.getValue(t.name).second.singleOrNull()?.let { resolve(it) } } == true)
