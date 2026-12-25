@@ -3184,7 +3184,7 @@ class Parser(toks: List<Tok>) {
                 l = BinE(if (neg) BinOp.NOT_IN else BinOp.IN, l, binary(level + 1), line = tk.line)
                 continue
             }
-            if (levels[level] === INFIX_FUNS && tk.k == K.ID && tk.s in userInfix && tk.s !in INFIX_FUNS) {
+            if (levels[level] === INFIX_FUNS && tk.k == K.ID && tk.s in userInfix) {
                 p++; skipNLOnly()
                 l = CallE(MemberE(l, tk.s, false, line = tk.line), emptyList(), listOf(binary(level + 1)), null).also { it.line = tk.line; it.infix = true }
                 continue

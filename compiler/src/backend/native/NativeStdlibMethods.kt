@@ -506,6 +506,8 @@ internal fun NativeBackend.method(r: Val, n0: String, e0: CallE): Val {
         return withTemps(listOf(r)) { (x) -> genExpr(BinE(if (n == "inc") BinOp.PLUS else BinOp.MINUS, x, IntL(1, false), line = line)) }
     if (e0.args.isEmpty() && (n == "not" && t == Ty.I1 || (n == "unaryMinus" || n == "unaryPlus") && (t == Ty.I32 || t == Ty.I64 || t.isFp)))
         return withTemps(listOf(r)) { (x) -> genExpr(UnE(when (n) { "not" -> UnOp.NOT; "unaryMinus" -> UnOp.NEG; else -> UnOp.PLUS }, x, line = line)) }
+    if (t == Ty.I1 && (n == "and" || n == "or" || n == "xor") && e0.args.size == 1 && e0.lambda == null && operatorExtensions(t, n, e0.args[0]).isEmpty())
+        return withTemps(listOf(r)) { (x) -> genExpr(BinE(BinOp.of(n), x, e0.args[0], line = line)) }
     val nn = nonNullRecv; nonNullRecv = false
     // Bitwise members called as methods: `x.shl(2)`, `x.inv()` (they win over an extension when the receiver is `y!!`).
     if ((t == Ty.I32 || t == Ty.I64 || t == Ty.U32 || t == Ty.U64) && (nn || extFuns[n]?.none { extMatches(t, it.params[0].type, it.typeParams) } != false) && e0.lambda == null && e0.args.none { it is NamedE }) {
