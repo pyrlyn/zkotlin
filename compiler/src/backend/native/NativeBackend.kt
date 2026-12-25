@@ -5577,6 +5577,19 @@ class NativeBackend(internal val prog: Program, internal val genericClasses: Map
     /** A Char or a Boolean as an Int, for comparisons. */
     private fun Val.asInt(): Val = Val(if (t == Ty.I1) emitT("zext i1 $v to i32") else v, Ty.I32)
 
+    /** Does the program contain a callable reference (`::f`)? Anonymous functions (`$af`) are written as one, too. */
+    private val hasReferences by lazy {
+        var found = false
+        val find = Subst(emptyMap(), rw = { x -> if (x is UnE && x.op == UnOp.REF && x.ref?.startsWith("\$") != true) found = true; null })
+        prog.funs.forEach { find.fn(it) }
+        prog.globals.forEach { find.e(it.init) }
+        for (c in prog.classes) {
+            c.methods.forEach { find.fn(it) }; c.superArgs?.forEach { find.e(it) }
+            c.fields.forEach { f -> f.init?.let { find.e(it) } }; c.inits.forEach { if (it is Block) find.block(it) }
+        }
+        found
+    }
+
     internal fun compare(op: BinOp, a0: Val, b0: Val): Val {
         // Operands typed by a supertype compare with the equality of their dynamic types.
         fun dynamic(v: Val, other: Val) = if ((op == BinOp.EQ || op == BinOp.NE) && v.v != "null" && other.v != "null" && overriddenBelow(v.t, "equals")) Val(v.v, Ty.Iface("Any"), v.owned) else v
@@ -5590,8 +5603,13 @@ class NativeBackend(internal val prog: Program, internal val genericClasses: Map
             releaseIfOwned(a); releaseIfOwned(b)
             return Val(if (op == BinOp.EQ) "false" else "true", Ty.I1)
         }
-        if ((op == BinOp.EQ || op == BinOp.NE) && a.v != "null" && b.v != "null" && listOf(a.t, b.t).any { it is Ty.Iface && it.name.startsWith("\$Fn") })
-            fail("equality of function values is not supported")
+        if ((op == BinOp.EQ || op == BinOp.NE) && a.v != "null" && b.v != "null" && listOf(a.t, b.t).any { it is Ty.Iface && it.name.startsWith("\$Fn") }) {
+            // A lambda equals only itself, but every evaluation of `::f` makes an object equal to the others.
+            if (fnSig(a.t) == null || fnSig(b.t) == null || hasReferences) fail("equality of function values is not supported in a program with callable references")
+            val same = emitT("icmp ${if (op == BinOp.EQ) "eq" else "ne"} ptr ${a.v}, ${b.v}")
+            releaseIfOwned(a); releaseIfOwned(b)
+            return Val(same, Ty.I1)
+        }
         // A list used as an `Iterable` is wrapped ([toIterable]): comparing the objects would not compare the elements.
         if ((op == BinOp.EQ || op == BinOp.NE) && a.v != "null" && b.v != "null" && (iterableElem(a.t) != null || iterableElem(b.t) != null))
             fail("equality of Iterable values is not supported")
