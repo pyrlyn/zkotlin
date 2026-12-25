@@ -97,7 +97,8 @@ fun moreFuns(text: String): String {
     for (name in MORE_FUNS_BY_NAME.keys) if (name in words) add(name)
     if ("contentDeepToString" in words) sb.append(deepText())
     for (t in PRIMITIVES) {
-        if ("${t}Array" in words || arrayOf(t) in words) {
+        // A program may have a class `UIntArray` of its own.
+        if (("${t}Array" in words || arrayOf(t) in words) && !Regex("\\bclass\\s+${t}Array\\b").containsMatchIn(text)) {
             sb.append(arrayFuns(t))
             for (f in listOf("asList", "toTypedArray")) if (f in words) sb.append("fun ${t}Array.$f(): ArrayList<$t> = this.toList()\n")
             if ("contentHashCode" in words) sb.append("fun ${t}Array.contentHashCode(): Int = this.toList().hashCode()\n")
