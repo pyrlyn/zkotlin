@@ -2869,8 +2869,9 @@ class NativeBackend(internal val prog: Program, internal val genericClasses: Map
         val vFrom = cur
         br(le)
         startBlock(le)
-        // An owned call result (`f()?.g()`, or a field retained from a temporary receiver) stays owned.
-        return Val(emitT("phi ptr [ null, %$from ], [ ${v.v}, %$vFrom ]"), v.t, !unitR && (v.t is Ty.NBox || v.owned))
+        // An owned call result (`f()?.g()`, or a field retained from a temporary receiver) stays owned, as does the box of
+        // a primitive; the box in a field (`a?.x` with `x: Int?`) belongs to the object.
+        return Val(emitT("phi ptr [ null, %$from ], [ ${v.v}, %$vFrom ]"), v.t, !unitR && v.owned)
     }
 
     /**
