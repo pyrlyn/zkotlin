@@ -1,0 +1,26 @@
+{"a":[1.5,null,true],"b":"s"}
+Array(items=[Str(v=q)])
+Boolean(v=false)
+loading Loading
+[a, b] Success(items=[a, b])
+load e x Error(message=e)
+saving
+saved 3
+save e c
+save f null
+Success(id=4)
+Loading
+Loading
+6
+9
+[xx, yy]
+3
+List
+List
+Error
+(1, 2)
+true
+true
+true
+false
+Error(message=ref)

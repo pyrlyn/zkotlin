@@ -324,9 +324,9 @@ internal fun NativeBackend.runtimeClassName(t: Ty): String? = when (t) {
 /** Simple and qualified name of the program's class [n] (a generic instance has its class's); null for one without a name. */
 private fun NativeBackend.classNames(n: String): Pair<String, String>? {
     val base = instOrigin[n]?.first ?: n
-    if (base !in classDecls && base !in genericClasses && base !in PRELUDE_EXCEPTIONS) return null
+    if (base !in classDecls && base !in genericClasses && base !in PRELUDE_EXCEPTIONS && base !in NestedClasses.outer.values) return null
     val outer = NestedClasses.outer[base]
-    val simple = if (outer == null) base else base.removePrefix("$outer$")
+    val simple = writtenName(if (outer == null) base else base.removePrefix("$outer$"))
     if ('$' in simple) return null
     return simple to (if (outer == null) simple else (classNames(outer) ?: return null).second + "." + simple)
 }
@@ -348,9 +348,10 @@ internal fun NativeBackend.classLiteral(x: E): Val {
         runtimeClassName(v.t) ?: fail("class literal of a ${v.t} value is not supported (runtime class unknown)")
     }
     if (n !in STD_KCLASS && n !in classDecls) fail("class literal of $n is not supported")
-    val q = STD_KCLASS[n] ?: n
+    val names = classNames(n)
+    val q = STD_KCLASS[n] ?: names?.second ?: n
     fun str(s: String) = strL(s).also { it.line = line }
-    return genExpr(CallE(NameE("KClass", line = line), emptyList(), listOf(str(n), str(q)), null, line = line))
+    return genExpr(CallE(NameE("KClass", line = line), emptyList(), listOf(str(names?.first ?: n), str(q)), null, line = line))
 }
 
 /** Name of the exception class [n] as the JVM prints it. */

@@ -46,22 +46,26 @@ private fun compileOnce(src: String, sourceFile: String, sourceDir: String, emit
     } finally { compilationContext = previous }
 }
 
-/** `kotlin.math.max(a, b)` -> `max(a, b)` and `kotlin.random.Random` -> `Random`, unless the program declares that name. */
+/** `kotlin.math.max(a, b)` -> `max(a, b)`, `kotlin.random.Random` -> `Random` and `kotlin.Boolean` -> `Boolean`, unless the program declares that name. */
 private fun unqualifyLibrary(toks: List<Tok>): List<Tok> {
     val ts = toks.filter { it.k != K.NL }.map { it.s }
     if ("kotlin" !in ts) return toks
     val declared = ts.indices.filter { it > 0 && ts[it - 1] in setOf("fun", "val", "var", "class", "object", "interface") }.map { ts[it] }.toSet()
     val out = ArrayList<Tok>(toks.size); var i = 0
     while (i < toks.size) {
-        if (i + 4 < toks.size && toks[i].k == K.ID && toks[i].s == "kotlin" && toks[i + 1].s == "." && toks[i + 2].s in setOf("math", "random") && toks[i + 3].s == "." && toks[i + 4].s !in declared &&
-            (i == 0 || toks[i - 1].s !in setOf("import", "package", "."))) i += 4
+        if (i + 4 < toks.size && toks[i].k == K.ID && toks[i].s == "kotlin" && toks[i + 1].s == "." && (i == 0 || toks[i - 1].s !in setOf("import", "package", "."))) {
+            val at = if (toks[i + 2].s in setOf("math", "random", "collections") && toks[i + 3].s == ".") i + 4 else i + 2
+            if (toks[at].s !in declared && (toks[at].s in LIBRARY_TYPE_NAMES || at == i + 4)) i = at
+        }
         out.add(toks[i++])
     }
     return out
 }
 
-private fun compileInContext(src: String, clrExports: MutableSet<String>?): String {
-    var toks = unqualifyLibrary(Lexer(src).lex())
+private fun compileInContext(source: String, clrExports: MutableSet<String>?): String {
+    val written = Lexer(source).lex()
+    val src = uniqueNestedNames(source, written)
+    var toks = unqualifyLibrary(if (src === source) written else Lexer(src).lex())
     // Text whose words decide which prelude parts are merged (withPrelude / withAny scan it), with the generated code.
     var text = src
     renameSuspendMain(toks)?.let { renamed ->

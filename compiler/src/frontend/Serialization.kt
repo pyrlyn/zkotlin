@@ -841,7 +841,7 @@ private class SerializerGenerator(text: String, prog: Program) {
         while (todo.isNotEmpty()) { val x = todo.removeAt(todo.size - 1); if (seen.add(x)) todo.addAll(supers(x)) }
         return seen
     }
-    private fun qualified(n: String): String = NestedClasses.outer[n]?.let { qualified(it) + "." + n } ?: n
+    private fun qualified(n: String): String = NestedClasses.outer[n]?.let { qualified(it) + "." + writtenName(n) } ?: n
     private fun serialName(n: String) = byName[n]?.let { SERIAL_NAME.find(it.groupValues[1])?.groupValues?.get(1) } ?: (pkg + qualified(n))
     private fun modified(n: String, mod: String) = Regex("""\b$mod\b""").containsMatchIn(byName.getValue(n).groupValues[2])
     private fun isObject(n: String) = byName[n]?.groupValues?.get(3) == "object" || Regex("""\bobject\s+$n\b""").containsMatchIn(src)

@@ -94,8 +94,8 @@ class Parser(toks: List<Tok>) {
         fun call(r: E, n: String) = CallE(MemberE(r, n, false, line = l), emptyList(), emptyList(), null, line = l)
         if ("toString" !in have) {
             val parts = ArrayList<StrPart>()
-            props.forEachIndexed { i, p -> parts.add(StrText((if (i == 0) c.name + "(" else ", ") + p.name + "=")); parts.add(nm(p.name)) }
-            parts.add(StrText(if (props.isEmpty()) c.name + "()" else ")"))
+            props.forEachIndexed { i, p -> parts.add(StrText((if (i == 0) writtenName(c.name) + "(" else ", ") + p.name + "=")); parts.add(nm(p.name)) }
+            parts.add(StrText(if (props.isEmpty()) writtenName(c.name) + "()" else ")"))
             ms.add(FunD("toString", emptyList(), TypeRef("String", emptyList(), false), null, StrL(parts, line = l), l))
         }
         props.forEachIndexed { i, p -> if ("component${i + 1}" !in have) ms.add(FunD("component${i + 1}", emptyList(), p.type, null, nm(p.name), l)) }
@@ -958,7 +958,7 @@ class Parser(toks: List<Tok>) {
         val savedObj = curObject; curObject = name
         val own = try { braceOnNextLine(); if (isOp("{")) enclosed(name) { members(fields, inits) } else emptyList() } finally { curIface = savedIface; curClass = saved; curObject = savedObj; nestOwner = savedNestOwner }
         val ms = if (!isData || own.any { it.name == "toString" && it.params.isEmpty() }) own else
-            own + FunD("toString", emptyList(), TypeRef("String", emptyList(), false), null, StrL(listOf(StrText(name)), line = line), line)
+            own + FunD("toString", emptyList(), TypeRef("String", emptyList(), false), null, StrL(listOf(StrText(writtenName(name))), line = line), line)
         if (name !in objects) objects.add(name)
         // During its own initialization the object's global is not assigned yet: `Obj.x` in initializers means `this.x`.
         val self = Subst(emptyMap(), rw = { x: E -> if (x is NameE && x.n == name) NameE("this", line = x.line) else null })
@@ -978,7 +978,9 @@ class Parser(toks: List<Tok>) {
         var superArgs: List<E>? = null
         while (true) {
             if (fnSuper(supers)) { if (isOp(",")) { next(); continue } else break }
-            val sn = ident()
+            // Nested classes become top-level ones, so the last name of `Outer.Nested` is enough.
+            var sn = ident()
+            while (isOp(".")) { next(); sn = ident() }
             superTypeArgs(sn)
             if (isId("by")) {
                 next()
