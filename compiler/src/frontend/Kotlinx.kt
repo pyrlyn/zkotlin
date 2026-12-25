@@ -170,9 +170,9 @@ object KxSched {
         if (liveCount == 0) while (live.size > 0) live.removeAt(live.size - 1)
     }
     fun isReady(j: Job): Boolean = j.queued
-    // Resumes a suspended job so its suspension point can observe a cancellation.
+    // Resumes a suspended job so its suspension point can observe a cancellation; one under NonCancellable goes on waiting.
     fun poke(j: Job) {
-        if (current === j || j.isCompleted) return
+        if (current === j || j.isCompleted || !j.cancelling()) return
         dropTimer(j)
         wake(j)
     }
@@ -217,8 +217,9 @@ object KxSched {
 }
 // Every suspension goes through here: a cancelled job (or one inside a failed scope) resumes with CancellationException.
 suspend fun kxSuspend() {
-    kxCoSuspend()
     val j = KxSched.me()
+    if (j.cancelling()) { KxSched.dropTimer(j); throw CancellationException("Job was cancelled") }
+    kxCoSuspend()
     if (j.cancelling()) throw CancellationException("Job was cancelled")
 }
 open class Job(body0: suspend () -> Unit) {
@@ -251,9 +252,9 @@ open class Job(body0: suspend () -> Unit) {
         return true
     }
     fun cancelling(): Boolean {
-        if (isCancelled) return true
-        for (s in scopes) if (s.failure != null) return true
-        return false
+        var i = scopes.size - 1
+        while (i >= 0) { val s = scopes[i]; if (s.failure != null) return true; if (s.shield) return false; i-- }
+        return isCancelled
     }
     fun step() {
         if (isCompleted || running) return
@@ -333,6 +334,8 @@ open class CoroutineScope {
     var owner: Job? = null
     // supervisorScope: a failed child does not fail the scope; its exception goes to the handler instead.
     var supervisor = false
+    // withContext(NonCancellable): what happens to the scopes and the job around it does not reach the code in it.
+    var shield = false
     var handler: CoroutineExceptionHandler? = null
     suspend fun yield() { kxYield() }
     val isActive: Boolean get() { val c = KxSched.current; return c == null || !c.cancelling() }
@@ -487,6 +490,8 @@ fun kxIsSupervisor(c: CoroutineContext): Boolean {
     if (c is KxCtx) return kxIsSupervisor(c.a) || kxIsSupervisor(c.b)
     return false
 }
+object NonCancellable : CoroutineContext
+fun kxIsNonCancellable(c: CoroutineContext): Boolean = c === NonCancellable || c is KxCtx && (kxIsNonCancellable(c.a) || kxIsNonCancellable(c.b))
 suspend fun kxYield() { KxSched.wake(KxSched.me()); kxSuspend() }
 suspend fun yield() { kxYield() }
 suspend fun delay(ms: Long) {
@@ -501,6 +506,7 @@ suspend fun delay(ms: Long) {
     KxSched.dropTimer(j)
 }
 fun currentTimeVirtual(): Long = KxSched.now
+suspend fun Job.cancelAndJoin() { cancel(); join() }
 suspend fun joinAll(jobs: List<Job>) { for (j in jobs) j.join() }
 suspend fun <T> awaitAll(ds: List<Deferred<T>>): List<T> { val r = ArrayList<T>(); for (d in ds) r.add(d.await()); return r }
 suspend fun List<Job>.joinAll() { for (j in this) j.join() }
@@ -961,6 +967,7 @@ suspend fun <T> withContext(context: CoroutineContext, block: suspend CoroutineS
     val s = CoroutineScope()
     s.owner = j
     if (j.scopes.size > 0) s.handler = j.scopes[j.scopes.size - 1].handler
+    s.shield = kxIsNonCancellable(context)
     j.scopes.add(s)
     val r = ArrayList<T>()
     var err: Throwable? = null
@@ -1091,7 +1098,6 @@ fun <R, T> (suspend R.() -> T).createCoroutine(receiver: R, completion: Continua
 /** Flow operators beyond the core ones above, `SharedFlow` and `StateFlow`: only for programs that import `kotlinx.coroutines.flow`. */
 val FLOW_USE = Regex("""\bkotlinx\.coroutines\.flow\b""")
 val KOTLINX_FLOW = """
-suspend fun Job.cancelAndJoin() { cancel(); join() }
 fun <T> emptyFlow(): Flow<T> = Flow<T> { }
 fun <T> channelFlow(block: suspend ProducerScope<T>.() -> Unit): Flow<T> = Flow<T> { out -> coroutineScope { produce<T>(block = block).consumeEach { out.emit(it) } } }
 suspend fun <T> FlowCollector<T>.emitAll(flow: Flow<T>) { flow.collect { emit(it) } }
