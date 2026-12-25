@@ -459,7 +459,7 @@ class NativeBackend(internal val prog: Program, internal val genericClasses: Map
             }
             val methods = HashMap(bi?.methods ?: emptyMap()); val impl = HashMap(bi?.impl ?: emptyMap())
             for (m in c.methods) { methods[m.name] = m; if (m.body != null || m.exprBody != null) impl[m.name] = c.name else impl.remove(m.name) }
-            classes[c.name] = ClassInfo(c.name, fields, (supers + (bi?.supers ?: emptyList())).distinct(), methods,
+            classes[c.name] = ClassInfo(c.name, fields, withIntersections((supers + (bi?.supers ?: emptyList())).distinct()), methods,
                 ((if (bi != null) listOf(bi.name) + bi.ancestors else emptyList()) + nothingInstances[c.name].orEmpty()).distinct(), impl)
         }
         for (c in classes.values) for (a in c.ancestors) poly.add(a)
@@ -2373,8 +2373,29 @@ class NativeBackend(internal val prog: Program, internal val genericClasses: Map
         } }
         val common = sets.reduce { a, b -> a intersect b } - "Any"
         common.filter { it in classes }.maxByOrNull { classes.getValue(it).ancestors.size }?.let { return Ty.Cls(it) }
-        return common.filter { i -> common.none { it != i && ifaceDecls[it]?.supers.orEmpty().contains(i) } }.singleOrNull()?.let { Ty.Iface(it) }
+        return nearestIface(common)
     }
+
+    /** The type of values that have all interfaces [common], or null for function types and if there are none. */
+    private fun nearestIface(common: Set<String>): Ty? {
+        val tops = common.filter { i -> common.none { it != i && ifaceDecls[it]?.supers.orEmpty().contains(i) } }
+        if (tops.isEmpty() || tops.any { fnSig(Ty.Iface(it)) != null }) return null
+        return Ty.Iface(tops.singleOrNull() ?: intersection(tops.sorted()))
+    }
+
+    /** The interface that stands for the type `A & B`: every class with all of [parts] implements it ([withIntersections]). */
+    private fun intersection(parts: List<String>): String {
+        val name = INTERSECTION + parts.joinToString("&")
+        if (name in ifaces) return name
+        val decls = parts.map { ifaceDecls.getValue(it) }
+        val methods = decls.flatMap { it.methods }.distinctBy { it.name }.map { FunD(it.name, it.params, it.ret, null, null, it.line, it.typeParams, it.recv, isSuspend = it.isSuspend) }
+        throw NeedIface(InterfaceD(name, methods, line, supers = (parts + decls.flatMap { it.supers }).distinct()))
+    }
+
+    private val INTERSECTION = "\$And\$"
+
+    private fun withIntersections(supers: List<String>): List<String> =
+        supers + prog.ifaces.filter { i -> i.name.startsWith(INTERSECTION) && supers.containsAll(i.supers) }.map { it.name }
 
     internal fun genWhen(e: WhenE): Val {
         val subj = e.subj?.let { genExpr(it) }
@@ -4335,15 +4356,17 @@ class NativeBackend(internal val prog: Program, internal val genericClasses: Map
     internal fun supertypes(t: Ty): List<Ty>? = when (t) {
         is Ty.Cls -> { val ci = classes[t.name] ?: return null
             (listOf(t.name) + ci.ancestors).map { Ty.Cls(it) as Ty } + (listOf(t.name) + ci.ancestors).flatMap { classes[it]?.supers.orEmpty() }.filter { it in ifaces }.distinct().map { Ty.Iface(it) } }
-        is Ty.Iface -> listOf(t)
+        is Ty.Iface -> listOf(t) + ifaceDecls[t.name]?.supers.orEmpty().filter { it in ifaces }.map { Ty.Iface(it) }
         else -> null
     }
 
-    /** Least common supertype of two class/interface types (first shared supertype of [a]), or null. */
+    /** Least common supertype of two class/interface types (first shared superclass of [a], else [nearestIface]), or null. */
     internal fun lub(a: Ty, b: Ty): Ty? {
         if (a == b) return a
         val sb = supertypes(b)?.toSet() ?: return null
-        return supertypes(a)?.firstOrNull { it in sb && !(it is Ty.Cls && it.name.substringBefore('$') in genericClasses) && !(it is Ty.Iface && instOrigin[it.name] != null) }
+        val common = supertypes(a)?.filter { it in sb && !(it is Ty.Cls && it.name.substringBefore('$') in genericClasses) && !(it is Ty.Iface && instOrigin[it.name] != null) }.orEmpty()
+        val first = common.firstOrNull() as? Ty.Iface ?: return common.firstOrNull()
+        return nearestIface(common.mapNotNull { (it as? Ty.Iface)?.name }.toSet() - "Any") ?: first
     }
 
     /**
