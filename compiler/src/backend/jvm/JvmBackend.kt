@@ -1114,7 +1114,9 @@ class JvmBackend(private val ir: String, private val className: String, private 
                     }
                 }
                 "fshl", "fshr" -> {
-                    val n = bits(t); if (n != 32 && n != 64) err("$base.i$n")
+                    val n = bits(t)
+                    if (n <= 16) { push(ops[0]); push(ops[1]); push(ops[2]); c.iconst(n); c.static(KXRT, base + "Narrow", "(IIII)I"); result(i); return }
+                    if (n != 32 && n != 64) err("$base.i$n")
                     push(ops[0]); push(ops[1]); push(ops[2]); c.static(KXRT, base + n, if (n == 32) "(III)I" else "(JJJ)J")
                 }
                 "fptosi.sat" -> { push(ops[0]); conv(kind(ops[0].t), kind(t)); if (bits(t) < 32) err("fptosi.sat.i${bits(t)}") }

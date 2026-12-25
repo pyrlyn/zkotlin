@@ -862,7 +862,7 @@ class JsGen(private val m: LlModule, private val warn: (String) -> Unit = {}, pr
                 name.startsWith("ctpop") -> if (i64) res2("_ctpop(${a[0]},${a[1]})") else res("_popc(${u(a[0], bitsOf(t))})")
                 name.startsWith("bswap") -> if (i64) res2("_bswap64(${a[0]},${a[1]})") else res("_bswap32(${a[0]})" + if (bitsOf(t) == 16) ">>16" else "")
                 name.startsWith("fshl") || name.startsWith("fshr") -> if (i64) res2("_${name.substring(0, 4)}64(${a.joinToString(",")})")
-                    else if (bitsOf(t) == 32) res("_${name.substring(0, 4)}(${a.joinToString(",")})") else throw CompileError("JS backend: $n")
+                    else if (bitsOf(t) == 32) res("_${name.substring(0, 4)}(${a.joinToString(",")})") else if (bitsOf(t) <= 16) res("_${name.substring(0, 4)}n(${a.joinToString(",")},${bitsOf(t)})") else throw CompileError("JS backend: $n")
                 name.startsWith("scmp") || name.startsWith("ucmp") -> {
                     val at = i.ops[0].first
                     if (isI64(at)) res2("_${name.substring(0, 4)}64(${a.joinToString(",")})")

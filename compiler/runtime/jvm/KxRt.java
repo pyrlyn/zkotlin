@@ -638,6 +638,10 @@ public final class KxRt {
     public static long umin64(long a, long b) { return Long.compareUnsigned(a, b) <= 0 ? a : b; }
     public static int fshl32(int a, int b, int s) { s &= 31; return s == 0 ? a : (a << s) | (b >>> (32 - s)); }
     public static int fshr32(int a, int b, int s) { s &= 31; return s == 0 ? b : (a << (32 - s)) | (b >>> s); }
+    // Integers of n <= 16 bits, in an int with the sign extended: `a` and `b` side by side are one int of 2n bits.
+    public static int fshlNarrow(int a, int b, int s, int n) { return (sideBySide(a, b, n) << (s & 0xffff) % n) << (32 - 2 * n) >> (32 - n); }
+    public static int fshrNarrow(int a, int b, int s, int n) { return (sideBySide(a, b, n) >>> (s & 0xffff) % n) << (32 - n) >> (32 - n); }
+    private static int sideBySide(int a, int b, int n) { return a << n | b & ((1 << n) - 1); }
     public static long fshl64(long a, long b, long s) { int k = (int) (s & 63); return k == 0 ? a : (a << k) | (b >>> (64 - k)); }
     public static long fshr64(long a, long b, long s) { int k = (int) (s & 63); return k == 0 ? b : (a << (64 - k)) | (b >>> k); }
     public static long fptoui64(double d) { return d >= 0x1p63 ? (long) (d - 0x1p63) ^ Long.MIN_VALUE : (long) d; }

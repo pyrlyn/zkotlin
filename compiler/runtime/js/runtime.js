@@ -140,6 +140,8 @@ function _ctpop(a, ah) { H = 0; return _popc(a) + _popc(ah); }
 function _bswap32(x) { return (x & 255) << 24 | (x & 0xff00) << 8 | x >>> 8 & 0xff00 | x >>> 24; }
 function _bswap64(a, ah) { H = _bswap32(a); return _bswap32(ah); }
 function _fshl(a, b, c) { c &= 31; return c ? a << c | b >>> 32 - c : a; }
+function _fshln(a, b, c, n) { return (a << n | b & (1 << n) - 1) << (c & 0xffff) % n << 32 - 2 * n >> 32 - n; }
+function _fshrn(a, b, c, n) { return (a << n | b & (1 << n) - 1) >>> (c & 0xffff) % n << 32 - n >> 32 - n; }
 function _fshr(a, b, c) { c &= 31; return c ? b >>> c | a << 32 - c : b; }
 function _saddo(a, ah, b, bh) { const r = a + b | 0, rh = ah + bh + ((r >>> 0) < (a >>> 0)) | 0; H = rh; H1 = ((ah ^ rh) & (bh ^ rh)) < 0; return r; }
 function _uaddo(a, ah, b, bh) { const r = a + b | 0, rh = ah + bh + ((r >>> 0) < (a >>> 0)) | 0; H = rh; H1 = _ult(r, rh, a, ah); return r; }
