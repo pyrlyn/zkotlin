@@ -5512,7 +5512,11 @@ class NativeBackend(internal val prog: Program, internal val genericClasses: Map
         val b = if ((e.op == BinOp.EQ || e.op == BinOp.NE) && isPairCall(e.r)) withExpected(e.r, a.t) { genExpr(e.r) } else genExpr(e.r)
         if (holder != null) { emit("store ptr null, ptr ${holder.slot}"); releaseScope(scopes.last()); scopes.removeAt(scopes.size - 1) }
         val nullableEq = (e.op == BinOp.EQ || e.op == BinOp.NE) && (a.t is Ty.NBox || b.t is Ty.NBox)
-        if ((a.t == Ty.Char || b.t == Ty.Char) && !nullableEq) return charOp(e.op, a, b)
+        if (!nullableEq && (a.t == Ty.Char || b.t == Ty.Char || a.t == Ty.NBox(Ty.Char))) {
+            // Only a variable that Kotlin smart-casts can be nullable here: `c != null && c > 'a'`.
+            fun char(x: Val) = if (x.t == Ty.NBox(Ty.Char)) coerce(x, Ty.Char) else x
+            return charOp(e.op, char(a), char(b))
+        }
         // `Double? == Int?` after nullable smart casts: null handling plus numeric promotion is not modelled yet.
         if ((e.op == BinOp.EQ || e.op == BinOp.NE) && a.t != b.t && a.t.isNum && b.t.isNum && (nullableAlias(e.l) || nullableAlias(e.r)))
             fail("equality of smart-cast nullable ${a.t} and ${b.t} is not supported")
@@ -5919,8 +5923,12 @@ class NativeBackend(internal val prog: Program, internal val genericClasses: Map
         }
         if ((op == BinOp.EQ || op == BinOp.NE) && (a.t is Ty.NBox || b.t is Ty.NBox) && a.v != "null" && b.v != "null" &&
             (a.t is Ty.NBox || boxName(a.t) != null) && (b.t is Ty.NBox || boxName(b.t) != null) && a.t != Ty.Str && b.t != Ty.Str) return nboxEq(op, a, b)
-        // Ordering needs a non-null smart cast (handled by aliases) or a user `compareTo` on the nullable type.
-        if (op != BinOp.EQ && op != BinOp.NE && (a.t is Ty.NBox || b.t is Ty.NBox)) fail("ordering of ${a.t} and ${b.t} is not supported")
+        if (op != BinOp.EQ && op != BinOp.NE && (a.t is Ty.NBox || b.t is Ty.NBox)) {
+            // Without a user's `compareTo` on the nullable type the operand is a variable that Kotlin smart-casts: `b == null || x > b`.
+            fun value(x: Val) = if (x.t is Ty.NBox) coerce(x, x.t.inner) else x
+            if (extFuns["compareTo"].orEmpty().none { it.params[0].type.nullable }) return compare(op, value(a), value(b))
+            fail("ordering of ${a.t} and ${b.t} is not supported")
+        }
         if (a.t.llvm == "ptr" || b.t.llvm == "ptr") {
             if (op != BinOp.EQ && op != BinOp.NE) fail("cannot order references")
             val res = if (a.t == Ty.Str && b.t == Ty.Str) {
