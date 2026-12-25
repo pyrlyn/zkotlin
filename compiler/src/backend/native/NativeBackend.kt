@@ -3056,21 +3056,34 @@ class NativeBackend(internal val prog: Program, internal val genericClasses: Map
     }
 
     /**
+     * The variables that still move at their last use, and those that every open scope releases. A probe that reads a
+     * variable for the last time moves it; without the way back the real code would copy it and nothing would release it.
+     */
+    internal inner class Moves {
+        private val nodes = HashSet(moveNodes); private val refs = scopes.map { ArrayList(it.refs) }
+        fun restore() {
+            moveNodes.clear(); moveNodes.addAll(nodes)
+            refs.forEachIndexed { i, saved -> scopes[i].refs.let { if (it.size != saved.size) { it.clear(); it.addAll(saved) } } }
+        }
+    }
+
+    /**
      * Code-generation state saved before a probe (code generated only to learn a type) and restored after it: the IR
      * builders, the current block, move/reference bookkeeping, and the generic function instances requested meanwhile
      * (so a probe never leaves instances behind; real generation requests them again). Step 3a of
      * docs/constraint-solver-plan.md: lambda bodies with stub types (3b) are probed through this.
      */
     internal inner class Snapshot {
+        private val moves = Moves()
         private val sf = funcs.length; private val sb = body.length; private val sa = allocas.length
         private val sc = cur; private val st = term; private val sn = scopes.size
-        private val sm = HashSet(moveNodes); private val sr = HashSet(refVals)
+        private val sr = HashSet(refVals)
         private val si = HashSet(instances.keys); private val sp = pending.size; private val sic = HashSet(instCls.keys)
         fun restore() {
             funcs.setLength(sf); body.setLength(sb); allocas.setLength(sa); cur = sc; term = st
             // Scopes a compile error left open: their variables have no storage any more.
             while (scopes.size > sn) scopes.removeAt(scopes.size - 1)
-            moveNodes.clear(); moveNodes.addAll(sm); refVals.clear(); refVals.addAll(sr)
+            moves.restore(); refVals.clear(); refVals.addAll(sr)
             instances.keys.retainAll(si); instCls.keys.retainAll(sic)
             if (pending.size > sp) pending.subList(sp, pending.size).removeAll { it !in si }
         }
@@ -3514,7 +3527,7 @@ class NativeBackend(internal val prog: Program, internal val genericClasses: Map
                 val given = givenArgs(cd.ctorParams, e) ?: fail("constructor $n expects ${cd.ctorParams.size} arguments")
                 val all = given.map { it.second }
                 val env = LinkedHashMap<String, Ty>()
-                val sb = body.length; val sa = allocas.length; val sc = cur; val st = term
+                val sb = body.length; val sa = allocas.length; val sc = cur; val st = term; val moves = Moves()
                 // Lambdas last: `Box(5) { it + 1 }` takes the lambda's parameter types from the other arguments.
                 val tys = arrayOfNulls<Ty>(all.size)
                 for (i in all.indices.sortedBy { all[it] is LambdaE }) {
@@ -3522,7 +3535,7 @@ class NativeBackend(internal val prog: Program, internal val genericClasses: Map
                     tys[i] = (if (a is LambdaE) lambdaFor(a, pt, cd.typeParams, env) else genExpr(a)).t
                     unify(pt, tys[i]!!, cd.typeParams, env)
                 }
-                body.setLength(sb); allocas.setLength(sa); cur = sc; term = st
+                body.setLength(sb); allocas.setLength(sa); cur = sc; term = st; moves.restore()
                 // `block(Controller())` / `val c: Controller<String> = Controller()`: the rest from the expected type.
                 expected.lastOrNull { it.first === e }?.second?.let { ex ->
                     val one = LinkedHashMap<String, Ty>()
@@ -4840,14 +4853,14 @@ class NativeBackend(internal val prog: Program, internal val genericClasses: Map
             ret != null -> ret
             else -> {
                 // Probe the body's type in the current context; the probe's IR is rolled back.
-                val sb = body.length; val sa = allocas.length; val sc = cur; val st = term; val sm = HashSet(moveNodes)
+                val sb = body.length; val sa = allocas.length; val sc = cur; val st = term; val moves = Moves()
                 val sco = inCoroutine; inCoroutine = susp
                 val spl = probedLambda; probedLambda = b0
                 scopes.add(Scope())
                 pnames.forEachIndexed { i, n -> val l = declare(n, ptys[i], false, false); if ((declared.isEmpty() && !asRecvFn && recvAt < 0) || i < recvAt) scopes.last().vars["\$ctx\$p${tmpN++}"] = l }
                 val t = try { genBlockBody(b0, true).t } finally {
                     scopes.removeAt(scopes.size - 1); inCoroutine = sco; probedLambda = spl
-                    body.setLength(sb); allocas.setLength(sa); cur = sc; term = st; moveNodes.clear(); moveNodes.addAll(sm)
+                    body.setLength(sb); allocas.setLength(sa); cur = sc; term = st; moves.restore()
                 }
                 if (t == Ty.Nothing) Ty.Unit else t
             }
@@ -5227,11 +5240,11 @@ class NativeBackend(internal val prog: Program, internal val genericClasses: Map
         val n = coerce(genExpr(sizeE), Ty.I32)
         val pn = lam.params.firstOrNull() ?: "it"
         val et = hint ?: run {
-            val sb = body.length; val sa = allocas.length; val sc = cur; val st = term; val sm = HashSet(moveNodes)
+            val sb = body.length; val sa = allocas.length; val sc = cur; val st = term; val moves = Moves()
             scopes.add(Scope()); declare(pn, Ty.I32, false, false)
             val t = try { genBlockBody(lam, true).t } finally {
                 scopes.removeAt(scopes.size - 1)
-                body.setLength(sb); allocas.setLength(sa); cur = sc; term = st; moveNodes.clear(); moveNodes.addAll(sm)
+                body.setLength(sb); allocas.setLength(sa); cur = sc; term = st; moves.restore()
             }
             if (t == Ty.Unit || t == Ty.Nothing) fail("array initializer must yield a value")
             t
