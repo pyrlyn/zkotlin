@@ -1970,9 +1970,15 @@ private val EXTRA_PARTS = listOf(
 private val IMPLICIT_RECEIVER = Regex("""\b(apply|run|with|build(String|List|Set|Map))\s*[({<]|\b(fun|val|var)\s+(<[^>]*>\s*)?\w+(<[^>\n]*>)?\??\.\w+""")
 private val IMPLICIT_CALL = Regex("""[{;(=\n]\s*(\w+)\s*([({<])""")
 
-/** Calls that may have an implicit receiver (`xs.apply { removeAll { it > 1 } }`), written with a dot as the parts of the library are looked for. */
+private val MEMBER_REFERENCE = Regex("""[\w>)]\s*\??::\s*(\w+)""")
+
+/**
+ * Calls that may have an implicit receiver (`xs.apply { removeAll { it > 1 } }`) and references (`String::toDouble`),
+ * written with a dot as the parts of the library are looked for.
+ */
 private fun implicitCalls(text: String): String =
-    if (IMPLICIT_RECEIVER.containsMatchIn(text)) IMPLICIT_CALL.findAll(text).map { "\n." + it.groupValues[1] + it.groupValues[2] }.toSet().joinToString("") else ""
+    (if (IMPLICIT_RECEIVER.containsMatchIn(text)) IMPLICIT_CALL.findAll(text).map { "\n." + it.groupValues[1] + it.groupValues[2] }.toSet().joinToString("") else "") +
+        MEMBER_REFERENCE.findAll(text).map { it.groupValues[1] }.filter { it != "class" }.toSet().joinToString("") { "\n.$it()" }
 
 fun withPrelude(text: String, p: Program): Program {
     // The serialization library uses other parts of the library itself.

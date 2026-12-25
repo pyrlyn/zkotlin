@@ -4743,7 +4743,17 @@ class NativeBackend(internal val prog: Program, internal val genericClasses: Map
                 ?: ifaceDecls[t.name]?.methods?.firstOrNull { it.name == "\$prop\$$name" }?.let { emptyList<TypeRef>() to true }
             else -> null
         }
+        /** A member that only the compiler knows (`String::toInt`), if calling it like that works. */
+        fun knownCall(t: Ty, name: String, bound: Boolean): Pair<List<TypeRef>, Boolean>? {
+            val ps = exp?.params?.let { if (bound) it else it.drop(1) }.orEmpty()
+            val values = (listOf(t) + ps).mapIndexed { i, x -> "ref\$$i" to x }
+            val r = NameE(values[0].first, line = line)
+            if (probeWith(values, CallE(MemberE(r, name, false, line = line), emptyList(), values.drop(1).map { NameE(it.first, line = line) }, null, line = line)) != null) return ps.map { tyRef(it) } to false
+            return if (ps.isEmpty() && probeWith(values, MemberE(r, name, false, line = line)) != null) emptyList<TypeRef>() to true else null
+        }
         fun memberParams(t: Ty, name: String, bound: Boolean): Pair<List<TypeRef>, Boolean>? = memberParams0(t, name, bound)
+            // An extension `operator fun Double.times(v: V)` does not hide the member that takes a number.
+            ?: exp?.params?.let { if (bound) it else it.drop(1) }?.let { want -> builtinMember(t, name)?.takeIf { (ps, _) -> ps.map { resolve(it) } == want && ps.isNotEmpty() } }
             ?: extFuns[name]?.filter { it.params.isNotEmpty() && extMatches(t, it.params[0].type, it.typeParams) }?.takeIf { it.isNotEmpty() }?.let { fs ->
                 fun mentions(r: TypeRef, tps: List<String>): Boolean = r.name in tps || r.args.any { mentions(it, tps) }
                 // Kotlin picks between an extension function and an extension property of the same name by scope (a
@@ -4759,6 +4769,7 @@ class NativeBackend(internal val prog: Program, internal val genericClasses: Map
             // A generic extension property needs no instantiation here: the reference's getter call resolves it.
             ?: extFuns["\$prop\$$name"]?.firstOrNull { it.params.size == 1 && extMatches(t, it.params[0].type, it.typeParams) }?.let { emptyList<TypeRef>() to true }
             ?: builtinMember(t, name)?.also { if (name == "get") builtinGet = true }
+            ?: knownCall(t, name, bound)
         if (recv == null) {
             funDecls[n]?.let { f ->
                 if (f.typeParams.isNotEmpty()) fail("reference to generic function $n is not supported")

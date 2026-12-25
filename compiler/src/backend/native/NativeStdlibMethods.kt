@@ -486,6 +486,8 @@ internal fun NativeBackend.method(r: Val, n0: String, e0: CallE): Val {
     // Byte (I8) is excluded: its inc() must wrap at 8 bits.
     if ((t == Ty.I32 || t == Ty.I64 || t == Ty.U32 || t == Ty.U64 || t == Ty.Char) && (n == "inc" || n == "dec") && e0.args.isEmpty() && !incViaExt)
         return withTemps(listOf(r)) { (x) -> genExpr(BinE(if (n == "inc") BinOp.PLUS else BinOp.MINUS, x, IntL(1, false), line = line)) }
+    if (e0.args.isEmpty() && (n == "not" && t == Ty.I1 || (n == "unaryMinus" || n == "unaryPlus") && (t == Ty.I32 || t == Ty.I64 || t.isFp)))
+        return withTemps(listOf(r)) { (x) -> genExpr(UnE(when (n) { "not" -> UnOp.NOT; "unaryMinus" -> UnOp.NEG; else -> UnOp.PLUS }, x, line = line)) }
     val nn = nonNullRecv; nonNullRecv = false
     // Bitwise members called as methods: `x.shl(2)`, `x.inv()` (they win over an extension when the receiver is `y!!`).
     if ((t == Ty.I32 || t == Ty.I64 || t == Ty.U32 || t == Ty.U64) && (nn || extFuns[n]?.none { extMatches(t, it.params[0].type, it.typeParams) } != false) && e0.lambda == null && e0.args.none { it is NamedE }) {
