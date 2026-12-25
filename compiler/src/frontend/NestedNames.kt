@@ -187,7 +187,9 @@ private class NestedNames(private val src: String, private val toks: List<Tok>) 
                 before == "." -> last?.let { nested(it, t.s) }
                 before == "::" && last != null -> nested(last, t.s)
                 before == "::" && (ts.getOrNull(i - 2)?.let { it.k == K.ID || it.s == ")" || it.s == ">" || it.s == "?" } == true) -> null
-                before == "?." || before == "fun" || before == "val" || before == "var" -> null
+                before == "?." -> null
+                // The name of the declaration, unless it is the receiver's type (`fun A.foo()`).
+                (before == "fun" || before == "val" || before == "var") && ts.getOrNull(i + 1)?.s !in RECEIVER_ENDS -> null
                 before == "@" && ts.getOrNull(i - 2)?.s !in setOf("this", "super") -> null
                 else -> find(scope, t.s)
             }
@@ -200,6 +202,7 @@ private class NestedNames(private val src: String, private val toks: List<Tok>) 
 
     private companion object {
         val DECLARATIONS = setOf("class", "object", "interface")
+        val RECEIVER_ENDS = setOf(".", "?.", "?", "<")
         val NOT_A_DECLARATION = setOf("::", ".", "?.", "import", "package")
     }
 }
