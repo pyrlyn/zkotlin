@@ -18,3 +18,4 @@ tests/leaks/cycles
 tests/leaks/dlist
 tests/leaks/lambdas
 tests/leaks/regions_cyclic
+tests/lateinit_in_local_functions

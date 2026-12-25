@@ -1612,6 +1612,8 @@ class Parser(toks: List<Tok>) {
         lateinit var sub: Subst
         sub = Subst(emptyMap(), rw = { x ->
             if (x is NameE) out.add(x.n)
+            // `s.f(1)` with a local `val f: String.(Int) -> T`.
+            if (x is CallE && x.callee is MemberE && x.callee.n in receiverFunLocals) out.add(x.callee.n)
             if (x is UnE && x.op == UnOp.REF) out.add(x.ref!!)
             null
         }, srw = { x -> if (x is LocalDeclS) localDeclNames(x.d, out); null })
@@ -1982,7 +1984,10 @@ class Parser(toks: List<Tok>) {
                         val gps = listOfNotNull(g.recv?.let { Param("this", it) }) + g.params
                         val ty = ret?.let { TypeRef("\$Fn", gps.map { it.type } + it, false) }
                         val body = g.body ?: Block(listOf(ExprS(g.exprBody!!, line = g.line)))
-                        VarS(g.name, false, ty, LambdaE(sub.block(Block(body.stmts, gps.map { it.name }, gps.map { it.type })), line = g.line), line = g.line)
+                        // `while (true)` at the end is left through `return` only, but the value of a lambda is its last statement.
+                        val end = body.stmts.lastOrNull()?.takeIf { it is WhileS && ret != null && ret.name != "Unit" }
+                        val stmts = if (end == null) body.stmts else body.stmts + ExprS(throwNew("IllegalStateException", "unreachable", end.line), line = end.line)
+                        VarS(g.name, false, ty, LambdaE(sub.block(Block(stmts, gps.map { it.name }, gps.map { it.type })), line = g.line), line = g.line)
                     } else if ((x.d as? ClassD)?.typeParams?.any { it.startsWith("R\$") } == true)
                         // Builder inference reads the class's receiver calls (NativeBackend.builderInfer).
                         ExprS(CallE(NameE("\$classHint", line = x.line), emptyList(), listOf(NameE(rename[x.d.name] ?: x.d.name, line = x.line)), null, line = x.line), line = x.line)
@@ -2518,11 +2523,17 @@ class Parser(toks: List<Tok>) {
     private val localDelegTypes = HashMap<String, TypeRef?>()
     /** `lateinit` locals among [localDelegs]: `x` is the variable `$late$x: T?`, null until it is assigned. */
     private val lateLocals = HashSet<String>()
+    /** Local variables of a function type with a receiver, which are called like methods: `s.f(1)`. */
+    private val receiverFunLocals = HashSet<String>()
+    private fun noteReceiverFun(name: String, type: TypeRef?) { if (type?.name == "\$FnR" || type?.name == "\$FnRS") receiverFunLocals.add(name) }
 
     /** The value of the `lateinit` variable [x]; [v] is the nullable variable that holds it. */
-    private fun lateValue(x: String, v: E): E {
-        fun call(f: String, a: E) = CallE(NameE(f, line = v.line), emptyList(), listOf(a), null, line = v.line)
-        return BinE(BinOp.ELVIS, v, call("\$throw", call("UninitializedPropertyAccessException", strL("lateinit property $x has not been initialized").also { it.line = v.line }))).also { it.line = v.line }
+    private fun lateValue(x: String, v: E): E =
+        BinE(BinOp.ELVIS, v, throwNew("UninitializedPropertyAccessException", "lateinit property $x has not been initialized", v.line)).also { it.line = v.line }
+
+    private fun throwNew(exception: String, message: String, line: Int): E {
+        fun call(f: String, a: E) = CallE(NameE(f, line = line), emptyList(), listOf(a), null, line = line)
+        return call("\$throw", call(exception, strL(message).also { it.line = line }))
     }
     /** `x::p.isInitialized` / `::p.isInitialized` as `$isInit(x.p)`, see NativeBackend.isInitialized. */
     private fun initializedCheck(e: E): E? {
@@ -2532,20 +2543,40 @@ class Parser(toks: List<Tok>) {
         return CallE(NameE(IS_INIT, line = e.line), emptyList(), listOf(v), null, line = e.line)
     }
     /** Reads of a delegated local `x` become `$dg$x.getValue(null, property)`, assignments `$dg$x.setValue(null, property, v)`. */
-    private fun delegLocals(b: Block, names: Set<String>): Block {
+    private fun delegLocals(b: Block, names: Set<String>): Block = delegSubst(names).block(b)
+    private fun delegSubst(names: Set<String>): Subst {
         fun call(n: String, m: String, line: Int, extra: List<E>) = CallE(MemberE(NameE("\$dg\$$n", line = line), m, false, line = line), listOfNotNull(localDelegTypes[n]), listOf<E>(NullL(), propertyRef(n, line)) + extra, null, line = line)
         var sb: Subst? = null
         fun late(n: String, line: Int) = NameE("\$late\$$n", line = line)
-        sb = Subst(emptyMap(), rw = { x -> if (x is CallE && (x.callee as? NameE)?.n == IS_INIT && (x.args[0] as? NameE)?.n.let { it in names && it in lateLocals })
+        /** Names that mean something nearer here: parameters, loop variables and locals of the blocks around. */
+        var hidden = emptySet<String>()
+        fun seen(n: String?) = n in names && n !in hidden
+        sb = object : Subst(emptyMap(), rw = { x -> if (x is CallE && (x.callee as? NameE)?.n == IS_INIT && (x.args[0] as? NameE)?.n.let { seen(it) && it in lateLocals })
                 BinE(BinOp.NE, late((x.args[0] as NameE).n, x.line), NullL()).also { it.line = x.line }
-            else if (x is NameE && x.n in names) (if (x.n in lateLocals) lateValue(x.n, late(x.n, x.line)) else if (x.n in lazyLocals) MemberE(NameE("\$dg\$${x.n}", line = x.line), "value", false, line = x.line)
+            else if (x is CallE && x.callee is MemberE && !x.callee.safe && x.callee.n in lateLocals && x.callee.n in receiverFunLocals && seen(x.callee.n))
+                CallE(lateValue(x.callee.n, late(x.callee.n, x.line)), x.typeArgs, (listOf(x.callee.recv) + x.args).map { sb!!.e(it) }, x.lambda?.let { sb!!.block(it) }, line = x.line)
+            else if (x is NameE && seen(x.n)) (if (x.n in lateLocals) lateValue(x.n, late(x.n, x.line)) else if (x.n in lazyLocals) MemberE(NameE("\$dg\$${x.n}", line = x.line), "value", false, line = x.line)
             else call(x.n, "getValue", x.line, emptyList())) else null },
-            srw = { s -> if (s is AssignS && (s.target as? NameE)?.n in names) {
-                val n = (s.target as NameE).n
-                if (n in lateLocals) return@Subst AssignS(late(n, s.line), "=", sb!!.e(if (s.op == "=") s.value else BinE(BinOp.of(s.op.dropLast(1)), s.target, s.value).also { it.line = s.line }), line = s.line)
-                if (s.op != "=") fail("compound assignment to a delegated local is not supported")
-                ExprS(call(n, "setValue", s.line, listOf(sb!!.e(s.value))), line = s.line) } else null })
-        return sb.block(b)
+            srw = { s -> if (s is AssignS && s.target is NameE && seen(s.target.n)) {
+                val n = s.target.n
+                if (n in lateLocals) AssignS(late(n, s.line), "=", sb!!.e(if (s.op == "=") s.value else BinE(BinOp.of(s.op.dropLast(1)), s.target, s.value).also { it.line = s.line }), line = s.line)
+                else if (s.op != "=") fail("compound assignment to a delegated local is not supported")
+                else ExprS(call(n, "setValue", s.line, listOf(sb!!.e(s.value))), line = s.line) }
+            // Local functions and classes see the variable too, except where a name of their own hides it.
+            else when (val d = (s as? LocalDeclS)?.d) {
+                is FunD -> (names - hidden - d.params.map { it.name }.toSet() - localsOf(d)).let { ns -> if (ns.isEmpty()) null else LocalDeclS(copyFun(delegSubst(ns).fn(d), d), line = s.line) }
+                is ClassD -> (names - hidden - ownNames(d)).let { ns -> if (ns.isEmpty()) null else LocalDeclS(copyClass(delegSubst(ns), d, d.name), line = s.line) }
+                else -> null
+            } }) {
+            override fun block(b: Block, declared: String?): Block {
+                val around = hidden
+                hidden = around + b.params + listOfNotNull(declared)
+                val stmts = b.stmts.map { st -> s(st).also { if (st is VarS) hidden = hidden + st.name } }
+                hidden = around
+                return Block(stmts, b.params, b.paramTypes)
+            }
+        }
+        return sb
     }
 
     /** A secondary constructor: parameters, delegation (`this`/`super`/none) with its arguments, optional body. */
@@ -3021,7 +3052,7 @@ class Parser(toks: List<Tok>) {
             }
             isId("lateinit") && t[p + 1].k == K.ID && t[p + 1].s == "var" -> {
                 next(); next(); val name = ident(); expectOp(":")
-                val ty = type(); localDelegs.add(name); lateLocals.add(name)
+                val ty = type(); localDelegs.add(name); lateLocals.add(name); noteReceiverFun(name, ty)
                 VarS("\$late\$$name", true, TypeRef(ty.name, ty.args, true), NullL())
             }
             isId("val") || isId("var") || (isOp("[") && t[p + 1].k == K.ID && (t[p + 1].s == "val" || t[p + 1].s == "var")) -> {
@@ -3043,6 +3074,7 @@ class Parser(toks: List<Tok>) {
                 } else {
                 val name = ident()
                 val ty = if (isOp(":")) { next(); type() } else null
+                noteReceiverFun(name, ty)
                 if (isId("by")) {
                     next(); skipNLOnly()
                     localDelegs.add(name); localDelegTypes[name] = ty; lateLocals.remove(name)
