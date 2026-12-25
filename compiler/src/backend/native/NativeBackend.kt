@@ -3770,6 +3770,8 @@ class NativeBackend(internal val prog: Program, internal val genericClasses: Map
         // The call may have been normalized (trailing lambda, defaults) into a new CallE with the same callee.
         val ex = (expected.lastOrNull { it.first === e } ?: expected.lastOrNull()?.takeIf { it.first.callee === e.callee })?.second ?: return
         if (r.name in f.typeParams && r.name !in env && r.args.isEmpty() && !r.nullable && ex !is Ty.NBox) env[r.name] = ex
+        // `fun <T : Any> get(key: String): T?` with an expected `String?`.
+        else if (r.name in f.typeParams && r.name !in env && r.args.isEmpty() && r.nullable && (ex is Ty.NBox || ex.isRef)) env[r.name] = (ex as? Ty.NBox)?.inner ?: ex
         // `fun <T> Continuation(...): Continuation<T>` with an expected `Continuation<Unit>`: bind from the instance type.
         else if (r.args.isNotEmpty() && r.name !in f.typeParams) { val one = LinkedHashMap<String, Ty>(); unify(r, ex, f.typeParams, one); for ((k, v) in one) if (k !in env) env[k] = v }
     }
