@@ -4,6 +4,11 @@ package zkotlin
 /** An SSA value (or constant) with its type. `owned` = caller holds a +1 reference (ref types only). */
 class Val(val v: String, val t: Ty, val owned: Boolean = false)
 
+/** The names of the map types. */
+internal val MAP_TYPES = setOf("Map", "MutableMap", "HashMap", "LinkedHashMap")
+/** The library class of maps the runtime's map does not support, see OBJECT_MAP in Prelude.kt. */
+internal const val OBJ_MAP = "HashMap__"
+
 internal class Local(val slot: String, val t: Ty, val isVar: Boolean)
 internal class Scope { val vars = HashMap<String, Local>(); val refs = ArrayList<Local>() }
 /** Lambdas synthesized for callable references, per reference node; survives code-generation restarts. */

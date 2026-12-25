@@ -53,7 +53,7 @@ internal fun NativeBackend.coSuspend() {
  * suspending this coroutine each time the callee suspends (a resume of this one resumes the callee first).
  */
 internal fun NativeBackend.awaitCall(call: String, ret: Ty): Val {
-    if (!inCoroutine) fail("suspend function called outside a coroutine (call it from a suspend function or a suspend lambda)")
+    requireCoroutine()
     val unit = ret == Ty.Unit || ret == Ty.Nothing
     val slot = if (unit) "null" else "%co.slot${tmpN++}".also { allocas.append("  $it = alloca ${ret.llvm}\n") }
     val head = "call ${ret.llvm} "
@@ -79,18 +79,25 @@ internal fun NativeBackend.isSuspendConversion(a: Ty, b: Ty): Boolean = a is Ty.
 
 /** Per function and builder: the line and type bindings of the last builder call whose type was inferred. */
 /**
- * The common type of alternative values ([tails]: `if`/`when` branch results, vararg arguments) when only some of
+ * The common type of alternative values (the last expressions of [branches]: `if`/`when` branches, vararg arguments) when only some of
  * them determine it (`if (c) build { set(x) } else build {}`, `else -> Buildee()`): each is probed on its own; the
  * ones that cannot be typed alone are left out, and a single type among the others is the result. Only computed
  * when some tail is a call of a generic function or class (the others are typed alone anyway).
  */
-internal fun NativeBackend.commonType(tails: List<E>): Ty? {
+internal fun NativeBackend.commonType(branches: List<Block>): Ty? {
+    val tails = branches.mapNotNull { tailOf(it) }
     fun generic(x: E) = x is CallE && (x.callee as? NameE)?.n?.let { it in genericFuns || it in genericClasses } == true
     if (tails.size < 2 || tails.none { generic(it) }) return null
-    val ts = tails.map { x -> try { probeType(x) } catch (c: CompileError) { null } }
+    val ts = branches.map { b -> try { if (b.stmts.size == 1) tailOf(b)?.let { probeType(it) } else probeBlock(b) } catch (c: CompileError) { null } }
     if (ts.none { it == null }) return null
-    val known = ts.filterNotNull().filter { (it is Ty.Cls || it is Ty.Iface) && fnSig(it) == null }.distinct()  // function types: left to the old path (kt35914)
+    val known = ts.filterNotNull().filter { (it is Ty.Cls || it is Ty.Iface || it is Ty.ListTy || it is Ty.MapTy) && fnSig(it) == null }.distinct()  // function types: left to the old path (kt35914)
     return known.singleOrNull()
+}
+
+/** The type of the value of [b], or null. The scopes of a block that does not compile are dropped. */
+private fun NativeBackend.probeBlock(b: Block): Ty? {
+    val saved = ArrayList(scopes)
+    return probe { genBlockBody(b, true).t }.also { scopes.clear(); scopes.addAll(saved) }
 }
 
 internal fun NativeBackend.tailOf(b: Block?): E? = (b?.stmts?.lastOrNull() as? ExprS)?.e

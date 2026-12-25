@@ -1,0 +1,24 @@
+true
+false
+false
+false
+false
+true
+true
+true
+true
+false
+true
+false
+{a=1, b=2}
+{}
+D(m={b=2, a=1})
+x{a=1, b=2} y
+{2=[p, q], 1=[]}
+{c=1.5}
+{n={k=D(m={a=1, b=2})}}
+{a=1, b=2}10
+{k0=v0, k1=v1, k3=v3, k4=v4, k5=v5}
+null
+false
+false

@@ -12,6 +12,8 @@ class CompilationContext {
     val externs = HashSet<String>()
     val ifaceSuperArgs = HashMap<String, Map<String, List<TypeRef>>>()
     val overloads = HashMap<String, List<FunD>>()
+    /** Source names of the methods that have overloads (renameMethodOverloads). */
+    val methodOverloads = HashSet<String>()
     val refLambdas = HashMap<UnE, LambdaE>()
     val refSetters = HashMap<UnE, LambdaE>()
     val recvCaps = HashMap<Block, Block>()
@@ -27,6 +29,8 @@ class CompilationContext {
     val nestedClasses = HashMap<String, String>()
     val ctxRecvFnTypes = ArrayList<Pair<List<TypeRef>, Int>>()
     val recvCallNames = HashMap<CallE, NameE>()
+    /** The lambda of each `filterIsInstance<R>()` call: one per call, as a lambda class is found by its block. */
+    val instanceFilters = HashMap<CallE, Block>()
     var nextLambda = 0
     var nextArg = 0
     var usesRef = false
@@ -34,6 +38,32 @@ class CompilationContext {
     val libClasses = HashSet<String>()
     /** Top-level functions declared by the prelude or `Any` support, not by the program. */
     val libFuns = HashSet<String>()
+    /** The program needs `Any` though its text does not show it ([NeedAny]). */
+    var forceAny = false
+    /** Variables used by a closure of a call named like an inlined one (`forEach`, `map`), found by earlier tries ([NeedBoxes]). */
+    val closureVars = HashSet<String>()
+    /** Variables left unboxed only because the lambda using them is expected to be inlined (boxCapturedVars). */
+    val unboxedVars = HashSet<String>()
+    /** The [unboxedVars] that a closure captured by value. */
+    val missingBoxes = HashSet<String>()
+    /** Last [RetS.id] given out. */
+    var nextReturn = 0
+    /** A `return` leaves a lambda compiled to a class, so the program needs [KX_NON_LOCAL] ([NeedNonLocal]). */
+    var forceNonLocal = false
+    /** Returns (by [RetS.id] and the depth of the call) that leave a lambda compiled to a class, found by earlier passes. */
+    val nonLocalReturns = HashSet<Pair<Int, Int>>()
+    /** Calls rewritten for such a return, by lambda and return type: later passes must meet the same lambda blocks. */
+    val nonLocalCalls = HashMap<Pair<Block, Ty>, E>()
+    /** Calls of `Result` functions lowered to blocks, see [resultCall]. */
+    val resultCalls = HashMap<CallE, Block>()
+    /** Lambdas compiled to classes, by class name. */
+    val lambdaBlocks = HashMap<String, Block>()
+    /** Lambdas passed to plain (inline) functions that call suspend functions, found by earlier passes (SuspendingLambdas.kt). */
+    val suspendingLambdas = HashSet<Block>()
+    /** Suspending copies of functions, by the function and the indices of its suspending parameters. */
+    val suspendingCopies = HashMap<Pair<FunD, List<Int>>, FunD>()
+    /** Bodies of `for` loops over maps with the entry replaced by a key and a value variable (see mapFor). */
+    internal val mapLoops = HashMap<Block, MapLoop>()
     /** Basename used in `!DIFile` (and therefore zpit's `loc = "line L"` mapping). */
     var sourceFile: String = DEBUG_DEFAULT_FILE
     /** Directory component of `!DIFile`. */

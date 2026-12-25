@@ -41,6 +41,9 @@ public static class LogicalFormatting
         ulong bits = unchecked((ulong)BitConverter.DoubleToInt64Bits(value));
         bool negative = (bits >> 63) != 0;
         if (double.IsInfinity(value)) return negative ? "-Infinity" : "Infinity";
+        // MIN_VALUE: Kotlin prints the nearer two digits, not the shortest form.
+        if (single && Math.Abs((float)value) == float.Epsilon) return negative ? "-1.4E-45" : "1.4E-45";
+        if (!single && (bits << 1) == 2) return negative ? "-4.9E-324" : "4.9E-324";
         if (value == 0) return negative ? "-0.0" : "0.0";
 
         ulong m;
@@ -127,6 +130,10 @@ public static partial class Memory
 {
     public static void BuilderR4(long builder, float value) => State.BuilderR4(builder, value);
     public static void BuilderR8(long builder, double value) => State.BuilderR8(builder, value);
+    public static int BitsOfR4(float value) => BitConverter.SingleToInt32Bits(value);
+    public static long BitsOfR8(double value) => BitConverter.DoubleToInt64Bits(value);
+    public static float R4OfBits(int bits) => BitConverter.Int32BitsToSingle(bits);
+    public static double R8OfBits(long bits) => BitConverter.Int64BitsToDouble(bits);
     public static void PrintR4(float value) => LogicalMemory.PrintR4(value);
     public static void PrintR8(double value) => LogicalMemory.PrintR8(value);
 }

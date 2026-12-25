@@ -137,4 +137,4 @@ internal fun NativeBackend.releaseScope(s: Scope) { for (l in s.refs) release(Va
 internal fun NativeBackend.releaseAll() { for (s in scopes.reversed()) releaseScope(s) }
 
 /** A `return` inside a call's arguments (`foo(x, return q)`, kt49092): the owned arguments before it die. */
-internal fun NativeBackend.releaseArgTemps() { for (k in argTemps.size - 1 downTo 0) argTemps[k].let { (v, _, b) -> if (b === body) releaseIfOwned(v) } }
+internal fun NativeBackend.releaseArgTemps(from: Int = 0) { for (k in argTemps.size - 1 downTo from) argTemps[k].let { (v, _, b) -> if (b === body) releaseIfOwned(v) } }

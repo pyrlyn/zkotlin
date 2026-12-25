@@ -331,8 +331,11 @@ class JvmBackend(private val ir: String, private val className: String, private 
 
     private fun translate(f: LFunc) {
         if (f.varargs) err("variadic function @${f.name} cannot be defined on the jvm target")
-        val code = try { FnGen(f, false).gen() } catch (e: BranchTooFar) { FnGen(f, true).gen() }
-        cb.method(ACC_PUBLIC or ACC_STATIC, jname[f.name]!!, desc(f.type), code)
+        // The branch offsets are known only when the method is finished, in `cb.method`.
+        fun emit(wide: Boolean) = cb.method(ACC_PUBLIC or ACC_STATIC, jname[f.name]!!, desc(f.type), FnGen(f, wide).gen())
+        try {
+            try { emit(false) } catch (e: BranchTooFar) { emit(true) }
+        } catch (e: MethodTooLarge) { throw MethodTooLarge(e.bytes, f.name) }
     }
 
     private inner class FnGen(val f: LFunc, wide: Boolean) {
@@ -1070,7 +1073,7 @@ class JvmBackend(private val ir: String, private val className: String, private 
                 }
                 "sqrt" -> math("sqrt", t, 1)
                 "fabs" -> { push(ops[0]); c.static("java/lang/Math", "abs", if (kind(t) == 'F') "(F)F" else "(D)D") }
-                "floor", "ceil", "rint", "exp", "log", "log10", "sin", "cos", "tan", "pow", "atan2" ->
+                "floor", "ceil", "rint", "exp", "log", "log10", "sin", "cos", "tan", "asin", "acos", "atan", "sinh", "cosh", "tanh", "pow", "atan2" ->
                     math(base, t, if (base == "pow" || base == "atan2") 2 else 1)
                 "nearbyint", "roundeven" -> math("rint", t, 1)
                 "trunc" -> math("trunc", t, 1, KXRT)

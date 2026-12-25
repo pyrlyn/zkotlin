@@ -1,0 +1,26 @@
+n=50 locked=false
+try false
+try false
+got 1
+got 2
+got 3
+true false
+wrong owner
+already locked
+This mutex is not locked
+true
+boom false
+null
+cancelled
+second
+false
+[0, 1, 4, 9, 16, 25]
+most=2 free=2
+true true false 0
+The number of released permits cannot be greater than 2
+1
+null
+1
+Semaphore should have at least 1 permit, but had 0
+[true, true, false] 20
+2

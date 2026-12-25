@@ -262,7 +262,7 @@ int32_t rt_str_eq(const char *a, const char *b) { return a == b || (a && b && st
 void rt_print_bool(_Bool b) { fputs(b ? "true" : "false", stdout); }
 void rt_newline(void) { putchar('\n'); }
 static int utf8(char *b, int32_t c) {
-    if (c < 0x80) { b[0] = (char)c; return 1; }
+    if (c < 0x80 || (c & 0xFF80) == 0xDC80) { b[0] = (char)c; return 1; } /* 0xDC80..0xDCFF: one byte of a character, as s[i] gives it */
     if (c < 0x800) { b[0] = (char)(0xC0 | c >> 6); b[1] = (char)(0x80 | (c & 63)); return 2; }
     b[0] = (char)(0xE0 | c >> 12); b[1] = (char)(0x80 | ((c >> 6) & 63)); b[2] = (char)(0x80 | (c & 63)); return 3;
 }

@@ -10,15 +10,19 @@ package zkotlin
 /** Overloaded top-level functions: source name -> renamed declarations (`f$ov0`, ...), resolved per call by the backend. */
 object Overloads { val map get() = compilationContext.overloads }
 
-/** Renames non-generic top-level overloads apart (`main` and extension functions are left alone). */
+/** Renames top-level overloads apart (`main` is left alone). */
 fun renameOverloads(p: Program): Program {
     Overloads.map.clear()
-    val groups = p.funs.groupBy { it.name }.filter { (n, fs) -> fs.size > 1 && n != "main" && !n.startsWith("ext$") && fs.all { it.typeParams.isEmpty() } }
+    val groups = p.funs.groupBy { it.name }.filter { (n, fs) -> fs.size > 1 && n != "main" }
     if (groups.isEmpty()) return p
     val renamed = HashMap<FunD, FunD>()
     for ((n, fs) in groups) {
-        val nfs = fs.mapIndexed { i, f -> FunD("$n\$ov$i", f.params, f.ret, f.body, f.exprBody, f.line, f.typeParams, f.recv, isSuspend = f.isSuspend).also { renamed[f] = it } }
-        Overloads.map[n] = nfs
+        // Not generic with one signature: local functions of different blocks.
+        if (fs.filter { it.typeParams.isNotEmpty() }.let { g -> g.map { signature(it) }.toSet().size < g.size }) throw CompileError("overloads that differ only in type parameter bounds are not supported: ${n.substringAfterLast('$')}")
+        // Extensions are found by receiver and source name (NativeBackend.extFuns), so they need no entry in the map.
+        val ext = n.startsWith("ext$")
+        val nfs = fs.mapIndexed { i, f -> FunD(if (!ext) "$n\$ov$i" else if (i == 0) n else "$n$METHOD_OVERLOAD$i", f.params, f.ret, f.body, f.exprBody, f.line, f.typeParams, f.recv, isSuspend = f.isSuspend).also { renamed[f] = it } }
+        if (!ext) Overloads.map[n] = nfs
     }
     return Program(p.funs.map { renamed[it] ?: it }, p.classes, p.ifaces, p.globals, p.companions)
 }
@@ -82,6 +86,8 @@ fun compileGenerics(p00: Program): String {
                 val args = x.args.map { if (it.name == "Nothing" && !it.nullable && it.args.isEmpty()) TypeRef("Nothing", emptyList(), true) else it }
                 inst[m] = Subst(cd.typeParams.zip(args).toMap()).cls(cd, m)
             }
+            is NonLocalReturn -> {}
+            is SuspendingLambda -> x.cls?.let { extraClasses.remove(it) }
             else -> throw x
         }
     }
@@ -98,7 +104,7 @@ fun compileGenerics(p00: Program): String {
             val sa = IfaceSuperArgs.map[d.name] ?: return@map d
             InterfaceD(d.name, d.methods, d.line, d.typeParams, d.supers.map { s -> sa[s]?.let { ensure(s, it) } ?: s })
         }
-        val prog = Program(p0.funs, cls, plainIfaces + ifaceInst.values + extraIfaces.values, p0.globals, p0.companions)
+        val prog = Program(withAnyDispatch(p0.funs, inst.values), cls, plainIfaces + ifaceInst.values + extraIfaces.values, p0.globals, p0.companions)
         try {
             return NativeBackend(prog, generic, origin, genericIfaces).generate()
         } catch (n: NeedBatch) {
@@ -125,7 +131,7 @@ private val INLINE_LAMBDAS = setOf("map", "filter", "forEach", "sumOf", "count",
 private fun boxCapturedVars(p: Program): Program {
     var used = false
     /** Lambda nesting depth of each `var` declaration (min) and of assignments to each name (max). */
-    fun names(b: Block, out: MutableMap<String, Int>, decl: MutableMap<String, Int>, reads: MutableMap<String, Int>) {
+    fun names(b: Block, out: MutableMap<String, Int>, decl: MutableMap<String, Int>, reads: MutableMap<String, Int>, inline: Boolean = true) {
         val w = object {
             /** Names shadowed inside the current lambda (its parameters and local declarations). */
             val shadow = ArrayList<String>()
@@ -139,7 +145,7 @@ private fun boxCapturedVars(p: Program): Program {
                     is NameE -> if (x.n !in shadow) reads[x.n] = maxOf(reads[x.n] ?: -1, d)
                     is PostIncE -> { asg(x.target, d); e(x.target, d) }
                     is StrL -> x.parts.forEach { if (it is E) e(it, d) }
-                    is CallE -> { e(x.callee, d); x.args.forEach { e(it, d) }; x.lambda?.let { lam(it, if (x.callee is MemberE && x.callee.n in INLINE_LAMBDAS) d else d + 1) } }
+                    is CallE -> { e(x.callee, d); x.args.forEach { e(it, d) }; x.lambda?.let { lam(it, if (inline && x.callee is MemberE && x.callee.n in INLINE_LAMBDAS) d else d + 1) } }
                     is MemberE -> e(x.recv, d)
                     is IndexE -> { e(x.recv, d); e(x.idx, d) }
                     is BinE -> { e(x.l, d); e(x.r, d) }
@@ -173,10 +179,17 @@ private fun boxCapturedVars(p: Program): Program {
         w.blk(b, 0)
     }
     fun box(body: Block): Block {
-        val assigned = HashMap<String, Int>(); val decl = HashMap<String, Int>(); val reads = HashMap<String, Int>()
-        names(body, assigned, decl, reads)
         // Box a var assigned inside a closure, or read by a closure and reassigned anywhere (the closure must see it).
-        val boxed = decl.filter { (n, d) -> (assigned[n] ?: -1) > d || (reads[n] ?: -1) > d && n in assigned }.keys
+        fun captured(inline: Boolean): Set<String> {
+            val assigned = HashMap<String, Int>(); val decl = HashMap<String, Int>(); val reads = HashMap<String, Int>()
+            names(body, assigned, decl, reads, inline)
+            return decl.filter { (n, d) -> (assigned[n] ?: -1) > d || (reads[n] ?: -1) > d && n in assigned }.keys
+        }
+        // Whether `x.forEach { }` is inlined depends on the type of `x`, not known yet: genLambda reports the variables of
+        // the ones that are not.
+        val certain = captured(true); val possible = captured(false)
+        val boxed = certain + possible.filter { it in compilationContext.closureVars }
+        compilationContext.unboxedVars.addAll(possible - boxed)
         if (boxed.isEmpty()) return body
         used = true
         lateinit var sub: Subst
@@ -216,6 +229,30 @@ private fun boxCapturedVars(p: Program): Program {
     return Program(funs, classes + ref, p.ifaces, globals, p.companions)
 }
 
+/** The `Any` functions ([withAny]) list the classes written in the program; adds the instances of generic classes. */
+private fun withAnyDispatch(funs: List<FunD>, instances: Collection<ClassD>): List<FunD> {
+    if (instances.isEmpty() || funs.none { it.name == "anyToString__" }) return funs
+    fun ClassD.data() = methods.any { it.name == "\$equals" }
+    fun ClassD.has(n: String) = methods.any { m -> m.name == n && (n != "equals" || m.params.singleOrNull()?.type?.name == "Any") && (n == "equals" || m.params.isEmpty()) }
+    fun cases(f: (ClassD) -> String?): List<S> {
+        val text = instances.mapNotNull(f).joinToString("\n")
+        return if (text.isEmpty()) emptyList() else Parser(Lexer("fun f(a: Any?, b: Any?): Any? {\n$text\n}").lex()).program().funs.single().body!!.stmts
+    }
+    return funs.map { f ->
+        val extra = when (f.name) {
+            "anyToString__" -> cases { c -> if (c.has("toString") || c.data()) "if (x is `${c.name}`) return x.toString()" else null }
+            "anyHashCode__" -> cases { c -> if (c.has("hashCode") || c.isValue || c.data()) "if (x is `${c.name}`) return x.hashCode()" else null }
+            "anyEquals__" -> cases { c ->
+                if (c.has("equals")) "if (a is `${c.name}`) return a.equals(b)"
+                else if (c.data() || c.methods.any { it.name == "equals" }) "if (a is `${c.name}`) return b is `${c.name}` && a == b" else null }
+            else -> emptyList()
+        }
+        val body = f.body
+        if (extra.isEmpty() || body == null) f
+        else FunD(f.name, f.params, f.ret, Block(body.stmts.dropLast(1) + extra + body.stmts.last(), body.params, body.paramTypes), f.exprBody, f.line, f.typeParams, f.recv, isSuspend = f.isSuspend)
+    }
+}
+
 /** A function type written as a supertype (`class A : Int.() -> String`), see Parser.fnSuper. */
 fun isFnSuper(s: String) = s == "\$Fn" || s == "\$FnR"
 /** `Box` + [Int, ArrayList<String>] -> `Box$Int$ArrayList$String$$`: a valid LLVM identifier, unique per argument list. */
@@ -224,13 +261,13 @@ fun mangle(n: String, args: List<TypeRef>): String =
 
 /** Canonical spelling of a concrete type argument (`List<Int>` -> `ArrayList<Int>`), matching [tyRef]. */
 fun canon(t: TypeRef): TypeRef = TypeRef(when (t.name) { "List", "MutableList" -> "ArrayList"; "Map", "MutableMap" -> "HashMap"; else -> t.name },
-    t.args.map { canon(it) }, false)
+    t.args.map { canon(it) }, t.nullable && t.name in ANY_BOXED && t.name != "String")
 
 /** Concrete type back to a type reference (for type arguments inferred from values). */
 fun tyRef(t: Ty): TypeRef = when (t) {
     is Ty.ListTy -> TypeRef("ArrayList", listOf(tyRef(t.elem)), false)
     is Ty.MapTy -> TypeRef("HashMap", listOf(tyRef(t.k), tyRef(t.v)), false)
-    is Ty.NBox -> tyRef(t.inner) // generic instances do not track nullability
+    is Ty.NBox -> tyRef(t.inner).let { TypeRef(it.name, it.args, true) }
     else -> TypeRef(t.toString(), emptyList(), false)
 }
 
@@ -243,12 +280,14 @@ private fun rewriteStatics(p: Program): Program {
     val enums = p.classes.filter { it.enumEntries != null }.associate { c -> c.name to c.enumEntries!!.map { it.first }.toSet() }
     val comps = p.companions
     if (enums.isEmpty() && comps.isEmpty()) return p
+    fun valueOf(enum: String, x: CallE) = CallE(NameE("kxEnumValueOf"), emptyList(), listOf(NameE("$enum\$values"), x.args[0], strL(enum)), null)
     val global: (E) -> E? = { x ->
         when {
             x is MemberE && x.recv is NameE && enums[x.recv.n]?.contains(x.n) == true -> NameE("${x.recv.n}$${x.n}")
             x is MemberE && x.recv is NameE && x.recv.n in enums && x.n == "entries" -> NameE("${x.recv.n}\$values")
             x is CallE && x.args.isEmpty() && x.callee is MemberE && x.callee.recv is NameE && x.callee.recv.n in enums && x.callee.n == "values" ->
                 NameE("${x.callee.recv.n}\$values")
+            x is CallE && x.args.size == 1 && x.callee is MemberE && x.callee.recv is NameE && x.callee.recv.n in enums && x.callee.n == "valueOf" -> valueOf(x.callee.recv.n, x)
             x is MemberE && x.recv is MemberE && x.recv.recv is NameE && comps[x.recv.recv.n]?.let { it.first == "${x.recv.recv.n}$${x.recv.n}" } == true ->
                 MemberE(NameE(comps.getValue(x.recv.recv.n).first), x.n, x.safe)
             x is MemberE && x.recv is NameE && comps[x.recv.n]?.second?.contains(x.n) == true ->
@@ -258,31 +297,77 @@ private fun rewriteStatics(p: Program): Program {
         }?.also { it.line = x.line }
     }
     val sub = Subst(emptyMap(), global)
+    val byName = p.classes.associateBy { it.name }
     val classes = p.classes.map { c ->
         // Enum entry bodies (hidden subclasses `E__A`) see the entries of their enum class.
         val en = if (c.name in enums) c.name else c.superClass?.takeIf { it in enums && c.name.startsWith("${it}__") } ?: c.name
-        val own = enums[en].orEmpty()
-        val comp = comps[c.name]
+        val enumOf = if (en in enums) en else comps.entries.firstOrNull { it.value.first == c.name && it.key in enums }?.key
+        // The companions in scope: the class's own, then those of its superclasses (an enum class is one for its entries).
+        val supers = generateSequence(c) { it.superClass?.let(byName::get) }.toList()
+        // The nearest companion with the member [n], unless a superclass before it has an instance member of that name.
+        fun companion(n: String): String? = supers.takeWhile { s -> s === c || s.fields.none { it.name == n } && s.methods.none { it.name == n || it.name == "\$prop\$$n" } }
+            .firstNotNullOfOrNull { s -> comps[s.name]?.takeIf { n in it.second && it.first != "${s.name}$$n" }?.first }
+        // The entries, `entries`, `values()` and `valueOf()` of the enum class around, unless a nearer declaration has the name.
+        fun ofEnum(x: E): E? = when {
+            enumOf == null -> null
+            x is NameE && x.n in enums.getValue(enumOf) -> NameE("$enumOf$${x.n}", line = x.line)
+            x is NameE && x.n == "entries" && c.fields.none { it.name == "entries" } -> NameE("$enumOf\$values", line = x.line)
+            x is CallE && x.args.isEmpty() && x.lambda == null && (x.callee as? NameE)?.n == "values" && c.methods.none { it.name == "values" } -> NameE("$enumOf\$values", line = x.line)
+            x is CallE && x.args.size == 1 && (x.callee as? NameE)?.n == "valueOf" && c.methods.none { it.name == "valueOf" } -> valueOf(enumOf, x).also { it.line = x.line }
+            else -> null
+        }
         val mine = c.fields.map { it.name }.toSet() + c.methods.map { it.name } + c.ctorParams.map { it.name }
         // Inside a companion object, `C.x` is its own member: use `this` (the global is not assigned during its init).
-        if (comps.values.any { it.first == c.name }) return@map Subst(emptyMap(), rw = { x ->
-            global(x)?.let { g -> if (g is MemberE && g.recv is NameE && g.recv.n == c.name) MemberE(NameE("this", line = x.line), g.n, g.safe, line = x.line) else g }
-        }).cls(c, c.name, keepTypeParams = true)
-        if (own.isEmpty() && comp == null) return@map sub.cls(c, c.name, keepTypeParams = true)
-        Subst(emptyMap(), rw = { x ->
+        if (comps.values.any { it.first == c.name }) return@map ScopedNames { x ->
+            ofEnum(x) ?: global(x)?.let { g -> if (g is MemberE && g.recv is NameE && g.recv.n == c.name) MemberE(NameE("this", line = x.line), g.n, g.safe, line = x.line) else g }
+        }.cls(c, c.name, keepTypeParams = true)
+        if (enumOf == null && supers.none { it.name in comps }) return@map sub.cls(c, c.name, keepTypeParams = true)
+        ScopedNames { x ->
             when {
-                x is NameE && x.n in own -> NameE("$en$${x.n}", line = x.line)
-                x is NameE && comp != null && x.n in comp.second && x.n !in mine && comp.first != "${c.name}$${x.n}" ->
-                    MemberE(NameE(comp.first), x.n, false, line = x.line)
-                else -> global(x)
+                x is NameE && x.n !in mine && companion(x.n) != null -> MemberE(NameE(companion(x.n)!!), x.n, false, line = x.line)
+                else -> ofEnum(x) ?: global(x)
             }
-        }).cls(c, c.name, keepTypeParams = true)
+        }.cls(c, c.name, keepTypeParams = true)
     }
     return Program(p.funs.map { sub.fn(it) }, classes, p.ifaces, p.globals.map { sub.s(it) as VarS }, comps)
 }
 
+/** Rewrites expressions by [names], which is not asked about a name that a parameter or a local variable hides there. */
+internal class ScopedNames(names: (E) -> E?) : Subst(emptyMap()) {
+    private var hidden: Set<String> = emptySet()
+    /** Those of [hidden] that hold a value and not a function: `val size = 3; size()` calls the method. */
+    private var values: Set<String> = emptySet()
+    override val rw: (E) -> E? = { x ->
+        val f = (x as? CallE)?.callee
+        if (f is NameE && f.n in values) names(f)?.let { g -> e(CallE(g, x.typeArgs, x.args, x.lambda, line = x.line).also { it.infix = x.infix }) }
+        else if (x is NameE && x.n in hidden) null else names(x)
+    }
+
+    override fun fn(f: FunD): FunD {
+        val around = hidden
+        hidden = around + f.params.map { it.name }
+        return super.fn(f).also { hidden = around }
+    }
+
+    override fun block(b: Block, declared: String?): Block {
+        val around = hidden; val valuesAround = values
+        hidden = around + b.params + listOfNotNull(declared)
+        values = values - b.params.toSet() - listOfNotNull(declared).toSet()
+        val stmts = b.stmts.map { st ->
+            s(st).also {
+                if (st is VarS) {
+                    hidden = hidden + st.name
+                    values = if (st.init is IntL || st.init is StrL || st.init is CharL || st.init is DblL || st.init is BoolL || st.type?.name in VALUE_TYPE_NAMES || st.type?.name == "String") values + st.name else values - st.name
+                }
+            }
+        }
+        hidden = around; values = valuesAround
+        return Block(stmts, b.params, b.paramTypes.map { it?.let { t -> ty(t) } })
+    }
+}
+
 /** Substitutes type parameters by concrete type references throughout a class declaration ([rw]: optional expression rewrite). */
-class Subst(val env: Map<String, TypeRef>, val rw: ((E) -> E?)? = null, val srw: ((S) -> S?)? = null) {
+open class Subst(val env: Map<String, TypeRef>, open val rw: ((E) -> E?)? = null, val srw: ((S) -> S?)? = null) {
     val fieldMemo = HashMap<FieldD, FieldD>()
 
     fun ty(t: TypeRef): TypeRef = env[t.name]?.let { if (t.nullable) TypeRef(it.name, it.args, true) else it }
@@ -290,7 +375,7 @@ class Subst(val env: Map<String, TypeRef>, val rw: ((E) -> E?)? = null, val srw:
 
     fun cls(c: ClassD, name: String, keepTypeParams: Boolean = false): ClassD {
         val fields = c.fields.map { field(it) }
-        return ClassD(name, fields, c.supers, c.methods.map { fn(it) }, c.line, c.ctorParams.map { Param(it.name, ty(it.type), it.default?.let { d -> e(d) }) },
+        return ClassD(name, fields, c.supers, c.methods.map { fn(it) }, c.line, c.ctorParams.map { Param(it.name, ty(it.type), it.default?.let { d -> e(d) }, it.vararg, it.ctx) },
             c.inits.map { if (it is FieldD) field(it) else block(it as Block) }, c.superArgs?.map { e(it) },
             if (keepTypeParams) c.typeParams else emptyList(), c.enumEntries?.map { (n, a) -> n to a.map { e(it) } }, c.isValue,
             c.superTypeArgs.mapValues { (_, a) -> a.map { ty(it) } })
@@ -300,10 +385,11 @@ class Subst(val env: Map<String, TypeRef>, val rw: ((E) -> E?)? = null, val srw:
 
     fun field(f: FieldD): FieldD = fieldMemo.getOrPut(f) { FieldD(f.name, f.type?.let { ty(it) }, f.isVar, f.init?.let { e(it) }, f.lateinit) }
 
-    fun fn(f: FunD): FunD = FunD(f.name, f.params.map { Param(it.name, ty(it.type), it.default?.let { d -> e(d) }, it.vararg, it.ctx) }, f.ret?.let { ty(it) },
+    open fun fn(f: FunD): FunD = FunD(f.name, f.params.map { Param(it.name, ty(it.type), it.default?.let { d -> e(d) }, it.vararg, it.ctx) }, f.ret?.let { ty(it) },
         f.body?.let { block(it) }, f.exprBody?.let { e(it) }, f.line, f.typeParams, isSuspend = f.isSuspend)
 
-    fun block(b: Block): Block = Block(b.stmts.map { s(it) }, b.params, b.paramTypes.map { it?.let { t -> ty(t) } })
+    /** [declared]: a name visible in [b] only, the variable of a `for` or a `catch`. */
+    open fun block(b: Block, declared: String? = null): Block = Block(b.stmts.map { s(it) }, b.params, b.paramTypes.map { it?.let { t -> ty(t) } })
     fun blockN(b: Block?): Block? = b?.let { block(it) }
 
     fun s(x: S): S = srw?.invoke(x) ?: when (x) {
@@ -311,8 +397,8 @@ class Subst(val env: Map<String, TypeRef>, val rw: ((E) -> E?)? = null, val srw:
         is AssignS -> AssignS(e(x.target), x.op, e(x.value))
         is IncS -> IncS(e(x.target), x.op)
         is WhileS -> WhileS(e(x.cond), block(x.body), x.isDo).also { it.label = x.label }
-        is ForS -> ForS(x.name, e(x.iter), block(x.body)).also { it.label = x.label }
-        is RetS -> RetS(x.e?.let { e(it) })
+        is ForS -> ForS(x.name, e(x.iter), block(x.body, x.name)).also { it.label = x.label }
+        is RetS -> RetS(x.e?.let { e(it) }).like(x)
         is ExprS -> ExprS(e(x.e))
         is JumpS -> JumpS(x.isBreak).also { it.label = x.label }
         // Left as is: callers that care (Parser.liftLocals) handle local declarations in [srw].
@@ -334,10 +420,10 @@ class Subst(val env: Map<String, TypeRef>, val rw: ((E) -> E?)? = null, val srw:
         is AsE -> AsE(e(x.e), ty(x.type).let { t -> if (x.type.name in env && x.type.args.isEmpty() && !x.type.nullable && t.name !in VALUE_TYPE_NAMES && !t.name.startsWith("\$")) TypeRef(t.name, t.args, true) else t }, x.safe)
         is IfE -> IfE(e(x.cond), block(x.th), blockN(x.el))
         is LambdaE -> LambdaE(block(x.body))
-        is TryE -> TryE(block(x.body), x.catches.map { Catch(it.name, ty(it.type), block(it.body)) }, blockN(x.fin))
+        is TryE -> TryE(block(x.body), x.catches.map { Catch(it.name, ty(it.type), block(it.body, it.name)) }, blockN(x.fin), cleanup = x.cleanup)
         is WhenE -> WhenE(x.subj?.let { e(it) }, x.branches.map { (c, b) -> WhenBranch(c?.map { e(it) }, block(b)) })
     }.also { if (it !== x) it.line = x.line }
 }
 
 /** Type names whose nullable form is boxed (a cast to them stays non-null in generic instances). */
-private val VALUE_TYPE_NAMES = setOf("Int", "Long", "Short", "Byte", "Double", "Float", "Boolean", "Char", "String", "UInt", "ULong", "UShort", "UByte", "Unit", "Any", "Nothing")
+private val VALUE_TYPE_NAMES = setOf("Int", "Long", "Short", "Byte", "Double", "Float", "Boolean", "Char", "UInt", "ULong", "UShort", "UByte", "Unit", "Any", "Nothing")

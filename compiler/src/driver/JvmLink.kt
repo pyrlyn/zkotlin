@@ -6,6 +6,7 @@ import kotlinx.cinterop.convert
 import kotlinx.cinterop.toKString
 import platform.posix.*
 import zkotlin.jvm.JvmBackend
+import zkotlin.jvm.MethodTooLarge
 
 /*
  * `--target jvm` link step. The program IR, compiler/runtime/runtime.c, the collector's gc.c and
@@ -62,6 +63,32 @@ private fun runtimeClasses(src: String, dir: String): String {
     return dir
 }
 
+/** The program's functions each function of [ir] calls directly, one entry per call. */
+internal fun directCalls(ir: String): Map<String, List<String>> {
+    val calls = LinkedHashMap<String, ArrayList<String>>()
+    var body = ArrayList<String>()
+    // `@name(` after [from]; null when the first name is not what is called or defined there.
+    fun name(l: String, from: Int): String? {
+        val at = l.indexOf('@', from)
+        val end = if (at < 0) -1 else l.indexOfAny(charArrayOf('(', ',', ')', ' '), at)
+        return if (end > 0 && l[end] == '(') l.substring(at + 1, end) else null
+    }
+    for (l in ir.lineSequence()) {
+        if (l.startsWith("define ")) { body = ArrayList(); name(l, 0)?.let { calls[it] = body } }
+        else { val c = l.indexOf("call "); if (c >= 0) name(l, c)?.let { body.add(it) } }
+    }
+    return calls.mapValues { (_, cs) -> cs.filter { it in calls } }
+}
+
+/** Adds to [apart] functions that [function] calls: those with one call site, or else all. False when there are no more. */
+internal fun keepCalleesApart(ir: String, function: String, apart: MutableSet<String>): Boolean {
+    val calls = directCalls(ir)
+    // LLVM names the parts of a split coroutine `f.resume`, `f.destroy`.
+    val callees = calls[function] ?: calls[function.substringBeforeLast('.')] ?: return false
+    val sites = calls.values.flatten().groupingBy { it }.eachCount()
+    return apart.addAll(callees.filter { sites[it] == 1 }) || apart.addAll(callees)
+}
+
 /**
  * Links [ir] for the jvm target into the executable jar [output].
  * [runtime] is runtime.c; its directory holds jvm/KxRt.java and jvm/libc.c. [gcSrc] is the collector's gc.c,
@@ -95,16 +122,24 @@ internal fun linkJvm(ir: String, output: String, runtime: String, gcSrc: String,
         inputs.add(bc)
     }
     run(listOf(sibling(opt, "llvm-link")) + inputs + listOf("-o", "$tmp/linked.bc"), ::cleanup)
-    // Whole-program optimization: everything but main is internal. Vectorizers off (no vector types on the JVM).
-    run(listOf(opt, "-passes=internalize,default<O2>", "-internalize-public-api-list=main,exit", "-vectorize-loops=false",
-        "-vectorize-slp=false", "$tmp/linked.bc", "-S", "-o", "$tmp/opt.ll"), ::cleanup)
-    if (keepIr) step(::cleanup) {
-        writeFileBytes("$output.linked.bc", readBytes("$tmp/linked.bc")); writeFileBytes("$output.opt.ll", readBytes("$tmp/opt.ll"))
+    // Functions that stay methods of their own. LLVM inlines a function with one call site whatever its size, so a
+    // `main` that only calls others can outgrow a JVM method: the module is then optimized again with its callees apart.
+    val apart = LinkedHashSet<String>()
+    var translated: ByteArray? = null
+    while (translated == null) {
+        // Whole-program optimization: everything but main is internal. Vectorizers off (no vector types on the JVM).
+        run(listOf(opt, "-passes=internalize,default<O2>", "-internalize-public-api-list=main,exit", "-vectorize-loops=false",
+            "-vectorize-slp=false") + apart.map { "-force-attribute=$it:noinline" } + listOf("$tmp/linked.bc", "-S", "-o", "$tmp/opt.ll"), ::cleanup)
+        if (keepIr) step(::cleanup) {
+            writeFileBytes("$output.linked.bc", readBytes("$tmp/linked.bc")); writeFileBytes("$output.opt.ll", readBytes("$tmp/opt.ll"))
+        }
+        try {
+            translated = JvmBackend(readFile("$tmp/opt.ll"), MAIN_CLASS, runtimeFunctions(readFile(kxrt))).generate()
+        } catch (e: MethodTooLarge) {
+            if (e.function == null || !keepCalleesApart(ir, e.function, apart)) { cleanup(); throw e }
+        } catch (e: CompileError) { cleanup(); throw e }
     }
-
-    val classBytes = try {
-        JvmBackend(readFile("$tmp/opt.ll"), MAIN_CLASS, runtimeFunctions(readFile(kxrt))).generate()
-    } catch (e: CompileError) { cleanup(); throw e }
+    val classBytes = translated
     step(::cleanup) { writeFileBytes("$tmp/classes/$MAIN_CLASS.class", classBytes) }
 
     val rtClasses = runtimeClasses(kxrt, "$rtDir/../build/jvm-runtime")

@@ -912,6 +912,7 @@ class JsGen(private val m: LlModule, private val warn: (String) -> Unit = {}, pr
                             if (f == "exp2") "Math.pow(2,${a[0]})" else "Math.$f(${a[0]})"
                         "fabs" -> "Math.abs(${a[0]})"
                         "pow", "powi" -> "Math.pow(${a[0]},${a[1]})"
+                        "atan2" -> "Math.atan2(${a[0]},${a[1]})"
                         "round" -> "_round(${a[0]})"
                         "rint", "nearbyint", "roundeven" -> "_rint(${a[0]})"
                         "copysign" -> "_copysign(${a[0]},${a[1]})"

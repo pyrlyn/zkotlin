@@ -83,7 +83,8 @@ class LambdaE(val body: Block, line: Int = 0) : E(line)
 /** `catch (name: type) { body }` clause of a [TryE]. */
 class Catch(val name: String, val type: TypeRef, val body: Block)
 /** `try { body } catch (...) { ... } finally { ... }` (an expression). */
-class TryE(val body: Block, val catches: List<Catch>, val fin: Block?, line: Int = 0) : E(line)
+/** [cleanup]: `fin` is the compiler's own and also runs when a generator is abandoned (see SEQUENCE_BUILDER). */
+class TryE(val body: Block, val catches: List<Catch>, val fin: Block?, line: Int = 0, val cleanup: Boolean = false) : E(line)
 /** `conds == null` is the else branch. */
 /** One `when` branch: its conditions (null for `else`) and its body. */
 data class WhenBranch(val conds: List<E>?, val body: Block)
@@ -97,7 +98,15 @@ class IncS(val target: E, val op: String, line: Int = 0) : S(line)
 /** `isDo`: `do { body } while (cond)` (the body runs before the first test). */
 class WhileS(val cond: E, val body: Block, val isDo: Boolean = false, line: Int = 0) : S(line) { var label: String? = null }
 class ForS(val name: String, val iter: E, val body: Block, line: Int = 0) : S(line) { var label: String? = null }
-class RetS(val e: E?, line: Int = 0) : S(line)
+class RetS(val e: E?, line: Int = 0) : S(line) {
+    /** How many lambdas this `return` leaves on the way to its function (0: a plain return), see NonLocalReturns.kt. */
+    var depth = 0
+    /** Identity shared by the copies of one `return` that leaves a lambda. */
+    var id = 0
+    /** The lambda named by `return@label`; [LabeledReturns] removes these returns at the end of the lambda. */
+    var target: Any? = null
+    fun like(r: RetS): RetS { depth = r.depth; id = r.id; target = r.target; return this }
+}
 class ExprS(val e: E, line: Int = 0) : S(line)
 /** `break` / `continue` (unlabeled: innermost loop). */
 class JumpS(val isBreak: Boolean, line: Int = 0) : S(line) { /** `break@l` / `continue@l`. */ var label: String? = null }

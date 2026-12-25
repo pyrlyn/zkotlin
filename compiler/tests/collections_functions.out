@@ -1,0 +1,34 @@
+5, 3, 8, 1
+<5-3-8-1>
+n5, n3, n8, n1
+Ann; Bob; Cid
+5, 3, ...
+10|6|16|2
+true false true true true false
+8 8 null 1 3 null null 5 1
+null 5 70 4 null
+17
+5381
+120
+[0, 3, 16, 3]
+[5, 8]
+[3, 1]
+[5, 6, 3, 4, 8, 9, 1, 2]
+[1, 2, 3]
+[5, 3] [8, 1] [1] [5] [5, 3, 8, 1] [5, 3] [8, 1] [3, 8]
+[[5, 3, 8], [1]] [[5, 3], [3, 8], [8, 1]] [[5, 3, 8], [8, 1]]
+([5, 8], [3, 1])
+[1, 2, 3]
+[P(name=Ann, age=30), P(name=Bob, age=25)]
+{30=[P(name=Ann, age=30), P(name=Cid, age=30)], 25=[P(name=Bob, age=25)]}
+[P(name=Bob, age=25)]
+{Ann=P(name=Ann, age=30), Bob=P(name=Bob, age=25), Cid=P(name=Cid, age=30)}
+{5=25, 3=9, 8=64, 1=1}
+{5=v5, 3=v3, 8=v8, 1=v1}
+{1=a, 2=b}
+8 null 1 8 Ann P(name=Bob, age=25) Cid 30 Ann 4.25
+Collection contains no element matching the predicate.
+Empty collection can't be reduced.
+true
+8
+53814

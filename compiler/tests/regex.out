@@ -1,0 +1,136 @@
+abbb 2..5 [abbb, bbb, ]
+abcd 0..3 [abcd, a, bcd, ]
+  key = some value   0..19 [  key = some value  , key, some value]
+2026-12-24 3..12 [2026-12-24, 2026, 12, 24]
+ 0..-1 []
+xyz 3..5 [xyz]
+bcdf 3..6 [bcdf]
+HeLLo 4..8 [HeLLo]
+HELLO 0..4 [HELLO]
+14/14 6..10 [14/14, 14]
+ll 2..3 [ll, l]
+foo 7..9 [foo]
+foo 7..9 [foo]
+42 6..7 [42]
+17 4..5 [17]
+aaa 0..2 [aaa]
+aa 0..1 [aa]
+aaab 0..3 [aaab]
+null
+aab 0..2 [aab]
+aaab 0..3 [aaab, ]
+ 0..-1 [, ]
+[1, 22, 333]
+[0, 1, 2, 3]
+*d*c*t**n
+smith john
+a2b44
+a#b#
+[2026, 12, 24]
+[a, b, c ,d]
+[a, , b, ]
+true
+false
+true
+true
+joe at site
+null
+joe
+3
+2
+false
+true
+true
+false
+\Qa.b\E
+true
+\$1
+x.y
+a|b
+Cat
+7..9
+a.b-c
+bonana
+a<1>
+2
+]a
+true
+bad (
+bad a)
+bad [a
+bad *a
+bad a{2
+bad a{3,1}
+bad \
+bad (?<n>a)(?<n>b)
+No group 3
+[b, ]
+null
+[a, b, c]
+b
+ab
+-az
+-a
+-a
+true
+true
+true
+[true, false]
+-a-b-
+[, a, ]
+[1..0, 2..1]
+[1, 3, 4]
+[0, 2]
+[ab, Ab]
+[aB, C, c]
+[ab, a]
+false
+[a, b, ]
+[]
+[, a, b, c, ]
+12/2026
+foo_bar_baz
+[a, b   c]
+a-bX
+2
+cd
+[(k, v), (a, b)]
+yes
+12
+éé
+true
+где
+2
+Illegal start index
+b
+ababab
+a.bbb
+0..2
+3
+true
+abxz
+11
+cbaabc
+true
+true
+[d, bc]
+[xx, , , ]
+ab
+a
+false
+Token(kind=id, text=x1)
+Token(kind=op, text==)
+Token(kind=num, text=42)
+Token(kind=op, text=+)
+Token(kind=id, text=y)
+(a, 5)
+null
+1
+n 12
+w ab
+{a=1, b=2}
+a;b;
+ABC
+true
+cAB
+true

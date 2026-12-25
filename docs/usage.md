@@ -107,7 +107,9 @@ Benchmarks against JetBrains Kotlin/Wasm: `bench/wasm/build.sh && bench/wasm/run
 
 These are always on; none of them has a flag.
 
-- **Strings** are UTF-8. `length`, indexing and `for (c in s)` use bytes. `s[i]` outside that range throws
+- **Strings** are UTF-8. `length`, indexing and `for (c in s)` use bytes. A byte of a character outside ASCII is a
+  `Char` of its own (0xDC00 + the byte), which is written back as that byte, so `substring`, `split`, `filter` or a loop
+  that copies the chars of a text keep it intact. Its `code` is the byte. `s[i]` outside that range throws
   `IndexOutOfBoundsException` (or aborts through `rt_oob` when the program has no `try`). `hashCode` follows
   Kotlin's UTF-16 formula; ordering (`<` on strings) does not. See
   [ARCHITECTURE.md](../compiler/docs/ARCHITECTURE.md).

@@ -59,6 +59,8 @@ static int kx_fmt_fp(char *buf, double d, int f32) {
     uint64_t bits; memcpy(&bits, &d, 8);
     int neg = (int)(bits >> 63);
     if (d == 1.0 / 0.0 || d == -1.0 / 0.0) { const char *s = neg ? "-Infinity" : "Infinity"; size_t n = strlen(s); memcpy(buf, s, n + 1); return (int)n; }
+    /* MIN_VALUE: Kotlin prints the nearer two digits, not the shortest form (5E-324, 1E-45). */
+    if (f32 ? (d == 0x1p-149 || d == -0x1p-149) : (bits << 1) == 2) { const char *s = f32 ? "-1.4E-45" : "-4.9E-324"; if (!neg) s++; memcpy(buf, s, strlen(s) + 1); return (int)strlen(s); }
     if (d == 0) { const char *s = neg ? "-0.0" : "0.0"; memcpy(buf, s, strlen(s) + 1); return (int)strlen(s); }
     /* d = m * 2^e with the neighbours of the target format (double: 53-bit, float: 24-bit significand). */
     uint64_t m; int e, lowerTight;

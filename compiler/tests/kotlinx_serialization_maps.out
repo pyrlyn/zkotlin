@@ -1,0 +1,19 @@
+{"names":{"zebra":1,"ant":2},"points":{"5":{"x":1,"y":2},"3":{"x":3,"y":4}},"groups":{"a":[1,2],"none":[]},"nested":{"10":{"on":true,"off":false}},"extra":{"quote\"":"line\n"},"log":["first"]}
+zebra=1
+ant=2
+6 Point(x=1, y=2)
+4 Point(x=3, y=4)
+a 2
+none 0
+10 true false
+line
+
+1
+true
+a=3
+b=2
+-7 true true
+no extra
+0
+not an object
+not a number

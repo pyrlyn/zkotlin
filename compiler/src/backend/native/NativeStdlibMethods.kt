@@ -3,24 +3,44 @@ package zkotlin
 // Built-in members of standard types (strings, collections, data classes, ranges, chars) and their lowering.
 // Members of [NativeBackend], split out by concern (extension functions on the backend instance).
 
+private val REGEX_ARGUMENT = setOf("replace", "replaceFirst", "split", "contains")
+private val CHAR_AS_STRING = setOf("indexOf", "lastIndexOf", "contains", "startsWith", "endsWith", "replace", "split", "substringBefore", "substringAfter", "substringBeforeLast", "substringAfterLast")
+
+/** A loop over a map: [body] reads the entry's [key] and [value] variables; [entryUsed]: it also needs the entry itself. */
+internal class MapLoop(val key: String, val value: String, val body: Block, val entryUsed: Boolean)
+
+/** Replaces the entry variable of [s] by a key and a value variable. */
+internal fun NativeBackend.mapLoop(s: ForS): MapLoop {
+    val n = compilationContext.mapLoops.size
+    val key = "\$mk$n"; val value = "\$mv$n"
+    var used = false
+    fun isEntry(x: E) = x is NameE && x.n == s.name
+    // A lambda or a declaration inside the loop with the same name (often `it`) hides the entry.
+    fun hides(b: Block?) = b != null && (s.name in b.params || s.name == "it" && b.params.isEmpty())
+    val body = Subst(emptyMap(), rw = { x ->
+        val c = (x as? CallE)?.takeIf { it.args.isEmpty() && it.lambda == null }?.callee as? MemberE
+        when {
+            x is CallE && hides(x.lambda) || x is LambdaE && hides(x.body) -> { used = true; null }
+            c != null && isEntry(c.recv) && c.n == "component1" -> NameE(key, line = x.line)
+            c != null && isEntry(c.recv) && c.n == "component2" -> NameE(value, line = x.line)
+            x is MemberE && isEntry(x.recv) && x.n == "key" -> NameE(key, line = x.line)
+            x is MemberE && isEntry(x.recv) && x.n == "value" -> NameE(value, line = x.line)
+            isEntry(x) -> { used = true; null }
+            else -> null
+        }
+    }, srw = { x -> if (x is VarS && x.name == s.name || x is ForS && x.name == s.name) used = true; null }).block(s.body)
+    return MapLoop(key, value, body, used)
+}
+
 /**
  * `for ((k, v) in m)` / `for (e in m)` (`e.key`, `e.value`) over a map, in insertion order: the destructured
  * components and the entry's key/value read the entry at the current position (borrowed from the map).
  */
 internal fun NativeBackend.mapFor(coll: Val, t: Ty.MapTy, s: ForS, lc: String, lb: String, ls: String, le: String) {
     if (coll.owned) declare("\$coll${tmpN++}", coll.t, false, true).let { emit("store ptr ${coll.v}, ptr ${it.slot}") }
-    val kn = "\$mk${tmpN++}"; val vn = "\$mv${tmpN++}"
-    fun isEntry(x: E) = x is NameE && x.n == s.name
-    val body = Subst(emptyMap(), rw = { x ->
-        when {
-            x is CallE && x.args.isEmpty() && x.lambda == null && x.callee is MemberE && isEntry(x.callee.recv) && x.callee.n == "component1" -> NameE(kn, line = x.line)
-            x is CallE && x.args.isEmpty() && x.lambda == null && x.callee is MemberE && isEntry(x.callee.recv) && x.callee.n == "component2" -> NameE(vn, line = x.line)
-            x is MemberE && isEntry(x.recv) && x.n == "key" -> NameE(kn, line = x.line)
-            x is MemberE && isEntry(x.recv) && x.n == "value" -> NameE(vn, line = x.line)
-            x is NameE && isEntry(x) -> fail("a map entry is only supported through key/value or destructuring")
-            else -> null
-        }
-    }).block(s.body)
+    val loop = compilationContext.mapLoops.getOrPut(s.body) { mapLoop(s) }
+    if (loop.entryUsed) fail("a map entry is only supported through key/value or destructuring")
+    val kn = loop.key; val vn = loop.value; val body = loop.body
     val idx = "%l.idx.${tmpN++}"
     allocas.append("  $idx = alloca i64\n")
     emit("store i64 0, ptr $idx")
@@ -43,6 +63,112 @@ internal fun NativeBackend.mapFor(coll: Val, t: Ty.MapTy, s: ForS, lc: String, l
     br(lc)
     startBlock(le)
     releaseIfOwned(coll)
+}
+
+/** Runs [body] with every key and value (borrowed) of the non-null map [m], in insertion order. */
+internal fun NativeBackend.mapEach(m: Val, t: Ty.MapTy, body: (k: Val, v: Val) -> Unit) {
+    val idx = "%l.idx.${tmpN++}"
+    allocas.append("  $idx = alloca i64\n")
+    emit("store i64 0, ptr $idx")
+    val lc = label("meach.cond"); val lb = label("meach.body"); val ll = label("meach.live"); val ls = label("meach.step"); val le = label("meach.end")
+    br(lc); startBlock(lc)
+    val i = emitT("load i64, ptr $idx")
+    condBr(emitT("icmp slt i64 $i, ${emitT("call i64 @rt_map_end(ptr ${m.v})")}"), lb, le)
+    startBlock(lb)
+    condBr(emitT("icmp ne i32 ${emitT("call i32 @rt_map_live(ptr ${m.v}, i64 $i)")}, 0"), ll, ls)
+    startBlock(ll)
+    val k = Val(fromSlot(emitT("call i64 @rt_map_key_at(ptr ${m.v}, i64 $i)"), t.k), t.k)
+    body(k, Val(fromSlot(emitT("call i64 @rt_map_val_at(ptr ${m.v}, i64 $i)"), t.v), t.v))
+    br(ls); startBlock(ls)
+    emit("store i64 ${emitT("add i64 ${emitT("load i64, ptr $idx")}, 1")}, ptr $idx")
+    br(lc)
+    startBlock(le)
+}
+
+/** `a == b` of maps of one type: the same size, and every key of `a` has an equal value in `b` (null-safe). */
+internal fun NativeBackend.mapEq(op: BinOp, a: Val, b: Val, t: Ty.MapTy): Val {
+    val res = "%l.meq.${tmpN++}"
+    allocas.append("  $res = alloca i1\n")
+    val le = label("meq.end"); val ln = label("meq.nn"); val ls = label("meq.size"); val lc = label("meq.cmp")
+    emit("store i1 true, ptr $res")
+    condBr(emitT("icmp eq ptr ${a.v}, ${b.v}"), le, ln)
+    startBlock(ln)
+    emit("store i1 false, ptr $res")
+    condBr(emitT("or i1 ${emitT("icmp eq ptr ${a.v}, null")}, ${emitT("icmp eq ptr ${b.v}, null")}"), le, ls)
+    startBlock(ls)
+    condBr(emitT("icmp eq i64 ${emitT("call i64 @rt_map_size(ptr ${a.v})")}, ${emitT("call i64 @rt_map_size(ptr ${b.v})")}"), lc, le)
+    startBlock(lc)
+    mapEach(a, t) { k, v ->
+        val key = mapKey(k, t)
+        val has = label("meq.has"); val same = label("meq.same")
+        condBr(emitT("icmp ne i32 ${emitT("call i32 @rt_map_contains(ptr ${b.v}, i64 $key)")}, 0"), has, le)
+        startBlock(has)
+        val w = Val(fromSlot(emitT("call i64 @rt_map_get(ptr ${b.v}, i64 $key)"), t.v), t.v)
+        val asInt = { x: Val -> if (x.t == Ty.Char) Val(x.v, Ty.I32) else x }
+        condBr(compare(BinOp.EQ, asInt(v), asInt(w)).v, same, le)
+        startBlock(same)
+    }
+    emit("store i1 true, ptr $res")
+    br(le); startBlock(le)
+    val r = emitT("load i1, ptr $res")
+    releaseIfOwned(a); releaseIfOwned(b)
+    return Val(if (op == BinOp.EQ) r else emitT("xor i1 $r, true"), Ty.I1)
+}
+
+/**
+ * `m[k]`, null when the key is absent: a borrowed reference or a boxed primitive (`Int?`). With [nonNull] (`m[k]!!`) a
+ * primitive is not boxed and an absent key throws NullPointerException.
+ */
+internal fun NativeBackend.mapGet(m: Val, t: Ty.MapTy, key: String, nonNull: Boolean): Val {
+    if (t.v.llvm == "ptr") return Val(fromSlot(emitT("call i64 @rt_map_get_or(ptr ${m.v}, i64 $key, i64 ${toSlot(Val("null", t.v))})"), t.v), t.v)
+    if (!nonNull && !canBox(t.v)) { if ("Any" !in ifaces) throw NeedAny(); fail("nullable ${t.v} values of a map are not supported") }
+    val has = label("mget.has"); val none = label("mget.none"); val le = label("mget.end")
+    condBr(emitT("icmp ne i32 ${emitT("call i32 @rt_map_contains(ptr ${m.v}, i64 $key)")}, 0"), has, none)
+    startBlock(none)
+    if (nonNull) {
+        if (excMode) throwNew("NullPointerException", Val("null", Ty.Str))
+        else { emit("call void @rt_panic(ptr ${cstr("NullPointerException")})"); emit("unreachable"); term = true }
+        startBlock(has)
+        return Val(fromSlot(emitT("call i64 @rt_map_get(ptr ${m.v}, i64 $key)"), t.v), t.v)
+    }
+    br(le)
+    startBlock(has)
+    val b = consume(coerce(Val(fromSlot(emitT("call i64 @rt_map_get(ptr ${m.v}, i64 $key)"), t.v), t.v), Ty.NBox(t.v)))
+    val end = cur
+    br(le); startBlock(le)
+    return Val(emitT("phi ptr [ null, %$none ], [ ${b.v}, %$end ]"), Ty.NBox(t.v), true)
+}
+
+/** The map and the key of the lookup [e] (`m[k]`, `m.get(k)`) in a map of primitives. */
+internal fun NativeBackend.primitiveGet(e: E): Pair<E, E>? {
+    val (m, k) = when {
+        e is IndexE -> e.recv to e.idx
+        e is CallE && e.args.size == 1 && e.lambda == null && (e.callee as? MemberE)?.let { it.n == "get" && !it.safe } == true -> e.callee.recv to e.args[0]
+        else -> return null
+    }
+    return if ((probeType(m) as? Ty.MapTy)?.v?.isRef == false) m to k else null
+}
+
+/** `m[k] ?: d` for a map of primitives without boxing the value; null when [e] is not such an expression. */
+internal fun NativeBackend.mapElvis(e: BinE): Val? {
+    val (m, k) = primitiveGet(e.l) ?: return null
+    val vt = (probeType(m) as Ty.MapTy).v
+    val rt = probeType(e.r)
+    if (rt != vt && rt != Ty.Nothing && !(e.r is IntL && vt.isInt && rt?.isInt == true)) return null
+    return withTemps(listOf(genExpr(m), genExpr(k))) { (x, y) ->
+        val get = IndexE(x, y, line = line)
+        val has = label("melvis.has"); val none = label("melvis.none"); val le = label("melvis.end")
+        condBr(genExpr(CallE(MemberE(x, "containsKey", false, line = line), emptyList(), listOf(y), null, line = line)).v, has, none)
+        startBlock(none)
+        val d = genExpr(e.r).let { if (term) null else coerce(it, vt) }
+        val dEnd = cur
+        if (d != null) br(le)
+        startBlock(has)
+        val v = genExpr(UnE(UnOp.NOT_NULL, get, line = line))
+        val vEnd = cur
+        br(le); startBlock(le)
+        if (d == null) v else Val(emitT("phi ${vt.llvm} [ ${v.v}, %$vEnd ], [ ${d.v}, %$dEnd ]"), vt)
+    }
 }
 
 /** `m.keys` / `m.values`: a new list of the map's keys or values in insertion order. */
@@ -75,7 +201,7 @@ internal fun NativeBackend.isData(t: Ty) = t is Ty.Cls && "\$equals" in classes.
 /** Generated members (`copy`, default `equals`/`hashCode`/`toString`) and built-in `hashCode`/`componentN`; null if not one. */
 internal fun NativeBackend.dataMethod(r: Val, n: String, e: CallE): Val? {
     val t = r.t
-    if (t is Ty.Cls && !hasMember(t, n)) {
+    if (t is Ty.Cls && (!hasMember(t, n) || isGeneratedCopy(t, n, e))) {
         when (n) {
             "copy" -> if (isData(t)) {
                 val cd = classDecls.getValue(t.name)
@@ -89,11 +215,21 @@ internal fun NativeBackend.dataMethod(r: Val, n: String, e: CallE): Val? {
                 }
             }
             "equals" -> return compare(BinOp.EQ, r, genExpr(e.args.single()))
-            "hashCode" -> { val v = Val(emitT("trunc i64 ${emitT("ptrtoint ptr ${r.v} to i64")} to i32"), Ty.I32); releaseIfOwned(r); return v }
+            "hashCode" -> {
+                // A value class hashes like its property, any other class by identity.
+                val only = classDecls[t.name]?.takeIf { it.isValue }?.fields?.singleOrNull()
+                if (only != null) return withTemps(listOf(r)) { (x) ->
+                    val p = genExpr(MemberE(x, only.name, false, line = line))
+                    val h = hashOrZero(Val(p.v, p.t, false), e)
+                    releaseIfOwned(p)
+                    Val(h, Ty.I32)
+                }
+                val v = Val(emitT("trunc i64 ${emitT("ptrtoint ptr ${r.v} to i64")} to i32"), Ty.I32); releaseIfOwned(r); return v
+            }
             "toString" -> return sbMsg(r)
         }
     }
-    if (n == "compareTo" && e.args.size == 1 && (t == Ty.Str || t.isNum || t == Ty.Char)) {
+    if (n == "compareTo" && e.args.size == 1 && (t == Ty.Str || t.isNum || t == Ty.Char || t == Ty.I1)) {
         val o = genExpr(e.args[0])
         if (t == Ty.Str) { val c = emitT("call i32 @rt_str_cmp(ptr ${r.v}, ptr ${coerce(o, Ty.Str).v})"); releaseIfOwned(r); releaseIfOwned(o); return Val(c, Ty.I32) }
         if (t.isFp || o.t.isFp) {
@@ -117,6 +253,8 @@ internal fun NativeBackend.dataMethod(r: Val, n: String, e: CallE): Val? {
         t == Ty.Char || t.isInt -> return Val(coerce(Val(r.v, if (t == Ty.Char) Ty.I32 else t), Ty.I32).v, Ty.I32)
         // Arrays hash by identity, as in Kotlin (`contentHashCode()` is the structural one).
         t is Ty.Arr -> { val v = Val(emitT("trunc i64 ${emitT("ptrtoint ptr ${r.v} to i64")} to i32"), Ty.I32); releaseIfOwned(r); return v }
+        // A C pointer hashes by its address; a type argument bound by `null` alone is one, too, and hashes to 0.
+        t == Ty.RawPtr -> return Val(emitT("trunc i64 ${emitT("ptrtoint ptr ${r.v} to i64")} to i32"), Ty.I32)
     }
     if (t is Ty.ListTy && n == "hashCode" && e.args.isEmpty()) {
         // 31 * h + element hash over the elements, starting from 1 (null elements hash to 0).
@@ -131,28 +269,99 @@ internal fun NativeBackend.dataMethod(r: Val, n: String, e: CallE): Val? {
         startBlock(lb)
         val et = t.elem
         val ev = Val(fromSlot(emitT("call i64 @rt_list_get(ptr ${r.v}, i64 $i)"), et), et, false)
-        val eh = if (et.llvm == "ptr") {
-            val ln = label("lh.nn"); val lj = label("lh.join"); val from = cur
-            condBr(emitT("icmp eq ptr ${ev.v}, null"), lj, ln)
-            startBlock(ln)
-            val x = coerce(method(ev, "hashCode", CallE(e.callee, emptyList(), emptyList(), null, line = line)), Ty.I32)
-            val fromN = cur
-            br(lj); startBlock(lj)
-            emitT("phi i32 [ 0, %$from ], [ ${x.v}, %$fromN ]")
-        } else coerce(method(ev, "hashCode", CallE(e.callee, emptyList(), emptyList(), null, line = line)), Ty.I32).v
+        val eh = hashOrZero(ev, e)
         emit("store i32 ${emitT("add i32 ${emitT("mul i32 ${emitT("load i32, ptr $h")}, 31")}, $eh")}, ptr $h")
         emit("store i64 ${emitT("add i64 $i, 1")}, ptr $idx")
         br(lc); startBlock(le)
         val v = Val(emitT("load i32, ptr $h"), Ty.I32)
         releaseIfOwned(r); return v
     }
+    if (t is Ty.MapTy && e.args.isEmpty() && e.lambda == null) when (n) {
+        "toString" -> return sbMsg(r)
+        // The sum of `key.hashCode() xor value.hashCode()`, so the order of the entries does not matter.
+        "hashCode" -> {
+            val h = "%l.mh.${tmpN++}"
+            allocas.append("  $h = alloca i32\n")
+            emit("store i32 0, ptr $h")
+            mapEach(r, t) { k, v ->
+                val x = emitT("xor i32 ${hashOrZero(k, e)}, ${hashOrZero(v, e)}")
+                emit("store i32 ${emitT("add i32 ${emitT("load i32, ptr $h")}, $x")}, ptr $h")
+            }
+            val v = Val(emitT("load i32, ptr $h"), Ty.I32)
+            releaseIfOwned(r); return v
+        }
+    }
     if (t is Ty.ListTy && e.args.isEmpty() && n.startsWith("component") && n.removePrefix("component").toIntOrNull() != null)
         return method(r, "get", CallE(e.callee, emptyList(), listOf(IntL(n.removePrefix("component").toLong() - 1, false)), null, line = line))
     return null
 }
 
-internal fun NativeBackend.method(r: Val, n: String, e0: CallE): Val {
+/** Is [t] the library's set or deque? */
+internal fun NativeBackend.isLibCollection(t: Ty?): Boolean =
+    t is Ty.Cls && instOrigin[t.name]?.first.let { (it == "HashSet" || it == "ArrayDeque") && it in compilationContext.libClasses }
+
+/** Library collections other than lists that have `toList()`: sets, ranges, deques. */
+internal fun NativeBackend.copiesToList(t: Ty?) = t is Ty.Cls && (t.name in compilationContext.libClasses || instOrigin[t.name]?.first in compilationContext.libClasses) && hasMember(t, "toList")
+
+/** `list + x` and `list - x` for an element or a collection [arg]. */
+private fun NativeBackend.listOperator(r: Val, t: Ty.ListTy, n: String, arg: E): Val {
+    val at = probeType(arg)
+    val all = at is Ty.ListTy || at is Ty.Arr || copiesToList(at)
+    if (all && at == t.elem) fail("'$n' of a list of collections with a collection of its element type is not supported")
+    val name = (if (n == "plus") "kxListPlus" else "kxListMinus") + if (all) "All" else ""
+    val x = if (all && at !is Ty.ListTy) CallE(MemberE(arg, "toList", false, line = line), emptyList(), emptyList(), null, line = line) else arg
+    return method(r, name, CallE(NameE(name, line = line), emptyList(), listOf(x), null, line = line))
+}
+
+/** The library declares collection parameters as lists: `list.addAll(set)` passes `set.toList()`. Null if no argument needs it. */
+private fun NativeBackend.listArgs(t: Ty, n: String, e: CallE): CallE? {
+    if (e.args.isEmpty() || e.args.any { it is NamedE }) return null
+    val lib = compilationContext.libFuns
+    val params = if (hasMember(t, n)) {
+        if (!copiesToList(t)) return null
+        classDecls[(t as Ty.Cls).name]?.methods?.firstOrNull { it.name == n }?.params
+    } else (extFuns["kxa${allArgs(e).size}_$n"].orEmpty() + extFuns[n].orEmpty()).firstOrNull { it.name in lib && extMatches(t, it.params[0].type, it.typeParams) }?.params?.drop(1)
+        ?: extFuns[n]?.firstOrNull { it.name in lib && n in COLLECTION_FUN_NAMES }?.params?.drop(1)
+    if (params == null || params.any { it.vararg }) return null
+    var changed = false
+    val args = e.args.mapIndexed { i, a ->
+        val pt = params.getOrNull(i)?.type
+        if (a is LambdaE || pt == null || pt.name !in setOf("ArrayList", "List") || probeType(a).let { it is Ty.Arr || copiesToList(it) || it == Ty.Str && t == Ty.Str }.not()) a
+        else { changed = true; CallE(MemberE(a, "toList", false, line = line), emptyList(), emptyList(), null, line = line) }
+    }
+    return if (changed) CallE(e.callee, e.typeArgs, args, e.lambda, line = line) else null
+}
+
+/** The text of the `StringBuilder` [r], which stays borrowed. */
+internal fun NativeBackend.sbText(r: Val) = Val(emitT("call ptr @rt_sb_tostring(ptr ${r.v})"), Ty.Str, true)
+
+/** `hashCode()` of the borrowed [v] (0 for null), as an i32. */
+private fun NativeBackend.hashOrZero(v: Val, e: CallE): String {
+    fun hash() = coerce(method(v, "hashCode", CallE(e.callee, emptyList(), emptyList(), null, line = line)), Ty.I32).v
+    if (v.t.llvm != "ptr") return hash()
+    val ln = label("lh.nn"); val lj = label("lh.join"); val from = cur
+    condBr(emitT("icmp eq ptr ${v.v}, null"), lj, ln)
+    startBlock(ln)
+    val x = hash()
+    val fromN = cur
+    br(lj); startBlock(lj)
+    return emitT("phi i32 [ 0, %$from ], [ $x, %$fromN ]")
+}
+
+internal fun NativeBackend.method(r: Val, n0: String, e0: CallE): Val {
+    val n = methodName(r.t, n0, e0)
+    // `map + map` and `map += map`; the extensions `plus` and `plusAssign` take a pair.
+    if ((n == "plus" || n == "plusAssign") && e0.args.size == 1 && mapArgs(r.t) != null && mapArgs(probeType(e0.args[0])) != null)
+        return method(r, if (n == "plus") "plusMap" else "putAll", e0)
     val t = r.t
+    // `equals`/`hashCode`/`toString` that a supertype does not declare are the object's own: dispatch as `Any`.
+    if (n in ANY_MEMBERS && e0.lambda == null && e0.args.size == (if (n == "equals") 1 else 0) && overriddenBelow(t, n)) {
+        if (n == "equals") return compare(BinOp.EQ, r, genExpr(e0.args[0]))
+        if (n == "toString") return sbMsg(r)
+        // A null property of a data class hashes to 0.
+        val h = hashOrZero(Val(r.v, Ty.Iface("Any"), false), e0)
+        releaseIfOwned(r); return Val(h, Ty.I32)
+    }
     if (t is Ty.NBox && t.inner.isNum && n == "\$bits" && e0.args.isEmpty()) {
         // Data class equality on `Double?`: canonical bits, null -> a pattern no canonical Double has.
         val from = cur; val lv = label("nb.val"); val le = label("nb.end")
@@ -186,8 +395,22 @@ internal fun NativeBackend.method(r: Val, n: String, e0: CallE): Val {
     // Property delegate (see Parser.provided): `provideDelegate(thisRef, p)` if the delegate has that operator.
     if (n == "\$provideDelegate") {
         val m = "provideDelegate"
-        val has = hasMember(t, m) || extFuns[m]?.any { extMatches(t, it.params[0].type, it.typeParams) } == true || hasMext(m, t)
+        val has = hasMethod(t, m) || extFuns[m]?.any { extMatches(t, it.params[0].type, it.typeParams) } == true || hasMext(m, t)
         return if (has) method(r, m, CallE(MemberE((e0.callee as MemberE).recv, m, false, line = e0.line), emptyList(), e0.args, null, line = e0.line)) else r
+    }
+    // Compiler-generated accesses to a delegate `$dg$x` carry the declared type of the property as a type argument.
+    val dg = ((e0.callee as? MemberE)?.recv as? NameE)?.n?.takeIf { it.startsWith("\$dg\$") && (n == "getValue" || n == "setValue") }
+    if (dg != null && e0.args.size == (if (n == "getValue") 2 else 3)) {
+        // `val x: T by map`: the value of the key "x", cast to the declared type.
+        if (t is Ty.MapTy) {
+            val key = strL(dg.substringAfterLast('$'))
+            val m = e0.callee.recv
+            if (n == "setValue") return method(r, "put", CallE(MemberE(m, "put", false, line = line), emptyList(), listOf(key, e0.args[2]), null, line = line))
+            val v = CallE(MemberE(m, "getValue", false, line = line), emptyList(), listOf(key), null, line = line)
+            releaseIfOwned(r)
+            return genExpr(e0.typeArgs.singleOrNull()?.takeIf { resolve(it) != t.v }?.let { AsE(v, it, false, line = line) } ?: v)
+        }
+        if (e0.typeArgs.isNotEmpty()) return method(r, n, CallE(e0.callee, emptyList(), e0.args, e0.lambda, line = line))
     }
     // A property reference is itself a delegate (`val y by ::x`, `by a::x`, `by A::x`): `getValue(thisRef, p)` is
     // `get()`, or `get(thisRef)` for an unbound reference; `setValue` likewise calls `set`. These are stdlib
@@ -198,7 +421,7 @@ internal fun NativeBackend.method(r: Val, n: String, e0: CallE): Val {
         return method(r, if (n == "getValue") "get" else "set", CallE(e0.callee, emptyList(), args, null, line = e0.line))
     }
     // Member extension of the enclosing class (dispatch receiver `this`).
-    owner?.let { o -> o.methods["mext\$$n"]?.takeIf { extMatches(t, it.params[0].type, it.typeParams) && !hasMember(t, n) }?.let {
+    owner?.let { o -> if (hasMemberExt(Ty.Cls(o.name), n, t) && !hasMember(t, n)) {
         return withTemps(listOf(r)) { (x) -> callMethod(Val("%this", Ty.Cls(o.name)), o, "mext\$$n", CallE(NameE("mext\$$n"), e0.typeArgs, listOf(x) + e0.args, e0.lambda, line = line)) }
     } }
     // Member extension of the companion object of the enclosing class or of a class it is nested in (an implicit receiver).
@@ -207,10 +430,7 @@ internal fun NativeBackend.method(r: Val, n: String, e0: CallE): Val {
     } }
     // Member extension of an implicit receiver (`with(obj) { x.ext() }`, a lambda with receiver).
     lookup("this")?.let { l -> val rt = l.t
-        if (rt is Ty.Cls && rt.name != owner?.name) classes[rt.name]?.let { o -> o.methods["mext\$$n"]?.takeIf { extMatches(t, it.params[0].type, it.typeParams) && !hasMember(t, n) }?.let {
-            return withTemps(listOf(r)) { (x) -> method(genExpr(NameE("this", line = line)), "mext\$$n", CallE(NameE("mext\$$n"), e0.typeArgs, listOf(x) + e0.args, e0.lambda, line = line)) }
-        } }
-        if (rt is Ty.Iface && ifaces[rt.name]?.methods?.get("mext\$$n")?.params?.firstOrNull() == t && !hasMember(t, n))
+        if ((rt is Ty.Cls && rt.name != owner?.name || rt is Ty.Iface) && hasMemberExt(rt, n, t) && !hasMember(t, n))
             return withTemps(listOf(r)) { (x) -> method(genExpr(NameE("this", line = line)), "mext\$$n", CallE(NameE("mext\$$n"), e0.typeArgs, listOf(x) + e0.args, e0.lambda, line = line)) }
     }
     if (isAny(t) && n == "toString" && e0.args.isEmpty()) { val s = anyCall("anyToString__", listOf(Val(r.v, t, false))); releaseIfOwned(r); return s }
@@ -224,10 +444,24 @@ internal fun NativeBackend.method(r: Val, n: String, e0: CallE): Val {
         val nan = emitT("fcmp uno double ${r.v}, ${r.v}")
         return Val(emitT("select i1 $nan, i64 9221120237041090560, i64 $b"), Ty.I64)
     }
+    if (t.isFp && e0.args.isEmpty() && n in setOf("toBits", "toRawBits", "isNaN", "isInfinite", "isFinite") && n !in extFuns) {
+        val f32 = t == Ty.F32; val i = if (f32) Ty.I32 else Ty.I64
+        if (n == "isNaN") return Val(emitT("fcmp uno ${t.llvm} ${r.v}, ${r.v}"), Ty.I1)
+        val b = emitT("bitcast ${t.llvm} ${r.v} to ${i.llvm}")
+        if (n == "toRawBits") return Val(b, i)
+        if (n == "toBits") return Val(emitT("select i1 ${emitT("fcmp uno ${t.llvm} ${r.v}, ${r.v}")}, ${i.llvm} ${if (f32) "2143289344" else "9221120237041090560"}, ${i.llvm} $b"), i)
+        // Without the sign, the bits of infinity are above those of every finite number and below those of NaN.
+        val magnitude = emitT("and ${i.llvm} $b, ${if (f32) "2147483647" else "9223372036854775807"}")
+        return Val(emitT("icmp ${if (n == "isFinite") "ult" else "eq"} ${i.llvm} $magnitude, ${if (f32) "2139095040" else "9218868437227405312"}"), Ty.I1)
+    }
     // Operators of numbers and strings called as methods: `1.plus(2)`, `"a".plus("b")`, `1.rangeTo(3)`, `x.equals(y)`.
     val opOf = mapOf("plus" to BinOp.PLUS, "minus" to BinOp.MINUS, "times" to BinOp.TIMES, "div" to BinOp.DIV, "rem" to BinOp.REM, "rangeTo" to BinOp.RANGE, "equals" to BinOp.EQ)
-    // `equals` is boxed equality: false for another type; Double.equals compares bits (0.0 != -0.0), not supported.
-    if (n == "equals" && t.isFp && e0.args.size == 1) fail("$t.equals() is not supported")
+    // `equals` is boxed equality: false for another type; Double.equals compares canonical bits (0.0 != -0.0, NaN == NaN).
+    if (n == "equals" && t.isFp && e0.args.size == 1) {
+        val a = genExpr(e0.args[0])
+        if (a.t != t) { releaseIfOwned(a); return if (isAny(a.t) || a.t is Ty.NBox) fail("$t.equals() of a value of type ${a.t} is not supported") else Val("false", Ty.I1) }
+        return withTemps(listOf(r, a)) { (x, y) -> genExpr(BinE(BinOp.EQ, CallE(MemberE(x, "\$bits", false, line = line), emptyList(), emptyList(), null, line = line), CallE(MemberE(y, "\$bits", false, line = line), emptyList(), emptyList(), null, line = line), line = line)) }
+    }
     if (n == "equals" && (t == Ty.I32 || t == Ty.I64 || t == Ty.U32 || t == Ty.U64 || t == Ty.Char || t == Ty.Str) && e0.args.size == 1 && e0.args[0] !is NamedE &&
         extFuns[n]?.none { extMatches(t, it.params[0].type, it.typeParams) } != false) {
         val a = genExpr(e0.args[0])
@@ -250,8 +484,62 @@ internal fun NativeBackend.method(r: Val, n: String, e0: CallE): Val {
         if (n == "inv" && e0.args.isEmpty())
             return withTemps(listOf(r)) { (x) -> genExpr(BinE(BinOp.XOR, x, UnE(UnOp.NEG, IntL(1, t == Ty.I64 || t == Ty.U64), line = line), line = line)) }
     }
-    if (!hasMember(t, n)) extFuns[n]?.firstOrNull { extMatches(t, it.params[0].type, it.typeParams) && !(nn && it.params[0].type.nullable && t.llvm != "ptr") }?.let { f ->
-        return withTemps(listOf(r)) { (x) -> genNamedCall(f.name, CallE(NameE(f.name), e0.typeArgs, listOf(x) + e0.args, e0.lambda, line = line)) }
+    // `x.pow(y)` of kotlin.math: `y` may be an Int.
+    if (n == "pow" && t.isFp && e0.args.size == 1 && n !in extFuns) return mathCall("pow", t, r, genExpr(e0.args[0]))
+    // Enum entries compare by position.
+    if (n == "compareTo" && isEnumTy(t) && !hasMember(t, n) && e0.args.size == 1) return withTemps(listOf(r)) { (x) ->
+        genExpr(BinE(BinOp.MINUS, MemberE(x, "ordinal", false, line = line), MemberE(e0.args[0], "ordinal", false, line = line), line = line)) }
+    // `sortedWith { a, b -> }`: SAM conversion to the library's `Comparator`.
+    if (n in COMPARATOR_FUN_NAMES && t is Ty.ListTy && "Comparator" in compilationContext.libFuns && (e0.lambda != null || e0.args.singleOrNull() is LambdaE))
+        return method(r, n, CallE(e0.callee, e0.typeArgs, listOf(CallE(NameE("Comparator", line = line), emptyList(), e0.args, e0.lambda, line = line)), null, line = line))
+    // `filterIsInstance<R>()` is `mapNotNull { it as? R }`.
+    if (n == "filterIsInstance" && e0.typeArgs.size == 1 && allArgs(e0).isEmpty() && "mapNotNull" in extFuns)
+        return method(r, "mapNotNull", CallE(e0.callee, emptyList(), emptyList(), compilationContext.instanceFilters.getOrPut(e0) { Block(listOf(ExprS(AsE(NameE("it", line = line), e0.typeArgs[0], true, line = line), line = line))) }, line = line))
+    if (n == "toMutableList" && e0.args.isEmpty() && t is Ty.Cls && t.name in compilationContext.libClasses && !hasMember(t, n) && hasMember(t, "toList")) return method(r, "toList", e0)
+    // `text.replace(regex, "x")`, `text.split(regex)`: the library's extensions under names of their own, for the members of a string take strings.
+    if (t == Ty.Str && n in REGEX_ARGUMENT && "kxr_$n" in extFuns && e0.args.isNotEmpty() && (probeType(e0.args[0].let { if (it is NamedE) it.e else it }) as? Ty.Cls)?.name == "Regex")
+        return method(r, "kxr_$n", e0)
+    // `split(",", ";", limit = 2)`: several delimiters or a limit.
+    if (t == Ty.Str && n == "split" && "kxSplit" in extFuns && e0.args.size > 1 && e0.args.all { it !is NamedE || it.name == "limit" }) {
+        val delims = e0.args.filter { it !is NamedE }.map { if (probeType(it) == Ty.Char) strL(it) else it }
+        val limit = e0.args.firstOrNull { it is NamedE }?.let { (it as NamedE).e } ?: IntL(0, false, line = line)
+        return method(r, "kxSplit", CallE(e0.callee, emptyList(), listOf(CallE(NameE("arrayListOf", line = line), emptyList(), delims, null, line = line), limit), null, line = line))
+    }
+    // `list + x`, `list.plus(x)`.
+    if ((n == "plus" || n == "minus") && t is Ty.ListTy && e0.args.size == 1 && e0.args[0] !is NamedE && "kxListPlus" in extFuns &&
+        extFuns[n]?.any { extMatches(t, it.params[0].type, it.typeParams) } != true) return listOperator(r, t, n, e0.args[0])
+    // `set + collection`.
+    if ((n == "plus" || n == "minus") && e0.args.size == 1 && t is Ty.Cls && hasMember(t, "kxAll_$n") &&
+        probeType(e0.args[0])?.let { a -> (a is Ty.ListTy || a is Ty.Arr || copiesToList(a)) && a != instOrigin.getValue(t.name).second.singleOrNull()?.let { resolve(it) } } == true)
+        return method(r, "kxAll_$n", e0)
+    sequenceMethod(r, n, e0)?.let { return it }
+    listArgs(t, n, e0)?.let { return method(r, n, it) }
+    // `toString(16)`, `equals("a", ignoreCase = true)`: the library's overload with this number of arguments (Prelude.TEXT_FUNS).
+    val argc = allArgs(e0).size
+    extFuns["kxa${argc}_$n"]?.firstOrNull { f -> extMatches(t, f.params[0].type, f.typeParams) && f.name in compilationContext.libFuns &&
+        e0.args.all { a -> a !is NamedE || f.params.any { it.name == a.name } } }?.let {
+        return method(r, "kxa${argc}_$n", e0)
+    }
+    // `first { }`, `any { }`, `joinToString { }`: the library's overload with a predicate or transform (Prelude.COLLECTION_FUNS).
+    if (t is Ty.ListTy && extFuns["kxp_$n"]?.any { extMatches(t, it.params[0].type, it.typeParams) } == true && !hasMember(t, n) && (e0.lambda != null || e0.args.lastOrNull()?.let { a -> (if (a is NamedE) a.e else a).let { it is LambdaE || it is UnE && it.op == UnOp.REF || probeType(it)?.let { x -> fnSig(x) } != null } } == true) &&
+        extFuns[n].orEmpty().all { it.name in compilationContext.libFuns })
+        return method(r, "kxp_$n", CallE(e0.callee, e0.typeArgs, e0.args, e0.lambda, line = line))
+    // The library's String functions take strings: a Char argument (`s.indexOf(',')`) is passed as a string.
+    if (t == Ty.Str && n in CHAR_AS_STRING &&
+        extFuns[n]?.firstOrNull { extMatches(t, it.params[0].type, it.typeParams) }?.let { it.name in compilationContext.libFuns && it.params.getOrNull(1)?.type?.name == "String" } == true &&
+        e0.args.any { it !is NamedE && probeType(it) == Ty.Char })
+        return withTemps(listOf(r)) { (x) -> method(genExpr(x), n, CallE(e0.callee, e0.typeArgs, e0.args.map { if (it !is NamedE && probeType(it) == Ty.Char) strL(it) else it }, e0.lambda, line = line)) }
+    if (!hasMember(t, n)) extFuns[n]?.filter { extMatches(t, it.params[0].type, it.typeParams) && !(nn && it.params[0].type.nullable && t.llvm != "ptr") }?.takeIf { it.isNotEmpty() }?.let { fs ->
+        return withTemps(listOf(r)) { (x) ->
+            val f = chooseExtension(fs, CallE(NameE(n), e0.typeArgs, listOf(x) + e0.args, e0.lambda, line = line))
+            genNamedCall(f.name, CallE(NameE(f.name), e0.typeArgs, listOf(x) + e0.args, e0.lambda, line = line))
+        }
+    }
+    // The list functions of sets, ranges, primitive arrays, strings and maps work on a copy of the elements.
+    if (n in COLLECTION_FUN_NAMES && "kxEntries" in extFuns && (!hasMember(t, n) || n == "count" && argc > 0) && !(n == "forEach" && t is Ty.MapTy)) {
+        val copy = if (mapArgs(t) != null) "kxEntries" else "toList"
+        if (mapArgs(t) != null || t is Ty.Arr || t == Ty.Str || n != "reversed" && t is Ty.Cls && t.name in compilationContext.libClasses && hasMember(t, copy) || isLibCollection(t))
+            return method(method(r, copy, CallE(MemberE((e0.callee as? MemberE)?.recv ?: e0.callee, copy, false, line = line), emptyList(), emptyList(), null, line = line)), n, e0)
     }
     // `x.p(args)` for a property `p` of function type with a getter (a class getter or an extension property): invoke its value.
     if ((t is Ty.Cls && classes.getValue(t.name).methods.let { "\$prop\$$n" in it && n !in it }) ||
@@ -263,14 +551,18 @@ internal fun NativeBackend.method(r: Val, n: String, e0: CallE): Val {
             invokeFn(f, CallE(pe, e0.typeArgs, e0.args, e0.lambda, line = line))
         }
     }
+    if (n == "count" && argc == 0 && t is Ty.ListTy) return property(r, "size")
     dataMethod(r, n, e0)?.let { return it }
-    if (t is Ty.ListTy && n in setOf("map", "filter", "forEach", "sumOf", "count") && e0.lambda == null && e0.args.size == 1 && e0.args[0] !is NamedE) {
+    // `forEach` of a map, a string, a primitive array or a range whose receiver is already evaluated (see scopeFn).
+    if (n == "forEach" && eachLoop(t) && e0.lambda != null && e0.args.isEmpty() && e0.lambda.params.size <= 1)
+        return withTemps(listOf(r)) { (x) -> genStmt(ForS(e0.lambda.params.firstOrNull() ?: "it", x, e0.lambda, line)); Val("", Ty.Unit) }
+    if ((t is Ty.ListTy && n in setOf("map", "filter", "forEach", "sumOf", "count") || n == "forEach" && eachLoop(t)) && e0.lambda == null && e0.args.size == 1 && e0.args[0] !is NamedE) {
         // A function value or callable reference argument becomes an inline lambda `{ f(it) }`.
         val a = e0.args[0]
         val it0 = NameE("it", line = line)
         val tn = ((a as? UnE)?.e as? NameE)?.n
         val call: E = when {
-            a is UnE && a.op == UnOp.REF && a.e is NullL && a.ref!! in funDecls -> CallE(NameE(a.ref), emptyList(), listOf(it0), null)
+            a is UnE && a.op == UnOp.REF && a.e is NullL && (a.ref!! in funDecls || a.ref in Overloads.map && lookup(a.ref) == null) -> CallE(NameE(a.ref), emptyList(), listOf(it0), null)
             a is UnE && a.op == UnOp.REF && tn != null && lookup(tn) == null && tn in classes -> {
                 val m = a.ref!!
                 if (m in classes.getValue(tn).methods && !m.startsWith("\$prop\$")) CallE(MemberE(it0, m, false), emptyList(), emptyList(), null) else MemberE(it0, m, false)
@@ -322,12 +614,14 @@ internal fun NativeBackend.method(r: Val, n: String, e0: CallE): Val {
             val v = if (t is Ty.Cls) callMethod(r, classes.getValue(t.name), n, e) else callIface(r, ifaces.getValue((t as Ty.Iface).name), n, e)
             releaseIfOwned(r); return v
         }
-        t == Ty.Char && (n == "toInt" || n == "code") -> Val(r.v, Ty.I32)
+        t == Ty.Char && (n == "toInt" || n == "code") -> charCode(r)
         t.isInt && n == "toChar" -> Val(emitT("and i32 ${coerce(r, Ty.I32).v}, 65535"), Ty.Char)
         t == Ty.SB && n == "append" -> {
             withPendingTemp(r) {
-                val v = genExpr(e.args.single())
-                appendVal("rt_sb_", "ptr ${r.v}, ", v)
+                // `append(s, start, end)` takes a part of `s`; `append(a, b)` takes several strings.
+                val range = e.args.size == 3 && probeType(e.args[1])?.isInt == true
+                for (a in if (range) listOf(CallE(MemberE(e.args[0], "substring", false, line = line), emptyList(), e.args.drop(1), null, line = line)) else e.args)
+                    appendVal("rt_sb_", "ptr ${r.v}, ", genExpr(a))
             }
             return r
         }
@@ -343,7 +637,7 @@ internal fun NativeBackend.method(r: Val, n: String, e0: CallE): Val {
             emit("call void @rt_sb_set_length(ptr ${r.v}, i64 $len)")
             if (n == "clear") return r else Val("", Ty.Unit)
         }
-        t == Ty.SB && n == "toString" -> Val(emitT("call ptr @rt_sb_tostring(ptr ${r.v})"), Ty.Str, true)
+        t == Ty.SB && n == "toString" -> sbText(r)
         t is Ty.MapTy && e.args.isEmpty() && e.lambda == null && n in setOf("isEmpty", "isNotEmpty", "clear") -> when (n) {
             "clear" -> { emit("call void @rt_map_clear(ptr ${r.v})"); Val("", Ty.Unit) }
             else -> Val(emitT("icmp ${if (n == "isEmpty") "eq" else "ne"} i64 ${emitT("call i64 @rt_map_size(ptr ${r.v})")}, 0"), Ty.I1)
@@ -351,9 +645,11 @@ internal fun NativeBackend.method(r: Val, n: String, e0: CallE): Val {
         // `remove(k)`: a reference value is handed over to the caller (null when absent).
         t is Ty.MapTy && n == "remove" && e.args.size == 1 -> {
             val kv = genExpr(e.args[0])
-            val x = emitT("call i64 @rt_map_remove(ptr ${r.v}, i64 ${mapKey(kv, t)}, i64 0)")
+            val k = mapKey(kv, t)
+            val old = if (t.v.isRef || e0.callee === unusedCall) null else mapGet(r, t, k, false)
+            val x = emitT("call i64 @rt_map_remove(ptr ${r.v}, i64 $k, i64 0)")
             releaseIfOwned(kv)
-            if (t.v.isRef) Val(fromSlot(x, t.v), t.v, true) else Val("", Ty.Unit)
+            if (t.v.isRef) Val(fromSlot(x, t.v), t.v, true) else old ?: Val("", Ty.Unit)
         }
         t is Ty.MapTy && (n == "containsKey" || n == "get" || n == "put" || n == "getOrDefault") -> {
             val kv = genExpr(e.args[0])
@@ -361,7 +657,7 @@ internal fun NativeBackend.method(r: Val, n: String, e0: CallE): Val {
             // String keys are retained by the map; an owned temporary key is released after the call.
             when (n) {
                 "containsKey" -> Val(emitT("icmp ne i32 ${emitT("call i32 @rt_map_contains(ptr ${r.v}, i64 $k)")}, 0"), Ty.I1)
-                "get" -> Val(fromSlot(emitT("call i64 @rt_map_get(ptr ${r.v}, i64 $k)"), t.v), t.v).let { v -> if (r.owned) consume(v) else v }
+                "get" -> mapGet(r, t, k, e0 === nonNullGet || e === nonNullGet).let { v -> if (r.owned) consume(v) else v }
                 "getOrDefault" -> if (t.v.isRef) {
                     // Result is owned: the default is consumed; a found value is retained and the default released.
                     val d = consume(coerce(genArg(e.args[1]), t.v))
@@ -378,7 +674,8 @@ internal fun NativeBackend.method(r: Val, n: String, e0: CallE): Val {
                 } else Val(fromSlot(emitT("call i64 @rt_map_get_or(ptr ${r.v}, i64 $k, i64 ${toSlot(coerce(genExpr(e.args[1]), t.v))})"), t.v), t.v)
                 else -> {
                     val v = if (t.v.isRef) consume(coerce(genArg(e.args[1]), t.v)) else coerce(genExpr(e.args[1]), t.v)
-                    emit("call void @rt_map_put(ptr ${r.v}, i64 $k, i64 ${toSlot(v)})"); Val("", Ty.Unit)
+                    val old = if (e0.callee === unusedCall) Val("", Ty.Unit) else consume(mapGet(r, t, k, false))
+                    emit("call void @rt_map_put(ptr ${r.v}, i64 $k, i64 ${toSlot(v)})"); old
                 }
             }.also { releaseIfOwned(kv) }
         }
@@ -410,6 +707,8 @@ internal fun NativeBackend.method(r: Val, n: String, e0: CallE): Val {
             val i = coerce(genExpr(e.args.single()), Ty.I64)
             Val(fromSlot(emitT("call i64 @rt_list_remove_at(ptr ${r.v}, i64 ${i.v})"), t.elem), t.elem, t.elem.isRef)
         }
+        // The read-only functions of `CharSequence` work on the current text.
+        t == Ty.SB -> method(sbText(r), n, e0)
         else -> fail("unknown method ${r.t}.$n()")
     }
     releaseIfOwned(r)
@@ -495,7 +794,7 @@ internal fun NativeBackend.listLambda(r: Val, t: Ty.ListTy, n: String, lam: Bloc
     }
     body.insert(initPos, init)
     return when (n) {
-        "map" -> { if (mapTy == Ty.Unit) fail("map lambda must return a value"); Val(res, Ty.ListTy(mapTy), true) }
+        "map" -> { if (mapTy == Ty.Unit && mixedJoin != null) throw NeedAny(); if (mapTy == Ty.Unit) fail("map lambda must return a value"); Val(res, Ty.ListTy(mapTy), true) }
         "filter" -> Val(res, t, true)
         "sumOf", "count" -> Val(emitT("load ${accTy.llvm}, ptr $acc"), accTy)
         else -> Val("", Ty.Unit)

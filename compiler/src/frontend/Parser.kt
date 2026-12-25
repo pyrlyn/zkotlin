@@ -11,16 +11,21 @@ private val LAMBDA_METHODS = setOf("usePinned", "map", "filter", "forEach", "sum
 /** Names after which `{` does not start a trailing lambda. */
 private val NO_TRAILING = setOf("try", "do", "else", "finally", "init", "object", "catch", "return", "this")
 
+/** Types no other type is a subtype of: a value of one is never passed to a parameter of another. */
+private val FINAL_TYPES = setOf("Int", "Long", "Short", "Byte", "UInt", "ULong", "UShort", "UByte", "Double", "Float", "Boolean", "Char", "String", "IntRange", "LongRange", "CharRange")
 private val MEMBER_MODS = setOf("override", "open", "public", "private", "protected", "internal", "final", "abstract", "const", "operator", "infix", "sealed", "lateinit", "tailrec", "suspend")
 
 internal fun isOpTok(x: Tok, vararg ss: String) = x.k == K.OP && x.s in ss
 internal fun isIdTok(x: Tok, vararg ss: String) = x.k == K.ID && x.s in ss
 
+/** The parameter of an implicit primary constructor that stands next to a parameterless secondary one. */
+internal const val IMPLICIT_PRIMARY = "\$primary"
+
 class Parser(toks: List<Tok>) {
     /** Tokens padded with extra EOF tokens, so lookahead (`t[p + 1]`) at the end of an unclosed file is an error, not a crash. */
     private val t: List<Tok> = companionExtensions(if (toks.isNotEmpty() && toks.last().k == K.EOF) toks + List(8) { toks.last() } else toks)
     /** Names of `infix fun`s declared in the source (`a name b` parses as `a.name(b)`). */
-    private val userInfix: MutableSet<String> = hashSetOf("to").also { set ->
+    private val userInfix: MutableSet<String> = hashSetOf("to", "union", "intersect", "subtract", "zip", "matches").also { set ->
         for (i in t.indices) if (t[i].k == K.ID && t[i].s == "infix") {
             var j = i + 1
             while (j < t.size && !(t[j].k == K.OP && t[j].s == "(")) j++
@@ -48,9 +53,12 @@ class Parser(toks: List<Tok>) {
     private var pendingDecls = ArrayList<S>()
     /** Anonymous-object classes outside function bodies (property initializers): top-level classes. */
     private val topAnon = ArrayList<ClassD>()
+    private val topAnonNames = HashSet<String>()
     /** Anonymous functions outside function bodies (top-level property initializers): top-level functions. */
     private val topAnonFuns = ArrayList<FunD>()
     private var bodyLevel = 0
+    /** [bodyLevel] directly inside the body of a local class: its initializers belong to the class, not to the function around it. */
+    private var classLevel = 0
     private var anonN = 0
     /** Name given to the anonymous function being parsed (`fun(x: Int) = ...`, `fun String.(y: String) = ...`). */
     private var anonFun: String? = null
@@ -78,7 +86,8 @@ class Parser(toks: List<Tok>) {
 
     private fun dataClass(c: ClassD): ClassD {
         val props = c.ctorParams.filter { p -> c.fields.any { it.name == p.name } }
-        val have = c.methods.map { it.name }.toSet()
+        // An overload with parameters does not replace the generated member.
+        val have = c.methods.filter { it.params.isEmpty() }.map { it.name }.toSet()
         val ms = ArrayList(c.methods)
         val l = c.line
         fun nm(n: String) = NameE(n, line = l)
@@ -220,14 +229,14 @@ class Parser(toks: List<Tok>) {
      * with context parameters): the getter `$get$x()` (read like an object accessor), the setter `$tset$x(v)`.
      */
     /**
-     * Delegated property `val x: T by d` (no `KProperty` metadata): a hidden field `$dg$x = d`, the getter
+     * Delegated property `val x: T by d` (see [propertyRef] for the `KProperty` argument): a hidden field `$dg$x = d`, the getter
      * `d.getValue(thisRef, null)` and for `var` the setter `d.setValue(thisRef, null, v)`.
      */
     private fun delegated(n: String, ty: TypeRef?, isVar: Boolean, thisRef: E, gname: String, sname: String, dn: String = "\$dg\$$n",
                           provideRef: E = thisRef): Pair<FieldD, List<FunD>> {
         val line = next().line; skipNLOnly()
-        val d = provided(typedLazy(dropLazyMode(expr()), ty), provideRef)
-        fun call(m: String, extra: List<E>) = CallE(MemberE(NameE(dn, line = line), m, false, line = line), emptyList(), listOf(thisRef, NullL()) + extra, null, line = line)
+        val d = provided(typedLazy(dropLazyMode(expr()), ty), provideRef, n)
+        fun call(m: String, extra: List<E>) = CallE(MemberE(NameE(dn, line = line), m, false, line = line), listOfNotNull(ty), listOf(thisRef, propertyRef(n, line)) + extra, null, line = line)
         // `by lazy { }` (the prelude's Lazy): read its `value`.
         val g = FunD(gname, emptyList(), ty, null, if (isLazyCall(d)) MemberE(NameE(dn, line = line), "value", false, line = line) else call("getValue", emptyList()), line)
         val s = if (!isVar) null else if (ty != null) FunD(sname, listOf(Param("v\$", ty)), TypeRef("Unit", emptyList(), false),
@@ -238,11 +247,15 @@ class Parser(toks: List<Tok>) {
         return FieldD(dn, null, false, d) to listOfNotNull(g, s)
     }
     /**
-     * A property delegate expression [d] as `d.$provideDelegate(thisRef, null)`: the backend calls `provideDelegate`
+     * A property delegate expression [d] of the property [n] as `d.$provideDelegate(thisRef, property)`: the backend calls `provideDelegate`
      * when the delegate's type has that operator and otherwise yields `d` itself.
      */
-    private fun provided(d: E, thisRef: E): E = if (isLazyCall(d)) d
-        else CallE(MemberE(d, "\$provideDelegate", false, line = d.line), emptyList(), listOf(thisRef, NullL()), null, line = d.line)
+    private fun provided(d: E, thisRef: E, n: String): E = if (isLazyCall(d)) d
+        else CallE(MemberE(d, "\$provideDelegate", false, line = d.line), emptyList(), listOf(thisRef, propertyRef(n, d.line)), null, line = d.line)
+    /** The `property` argument of delegate operators: a `KProperty` with the name if the source uses it, else null. */
+    private fun propertyRef(n: String, line: Int): E =
+        if (usesKProperty) CallE(NameE("KProperty", line = line), emptyList(), listOf(strL(n)), null, line = line) else NullL()
+    private val usesKProperty = t.any { it.k == K.ID && (it.s == "Delegates" || it.s.startsWith("KProperty") || it.s.startsWith("KMutableProperty")) }
     /** `lazy(LazyThreadSafetyMode.X) { }` -> `lazy { }` (single-threaded, the mode does not matter). */
     private fun dropLazyMode(d: E): E = if (isLazyCall(d) && d is CallE && d.lambda != null && d.args.size == 1 && (d.args[0] as? MemberE)?.recv.let { it is NameE && it.n == "LazyThreadSafetyMode" })
         CallE(d.callee, d.typeArgs, emptyList(), d.lambda, line = d.line) else d
@@ -377,7 +390,7 @@ class Parser(toks: List<Tok>) {
         }, srw = { st ->
             when {
                 st is VarS && st.type != null && isLit(st.init) -> VarS(st.name, st.isVar, st.type, lit(st.type, st.init), line = st.line)
-                st is RetS && isLit(st.e) -> RetS(lit(ret, st.e!!), line = st.line)
+                st is RetS && isLit(st.e) -> RetS(lit(ret, st.e!!), line = st.line).like(st)
                 else -> null
             }
         })
@@ -750,14 +763,26 @@ class Parser(toks: List<Tok>) {
             f.exprBody?.let { sub.e(it) }, f.line, f.typeParams, recv, isSuspend = f.isSuspend)
     }
 
-    private fun resolveExtensions(funs: MutableList<FunD>, classes: MutableList<ClassD>) {
+    private fun resolveExtensions(funs: MutableList<FunD>, classes: MutableList<ClassD>, library: Boolean) {
+        // A member wins over an extension it can be called instead of; one that takes other arguments is an overload.
+        val members = classes.associate { it.name to it.methods }
+        fun arity(f: FunD) = f.params.count { it.default == null && !it.vararg }..(if (f.params.any { it.vararg }) Int.MAX_VALUE else f.params.size)
+        fun apart(member: TypeRef, ext: TypeRef) = member.name != ext.name && (member.name in FINAL_TYPES || ext.name in FINAL_TYPES && member.name in members)
+        // `this::contains` with a member `contains(x: Int)` and an extension `contains(vararg xs: Int)` is the member.
+        fun hidden(cls: String, f: FunD) = members.getValue(cls).any { m ->
+            m.name == f.name && maxOf(arity(m).first, arity(f).first) <= minOf(arity(m).last, arity(f).last) && (f.params.any { it.vararg } || m.params.zip(f.params).none { (a, b) -> apart(a.type, b.type) })
+        }
+        // `fun <T> Box<T>.boxed(): Box<Box<T>>`: as a member, every instance of the class would need a bigger one, without end.
+        fun mentions(t: TypeRef, tps: List<String>): Boolean = t.name in tps || t.args.any { mentions(it, tps) }
+        fun nests(t: TypeRef, cls: String, tps: List<String>): Boolean = t.name == cls && t.args.any { a -> a.args.any { mentions(it, tps) } } || t.args.any { nests(it, cls, tps) }
         for (f in funs.filter { it.recv != null }) {
             val recv = f.recv!!
             funs.remove(f)
             val ci = classes.indexOfFirst { it.name == recv.name }
             val cd = if (ci >= 0) classes[ci] else null
+            // The operators of `Flow` are many: as functions, only those a program calls are compiled.
             val asMethod: FunD? = when {
-                cd == null -> null
+                cd == null || library && cd.name == "Flow" || f.ret?.let { nests(it, cd.name, recv.args.map { a -> a.name }) } == true -> null
                 cd.typeParams.isEmpty() && recv.args.isEmpty() -> FunD(f.name, f.params, f.ret, f.body, f.exprBody, f.line, f.typeParams, isSuspend = f.isSuspend)
                 cd.typeParams.size == recv.args.size && recv.args.all { it.name in f.typeParams && it.args.isEmpty() } && recv.args.map { it.name }.toSet().size == recv.args.size -> {
                     val m = recv.args.mapIndexed { i, a -> a.name to TypeRef(cd.typeParams[i], emptyList(), false) }.toMap()
@@ -766,7 +791,9 @@ class Parser(toks: List<Tok>) {
                 else -> null
             }
             if (cd != null && asMethod != null) {
-                if (cd.methods.none { it.name == f.name }) classes[ci] = ClassD(cd.name, cd.fields, cd.supers, cd.methods + asMethod, cd.line, cd.ctorParams,
+                // Two generic extensions may differ only in the bounds of their type parameters, which are not modeled: the first one stands.
+                fun types(m: FunD) = m.params.map { it.type.toString() }
+                if (!hidden(cd.name, f) && cd.methods.none { it.name == f.name && types(it) == types(asMethod) }) classes[ci] = ClassD(cd.name, cd.fields, cd.supers, cd.methods + asMethod, cd.line, cd.ctorParams,
                     cd.inits, cd.superArgs, cd.typeParams, cd.enumEntries, cd.isValue, cd.superTypeArgs)
                 continue
             }
@@ -774,7 +801,8 @@ class Parser(toks: List<Tok>) {
         }
     }
 
-    fun program(visibility: MutableMap<String, MutableList<Boolean>>? = null): Program {
+    /** [library]: the compiler's own library source, whose `equals(o: HashSet<T>)` is what `==` calls. */
+    fun program(visibility: MutableMap<String, MutableList<Boolean>>? = null, library: Boolean = false): Program {
         var publicDecl = true
         val globals = ArrayList<VarS>(); val funs = ArrayList<FunD>(); val classes = ArrayList<ClassD>(); val ifaces = ArrayList<InterfaceD>()
         collectAliases()
@@ -846,21 +874,25 @@ class Parser(toks: List<Tok>) {
         checkValueRecursion()
         classes.addAll(companions); funs.addAll(ctorFactories)
         classes.addAll(hoisted); ifaces.addAll(hoistedIfaces)
-        classes.addAll(topAnon); topAnon.clear()
+        classes.addAll(topAnon); topAnon.mapTo(topAnonNames) { it.name }; topAnon.clear()
         funs.addAll(topAnonFuns); topAnonFuns.clear()
         collLiterals(funs, classes, globals)
         samLower(funs, classes, ifaces, globals)
         rejectUnmodeled(funs, classes, ifaces)
         rewriteCtxProps(funs, classes, ifaces, globals)
-        liftLocals(funs, classes, ifaces, globals.map { it.name })
+        embedAnonymous(funs, classes)
+        for (i in classes.indices) classes[i] = readProperties(classes[i])
+        liftLocals(funs, classes, ifaces, globals)
         resolveNested(funs, classes, ifaces, globals)
-        resolveExtensions(funs, classes)
+        resolveExtensions(funs, classes, library)
+        renameMethodOverloads(library, classes, ifaces, { n -> ifaceSupers[n].orEmpty().map { it to ifaceSuperRefs[n]?.get(it).orEmpty() } }, ifaceDefaults) { old, new -> defaultOwner[old]?.let { defaultOwner[new] = it } }
         flattenIfaces(classes, ifaces)
         implementIfaceProps(classes, ifaces)
         // Creating an instance of a class initializes its companion object first.
         for (i in classes.indices) {
             val c = classes[i]
             val comp = companionOf[c.name]?.first ?: continue
+            if (c.enumEntries != null) continue // Its companion comes after the entries (enumGlobals), which it may use.
             val trigger = Block(listOf(ExprS(CallE(NameE("\$init\$$comp", line = c.line), emptyList(), emptyList(), null, line = c.line), line = c.line)))
             classes[i] = ClassD(c.name, c.fields, c.supers, c.methods, c.line, c.ctorParams, listOf<Any>(trigger) + c.inits, c.superArgs, c.typeParams, c.enumEntries, c.isValue, c.superTypeArgs)
         }
@@ -905,7 +937,7 @@ class Parser(toks: List<Tok>) {
         val saved = curClass; curClass = null
         val savedNestOwner = nestOwner; nestOwner = name
         val savedObj = curObject; curObject = name
-        val ms = try { braceOnNextLine(); if (isOp("{")) members(fields, inits) else emptyList() } finally { curClass = saved; curObject = savedObj; nestOwner = savedNestOwner }
+        val ms = try { braceOnNextLine(); if (isOp("{")) enclosed(name) { members(fields, inits) } else emptyList() } finally { curClass = saved; curObject = savedObj; nestOwner = savedNestOwner }
         if (name !in objects) objects.add(name)
         // During its own initialization the object's global is not assigned yet: `Obj.x` in initializers means `this.x`.
         val self = Subst(emptyMap(), rw = { x: E -> if (x is NameE && x.n == name) NameE("this", line = x.line) else null })
@@ -980,12 +1012,13 @@ class Parser(toks: List<Tok>) {
         if (curClass != null && curClass in supers) fail("anonymous objects extending their enclosing class are not supported")
         val sta = takeSuperArgs()
         val saved = curClass; curClass = null
-        val outerDecls = pendingDecls; pendingDecls = ArrayList(); val lvl = bodyLevel; bodyLevel = 0
-        val ms = try { nested(0) { if (isOp("{")) members(fields, inits) else emptyList() } } finally { curClass = saved; pendingDecls = outerDecls; bodyLevel = lvl }
+        val outerDecls = pendingDecls; pendingDecls = ArrayList(); val lvl = bodyLevel; val cl = classLevel; bodyLevel = 0; classLevel = 0
+        val ms = try { nested(0) { if (isOp("{")) members(fields, inits) else emptyList() } } finally { curClass = saved; pendingDecls = outerDecls; bodyLevel = lvl; classLevel = cl }
         val c0 = ClassD(name, fields, supers, ms, line, ctorParams, inits, superArgs, superTypeArgs = sta)
         // Inside a lambda its body may use the lambda's receiver, like a local class (outerThis).
-        val c = if (bodyLevel > 0) outerThis(c0, line) as ClassD else c0
-        if (bodyLevel > 0) { pendingDecls.add(LocalDeclS(c, line = line)); sawLocal = true } else topAnon.add(c)
+        val inBody = bodyLevel > classLevel
+        val c = if (inBody) outerThis(c0, line) as ClassD else c0
+        if (inBody) { pendingDecls.add(LocalDeclS(c, line = line)); sawLocal = true } else topAnon.add(c)
         return CallE(NameE(name, line = line), emptyList(), byArgs, null, line = line)
     }
 
@@ -1003,6 +1036,7 @@ class Parser(toks: List<Tok>) {
             }
             val list = CallE(NameE("arrayListOf"), listOf(TypeRef(c.name, emptyList(), false)), es.map { NameE("${c.name}$${it.first}") }, null, line = c.line)
             gs.add(VarS("${c.name}\$values", false, null, list, line = c.line))
+            companionOf[c.name]?.first?.let { gs.add(VarS("${c.name}\$companion", false, TypeRef(it, emptyList(), false), CallE(NameE("\$get\$$it"), emptyList(), emptyList(), null, line = c.line), line = c.line)) }
         }
         return gs
     }
@@ -1157,7 +1191,11 @@ class Parser(toks: List<Tok>) {
         if (ifaceSupers.isEmpty()) return
         val byName = ifaces.associateBy { it.name }
         // Function-type supers have no declaration: synthesized per arity (the declaring interface's type arguments).
+        // Those of AutoCloseable and Iterator are in the library, which joins the program only after it is parsed.
         fun decl(s: String, args: List<TypeRef>?, line: Int): InterfaceD? = byName[s] ?: fnSuperDecl(s, args?.size, line)
+            ?: if (s == "AutoCloseable") InterfaceD(s, listOf(FunD("close", emptyList(), TypeRef("Unit", emptyList(), false), null, null, line)), line)
+            else if (s == "Iterator") InterfaceD(s, listOf(FunD("next", emptyList(), TypeRef("T", emptyList(), false), null, null, line), FunD("hasNext", emptyList(), TypeRef("Boolean", emptyList(), false), null, null, line)), line, listOf("T"))
+            else null
         /** Type arguments of every generic ancestor of [n], in terms of [n]'s own type parameters. */
         val ancArgs = HashMap<String, HashMap<String, List<TypeRef>>>()
         fun anc(n: String, seen: MutableSet<String> = LinkedHashSet(), sub: Map<String, TypeRef> = emptyMap(), top: String = n): Set<String> {
@@ -1463,7 +1501,7 @@ class Parser(toks: List<Tok>) {
             val o = innerOf[c.name]
             val of = if (o != null) listOf(FieldD("outer\$", TypeRef(o, emptyList(), false), false)) else emptyList()
             val op = if (o != null) listOf(Param("outer\$", TypeRef(o, emptyList(), false))) else emptyList()
-            classes[i] = ClassD(c.name, of + fields, c.supers.map { qualified[it]?.name ?: it }, ms, c.line, op + c.ctorParams.map { Param(it.name, sub.ty(it.type), it.default?.let { d -> sub.e(d) }) }, inits, c.superArgs?.map { sub.e(it) }, c.typeParams,
+            classes[i] = ClassD(c.name, of + fields, c.supers.map { qualified[it]?.name ?: it }, ms, c.line, op + c.ctorParams.map { Param(it.name, sub.ty(it.type), it.default?.let { d -> sub.e(d) }, it.vararg, it.ctx) }, inits, c.superArgs?.map { sub.e(it) }, c.typeParams,
                 c.enumEntries?.map { (n, a) -> n to a.map { sub.e(it) } }, c.isValue, c.superTypeArgs)
         }
     }
@@ -1484,8 +1522,21 @@ class Parser(toks: List<Tok>) {
     private fun localsOf(f: FunD): Set<String> {
         val out = HashSet<String>(f.params.map { it.name })
         Subst(emptyMap(), srw = { x -> if (x is VarS) out.add(x.name); if (x is ForS) out.add(x.name); null },
-            rw = { x -> if (x is LambdaE) out.addAll(x.body.params); null }).fn(f)
+            rw = { x -> ((x as? LambdaE)?.body ?: (x as? CallE)?.lambda)?.let { if (it.params.isEmpty()) out.add("it") else out.addAll(it.params) }; null }).fn(f)
         return out
+    }
+
+    /** Whether the code of [f], its local declarations included, names the type [n]. */
+    private fun namesType(f: FunD, n: String): Boolean {
+        var hit = false
+        val seen = object : AbstractMap<String, TypeRef>() {
+            override val entries: Set<Map.Entry<String, TypeRef>> get() = emptySet()
+            override fun get(key: String): TypeRef? { if (key == n) hit = true; return null }
+        }
+        lateinit var s: Subst
+        s = Subst(seen, srw = { x -> when (val d = (x as? LocalDeclS)?.d) { is ClassD -> { eachBody(d) { s.fn(it) }; d.fields.forEach { it.type?.let { t -> s.ty(t) } } }; is FunD -> s.fn(d) }; null })
+        s.fn(f)
+        return hit
     }
 
     /** Declared or literal-evident type of the parameter or local `val` [n] of [f]; null if unknown. */
@@ -1525,7 +1576,8 @@ class Parser(toks: List<Tok>) {
             is InterfaceD -> d.methods.forEach { usedNames(it, out) }
             is ClassD -> {
                 d.methods.forEach { usedNames(it, out) }
-                val sub = Subst(emptyMap(), rw = { x -> if (x is NameE) out.add(x.n); null })
+                val sub = Subst(emptyMap(), rw = { x -> if (x is NameE) out.add(x.n); if (x is UnE && x.op == UnOp.REF) out.add(x.ref!!); null },
+                    srw = { x -> if (x is LocalDeclS) localDeclNames(x.d, out); null })
                 d.fields.forEach { it.init?.let { e -> sub.e(e) } }
                 d.inits.forEach { if (it is Block) sub.block(it) }
                 d.superArgs?.forEach { sub.e(it) }
@@ -1541,6 +1593,7 @@ class Parser(toks: List<Tok>) {
                 x is AssignS && x.target is NameE -> out.add(x.target.n)
                 x is IncS && x.target is NameE -> out.add(x.target.n)
                 x is LocalDeclS && x.d is FunD -> assignedNames(x.d, out)
+                x is LocalDeclS && x.d is ClassD -> out.addAll(x.d.methods.flatMap { assignedNames(it) } - ownNames(x.d))
             }
             null
         }).fn(f)
@@ -1561,8 +1614,9 @@ class Parser(toks: List<Tok>) {
      * - local classes, objects and interfaces become top-level declarations (renamed when the name is taken); they must
      *   not capture local variables.
      */
-    private fun liftLocals(funs: MutableList<FunD>, classes: MutableList<ClassD>, ifaces: MutableList<InterfaceD>, globalNames: List<String>) {
+    private fun liftLocals(funs: MutableList<FunD>, classes: MutableList<ClassD>, ifaces: MutableList<InterfaceD>, globals: MutableList<VarS>) {
         if (!sawLocal) return
+        val globalNames = globals.map { it.name }
         // A lifted function keeping a top-level property's name would shadow that property everywhere else.
         val taken = HashSet(globalNames)
         funs.forEach { taken.add(it.name) }; classes.forEach { taken.add(it.name) }; ifaces.forEach { taken.add(it.name) }
@@ -1571,14 +1625,6 @@ class Parser(toks: List<Tok>) {
         fun fresh(n: String, extra: Set<String> = emptySet()): String {
             if (n !in taken && n !in extra) { taken.add(n); LiftedLocals.names.add(n); return n }
             while (true) { val m = "$n\$l${localN++}"; if (m !in taken && m !in extra) { taken.add(m); LiftedLocals.names.add(m); return m } }
-        }
-        fun copyFun(n: FunD, o: FunD, name: String = n.name) = FunD(name, n.params, n.ret, n.body, n.exprBody, n.line, o.typeParams, o.recv, isSuspend = n.isSuspend)
-        fun copyClass(sub: Subst, c: ClassD, name: String): ClassD {
-            val fm = c.fields.associateWith { f -> FieldD(f.name, f.type?.let { sub.ty(it) }, f.isVar, f.init?.let { sub.e(it) }, f.lateinit) }
-            return ClassD(name, c.fields.map { fm.getValue(it) }, c.supers.map { sub.ty(TypeRef(it, emptyList(), false)).name }, c.methods.map { copyFun(sub.fn(it), it) }, c.line,
-                c.ctorParams.map { Param(it.name, sub.ty(it.type), it.default?.let { d -> sub.e(d) }, it.vararg) },
-                c.inits.map { if (it is FieldD) fm[it] ?: it else sub.block(it as Block) }, c.superArgs?.map { sub.e(it) }, c.typeParams,
-                c.enumEntries?.map { (n, a) -> n to a.map { sub.e(it) } }, c.isValue, c.superTypeArgs)
         }
         // Lifts the local declarations directly inside [f0]; returns the rewritten function. [owner]: class of a method.
         val methodNames: Set<String> by lazy { classes.flatMap { c -> c.methods.map { it.name.removePrefix("\$prop\$") } + c.fields.map { it.name } }.toSet() + ifaces.flatMap { i -> i.methods.map { it.name.removePrefix("\$prop\$") } } }
@@ -1644,13 +1690,15 @@ class Parser(toks: List<Tok>) {
             val g = Subst(emptyMap(), srw = { x -> if (x is VarS && x.name in RecvLocalClasses.implicitOnly && x.name !in used) ExprS(BoolL(true), line = x.line) else null }).fn(g0)
             return FunD(g.name, g.params, g.ret, g.body, g.exprBody, g.line, f.typeParams, f.recv, isSuspend = g.isSuspend)
         }
+        fun selfType(c: ClassD) = TypeRef(c.name, c.typeParams.map { TypeRef(it, emptyList(), false) }, false)
         fun lift(f0: FunD, owner: ClassD?, newMethods: MutableList<FunD>): FunD {
-            var f = recvClasses(f0)
+            var f = recvClasses(OuterMembers(classes, ifaces, { ifaceSupers[it].orEmpty() }, innerOf, { companionOf[it]?.first }, funs).rewrite(f0, owner))
+            val tps = owner?.typeParams.orEmpty() + f0.typeParams
             while (true) {
                 val decls = ArrayList<Any>()
                 Subst(emptyMap(), srw = { x -> if (x is LocalDeclS) decls.add(x.d); null }).fn(f)
                 if (decls.isEmpty()) return f
-                val outer = localsOf(f)
+                val outer = if (owner != null) localsOf(f) + OUTER_SELF else localsOf(f)
                 val assigned = assignedNames(f)
                 // A local `var` captured by a local class and assigned anywhere is shared through a `$Ref` cell:
                 // `var x = e` -> `val x = $Ref(e)`, uses `x` -> `x.v`; the class then captures the cell by value.
@@ -1700,6 +1748,8 @@ class Parser(toks: List<Tok>) {
                 val asLambda = HashSet<FunD>()
                 val capCls = HashMap<String, List<Pair<String, TypeRef>>>()
                 val genTps = HashMap<String, List<String>>()
+                // Type parameters of the lifted classes whose captured values have no declared type; constructions infer them.
+                val capTps = HashMap<String, MutableList<String>>()
                 val genFunTps = HashMap<String, List<String>>()
                 val capFun = HashMap<String, List<Pair<String, TypeRef>>>()
                 val ownerNames = owner?.let { o -> o.methods.map { it.name } + newMethods.map { it.name } }?.toSet() ?: emptySet()
@@ -1777,21 +1827,30 @@ class Parser(toks: List<Tok>) {
                             fun usageType(c: String): TypeRef? =
                                 d.fields.firstOrNull { it.type != null && (it.init as? NameE)?.n == c }?.type
                                     ?: d.methods.firstOrNull { it.ret != null && it.params.isEmpty() && ((it.exprBody as? NameE)?.n == c || ((it.body?.stmts?.singleOrNull() as? RetS)?.e as? NameE)?.n == c) }?.ret
-                            capCls[d.name] = capd.map { c -> c to (localType(f, c) ?: usageType(c) ?: d.typeParams.firstOrNull { it == "R\$$c" }?.let { TypeRef(it, emptyList(), false) } ?: RecvLocalClasses.capType[c] ?: no()) }
+                            // A value whose type is not written down (a lambda parameter, `val x = f()`): the class is generic over
+                            // it, so constructing it with the value tells the type.
+                            fun inferred(c: String): TypeRef {
+                                if (d.typeParams.any { !it.startsWith("R\$") } || namesType(f, d.name)) no()
+                                val tp = "U\$$c"
+                                capTps.getOrPut(d.name) { ArrayList() }.add(tp)
+                                return TypeRef(tp, emptyList(), false)
+                            }
+                            capCls[d.name] = capd.map { c -> c to ((if (c == OUTER_SELF) selfType(owner!!) else localType(f, c)) ?: usageType(c) ?: d.typeParams.firstOrNull { it == "R\$$c" }?.let { TypeRef(it, emptyList(), false) } ?: RecvLocalClasses.capType[c] ?: inferred(c)) }
                         }
                         val n = if (d is ClassD) d.name else (d as InterfaceD).name
                         val nn = fresh(n)
                         // A local class of a generic function that mentions its type parameters becomes generic over
                         // them; constructions pass them as type arguments (substituted when the function is monomorphized).
-                        if (d is ClassD && f.typeParams.isNotEmpty() && d.typeParams.isEmpty() && d.enumEntries == null) {
+                        if (d is ClassD && tps.isNotEmpty() && d.typeParams.isEmpty() && d.enumEntries == null) {
                             var hit = false
                             val probe = object : AbstractMap<String, TypeRef>() {
                                 override val entries: Set<Map.Entry<String, TypeRef>> get() = emptySet()
-                                override fun get(key: String): TypeRef? { if (key in f.typeParams) hit = true; return null }
+                                override fun get(key: String): TypeRef? { if (key in tps) hit = true; return null }
                             }
                             copyClass(Subst(probe), d, d.name)
+                            capCls[d.name]?.forEach { (_, t) -> Subst(probe).ty(t) }
                             d.superTypeArgs.values.flatten().forEach { Subst(probe).ty(it) }
-                            if (hit) genTps[n] = f.typeParams
+                            if (hit && n in capTps) capTps.getValue(n).addAll(0, tps) else if (hit) genTps[n] = tps
                         }
                         val gargs = genTps[n]?.map { TypeRef(it, emptyList(), false) } ?: emptyList()
                         if (nn != n || gargs.isNotEmpty()) { rename[n] = nn; types[n] = TypeRef(nn, gargs, false) }
@@ -1835,7 +1894,7 @@ class Parser(toks: List<Tok>) {
                                 x.lambda?.let { sub.block(it) }, line = x.line)
                         x is CallE && x.callee is NameE && x.callee.n in capCls ->
                             CallE(NameE(rename[x.callee.n] ?: x.callee.n, line = x.callee.line), x.typeArgs.map { sub.ty(it) },
-                                capCls.getValue(x.callee.n).map { (c, _) -> NameE(c, line = x.line) } + x.args.map { sub.e(it) },
+                                capCls.getValue(x.callee.n).map { (c, _) -> NameE(if (c == OUTER_SELF) "\$self" else c, line = x.line) } + x.args.map { sub.e(it) },
                                 x.lambda?.let { sub.block(it) }, line = x.line)
                         // A call the local function cannot take goes to the top-level property's `invoke`.
                         x is CallE && x.callee is NameE && propClash[x.callee.n]?.takesArgs(x.args.size + (if (x.lambda != null) 1 else 0)) == false ->
@@ -1882,11 +1941,13 @@ class Parser(toks: List<Tok>) {
                         if (owner != null) newMethods.add(lift(if (g.recv != null) asMemberExt(g) else g, owner, newMethods)) else funs.add(lift(g, null, newMethods))
                     }
                     is ClassD -> classes.add(copyClass(sub, d, rename[d.name] ?: d.name).let { c0 ->
-                        val c = genTps[d.name]?.let { tps -> ClassD(c0.name, c0.fields, c0.supers, c0.methods, c0.line, c0.ctorParams, c0.inits, c0.superArgs, tps, c0.enumEntries, c0.isValue, c0.superTypeArgs) } ?: c0
+                        // The companion objects of the enclosing classes stay in scope.
+                        if (owner != null) NestedClasses.outer[c0.name] = owner.name
+                        val c = (genTps[d.name] ?: capTps[d.name]?.let { c0.typeParams + it })?.let { tps -> ClassD(c0.name, c0.fields, c0.supers, c0.methods, c0.line, c0.ctorParams, c0.inits, c0.superArgs, tps, c0.enumEntries, c0.isValue, c0.superTypeArgs) } ?: c0
                         val cs = capCls[d.name] ?: return@let c
                         // Inside the class the captured values are its hidden `$cap$x` properties.
                         val names = cs.map { it.first }.toSet()
-                        val r = copyClass(Subst(emptyMap(), rw = { x -> if (x is NameE && x.n in names) NameE("\$cap\$" + x.n, line = x.line) else null }), c, c.name)
+                        val r = copyClass(CapturedNames(::localsOf, ::ownNames).sub(names), c, c.name)
                         ClassD(r.name, cs.map { (n, t) -> FieldD("\$cap\$" + n, sub.ty(t), false) } + r.fields, r.supers, r.methods, r.line,
                             cs.map { (n, t) -> Param("\$cap\$" + n, sub.ty(t)) } + r.ctorParams, r.inits, r.superArgs, r.typeParams, r.enumEntries, r.isValue, r.superTypeArgs)
                     })
@@ -1901,10 +1962,99 @@ class Parser(toks: List<Tok>) {
             val c = classes[i]
             val added = ArrayList<FunD>()
             val ms = c.methods.map { lift(it, c, added) }
-            if (added.isNotEmpty() || ms.zip(c.methods).any { (a, b) -> a !== b })
-                classes[i] = ClassD(c.name, c.fields, c.supers, ms + added, c.line, c.ctorParams, c.inits, c.superArgs, c.typeParams, c.enumEntries, c.isValue, c.superTypeArgs)
+            // Initializers run in the constructor: its plain parameters are locals there, properties are read from the object.
+            val plain = c.ctorParams.filter { p -> c.fields.none { it.name == p.name } }
+            fun init(x: E, ps: List<Param>, owner: ClassD?): E {
+                if (!declares(x)) return x
+                val r = lift(FunD("", ps, null, null, x, c.line), owner, added).exprBody!!
+                // The block [embedAnonymous] made for the declarations is empty now.
+                val b = ((r as? WhenE)?.takeIf { it.subj == null }?.branches?.singleOrNull()?.takeIf { it.conds == null })?.body
+                return if (b != null && b.stmts.dropLast(1).all { it is ExprS && it.e is BoolL }) (b.stmts.last() as? ExprS)?.e ?: r else r
+            }
+            val fields = c.fields.associateWith { f -> val x = f.init?.let { init(it, plain, c) }; if (x === f.init) f else FieldD(f.name, f.type, f.isVar, x, f.lateinit) }
+            val inits = c.inits.map { if (it is FieldD) fields[it] ?: it else if (it is Block && declares(it)) lift(FunD("", plain, null, it, null, c.line), c, added).body!! else it }
+            val superArgs = c.superArgs?.map { init(it, c.ctorParams, null) }
+            if (added.isNotEmpty() || ms.zip(c.methods).any { (a, b) -> a !== b } || inits.zip(c.inits).any { (a, b) -> a !== b } || superArgs.orEmpty().zip(c.superArgs.orEmpty()).any { (a, b) -> a !== b })
+                classes[i] = ClassD(c.name, c.fields.map { fields.getValue(it) }, c.supers, ms + added, c.line, c.ctorParams, inits, superArgs, c.typeParams, c.enumEntries, c.isValue, c.superTypeArgs)
             i++
         }
+        for (g in globals.indices) globals[g].let { v ->
+            if (declares(v.init)) globals[g] = VarS(v.name, v.isVar, v.type, lift(FunD("", emptyList(), null, null, v.init, v.line), null, top).exprBody!!, line = v.line) }
+        // Default methods are copied into the implementing classes later: `this` is typed as the interface here.
+        for ((name, defs) in ifaceDefaults.entries.toList()) {
+            val d = ifaces.firstOrNull { it.name == name } ?: continue
+            val added = ArrayList<FunD>()
+            val self = ClassD(name, emptyList(), ifaceSupers[name].orEmpty(), d.methods, d.line, typeParams = d.typeParams)
+            val ms = defs.map { m -> lift(m, self, added).also { if (it !== m) defaultOwner[it] = name } }
+            added.forEach { defaultOwner[it] = name }
+            if (added.isNotEmpty() || ms.zip(defs).any { (a, b) -> a !== b }) ifaceDefaults[name] = ms + added
+        }
+        // Classes lifted out of the initializers above may declare locals themselves.
+        while (i < classes.size) {
+            val c = classes[i]; val added = ArrayList<FunD>()
+            val ms = c.methods.map { lift(it, c, added) }
+            classes[i++] = ClassD(c.name, c.fields, c.supers, ms + added, c.line, c.ctorParams, c.inits, c.superArgs, c.typeParams, c.enumEntries, c.isValue, c.superTypeArgs)
+        }
+    }
+
+    private fun declares(b: Block): Boolean { var hit = false; Subst(emptyMap(), srw = { x -> if (x is LocalDeclS) hit = true; null }).block(b); return hit }
+    private fun declares(e: E) = declares(Block(listOf(ExprS(e))))
+
+    /**
+     * Anonymous objects in property initializers and superclass arguments of a class were parsed as top-level classes:
+     * they move back in front of the expression creating them, so that [liftLocals] can capture what they use.
+     */
+    private fun embedAnonymous(funs: MutableList<FunD>, classes: MutableList<ClassD>) {
+        if (topAnonNames.isEmpty()) return
+        lateinit var inClass: (ClassD) -> ClassD
+        fun inFn(f: FunD): FunD = if (!declares(Block(listOfNotNull(f.exprBody?.let { ExprS(it) }) + f.body?.stmts.orEmpty()))) f else
+            copyFun(Subst(emptyMap(), srw = { x ->
+                when (val d = (x as? LocalDeclS)?.d) { is ClassD -> LocalDeclS(inClass(d), line = x.line); is FunD -> LocalDeclS(inFn(d), line = x.line); else -> null }
+            }).fn(f), f)
+        fun embed(x: E, line: Int): E {
+            val used = LinkedHashSet<String>()
+            Subst(emptyMap(), rw = { y -> if (y is CallE && y.callee is NameE && y.callee.n in topAnonNames) used.add(y.callee.n); null }).e(x)
+            val ds = used.mapNotNull { u -> classes.firstOrNull { it.name == u } }
+            if (ds.isEmpty()) return x
+            classes.removeAll(ds); sawLocal = true
+            return WhenE(null, listOf(WhenBranch(null, Block(ds.map { LocalDeclS(inClass(it), line = it.line) } + ExprS(x, line = line)))), line = line)
+        }
+        inClass = { c ->
+            val fields = c.fields.associateWith { f -> val x = f.init?.let { embed(it, c.line) }; if (x === f.init) f else FieldD(f.name, f.type, f.isVar, x, f.lateinit) }
+            ClassD(c.name, c.fields.map { fields.getValue(it) }, c.supers, c.methods.map { inFn(it) }, c.line, c.ctorParams, c.inits.map { if (it is FieldD) fields[it] ?: it else it },
+                c.superArgs?.map { embed(it, c.line) }, c.typeParams, c.enumEntries, c.isValue, c.superTypeArgs)
+        }
+        for (n in classes.map { it.name }) {
+            val c = classes.firstOrNull { it.name == n } ?: continue // moved into another class already
+            val r = inClass(c)
+            classes[classes.indexOf(c)] = r
+        }
+        for (i in funs.indices) funs[i] = inFn(funs[i])
+    }
+
+    /**
+     * A closure in a property initializer sees a `var` declared in the constructor as the property, not as the parameter's
+     * value at that time: `class S(var n: Int) { val f = { n } }`.
+     */
+    private fun readProperties(c: ClassD): ClassD {
+        val vars = c.fields.filter { f -> f.isVar && f.init == null && c.ctorParams.any { it.name == f.name } }.map { it.name }.toSet()
+        if (vars.isEmpty()) return c
+        fun closures(b: Block): Block {
+            val names = vars - localsOf(FunD("", emptyList(), null, b, null, c.line))
+            val read = Subst(emptyMap(), rw = { x -> if (x is NameE && x.n in names) MemberE(NameE("\$self", line = x.line), x.n, false, line = x.line) else null })
+            lateinit var s: Subst
+            s = Subst(emptyMap(), rw = { x ->
+                when {
+                    x is LambdaE -> LambdaE(read.block(x.body), line = x.line)
+                    x is CallE && x.lambda != null -> CallE(s.e(x.callee), x.typeArgs, x.args.map { s.e(it) }, read.block(x.lambda), line = x.line)
+                    else -> null
+                }
+            })
+            return s.block(b)
+        }
+        val fields = c.fields.associateWith { f -> f.init?.let { x -> FieldD(f.name, f.type, f.isVar, (closures(Block(listOf(ExprS(x)))).stmts.single() as ExprS).e, f.lateinit) } ?: f }
+        return ClassD(c.name, c.fields.map { fields.getValue(it) }, c.supers, c.methods, c.line, c.ctorParams,
+            c.inits.map { if (it is FieldD) fields[it] ?: it else if (it is Block) closures(it) else it }, c.superArgs, c.typeParams, c.enumEntries, c.isValue, c.superTypeArgs)
     }
 
     /** A capturing local function the closure lowering cannot express: recursive, generic or with a vararg parameter. */
@@ -2097,12 +2247,12 @@ class Parser(toks: List<Tok>) {
         }
         whereClause(tps)
         val savedIface = curIface; curIface = name
-        val ms0 = try { if (isOp("{")) members() else emptyList() } finally { curIface = savedIface }
+        val ms0 = try { if (isOp("{")) enclosed(name) { members() } else emptyList() } finally { curIface = savedIface }
         val ms = inferIfaceRets(name, renamePrivate(name, ms0)).let { m -> if (fnInvoke == null || m.any { it.name == "invoke" }) m else m + fnInvoke }
         val defs = ms.filter { it.body != null || it.exprBody != null }
         if (defs.isNotEmpty() && tps.isNotEmpty()) genericIfaceTps[name] = tps
         if (defs.any { it.ret == null && it.body == null }) fail("default interface methods need an explicit return type")
-        ifaceRets[name] = ms.filter { it.ret != null }.associate { it.name to it.ret!! }
+        ifaceRets[name] = ms.filter { it.ret != null }.groupBy { it.name }.filterValues { fs -> fs.map { it.ret.toString() }.distinct().size == 1 }.mapValues { it.value[0].ret!! }
         if (defs.isNotEmpty()) ifaceDefaults[name] = defs
         defs.forEach { defaultOwner[it] = name }
         // The interface keeps abstract signatures; implementing classes get copies of the default bodies.
@@ -2173,7 +2323,59 @@ class Parser(toks: List<Tok>) {
     private fun takeCtx(): List<Param> { val c = pendingCtx ?: emptyList(); pendingCtx = null; return c }
     private fun noCtx() { if (pendingCtx != null) { pendingCtx = null; fail("context parameters are only supported on functions") } }
 
+    /** The lambdas around the current token inside the function being parsed, and that function's name. */
+    private var lambdas = ArrayList<LabeledReturns>()
+    private var curFun: String? = null
+
+    /** The label of the lambda starting at the current `{`: `l@ {`, else the name of the function it is passed to. */
+    private fun lambdaLabel(): String? {
+        var i = p - 1
+        fun op(s: String) = i >= 0 && t[i].k == K.OP && t[i].s == s
+        /** Moves before the bracket [open] matching the [close] at `i`. */
+        fun skip(open: String, close: String) { var d = 0; while (i >= 0) { if (op(close)) d++ else if (op(open) && --d == 0) { i--; return }; i-- } }
+        if (op("@") && i > 0 && t[i - 1].k == K.ID) return t[i - 1].s
+        if (op("(") || op(",") || op("=")) {
+            // An argument in parentheses: back to the `(` of the call.
+            while (i >= 0 && !op("(")) { if (op(")")) skip("(", ")") else if (op("}")) skip("{", "}") else if (op("{")) return null else i-- }
+            i--
+        } else if (op(")")) skip("(", ")")
+        if (op(">")) skip("<", ">")
+        return if (i >= 0 && t[i].k == K.ID) t[i].s else null
+    }
+
+    /** `l@ {` at the current token. */
+    private fun labeledLambda(): Boolean = t[p].k == K.ID && t[p + 1].k == K.OP && t[p + 1].s == "@" && t[p + 2].k == K.OP && t[p + 2].s == "{"
+
+    /** The lambda after a call's arguments, if any, with its optional label (read by [lambdaLabel]). */
+    private fun trailingLambda(): Block? {
+        if (noBraceCall) return null
+        if (labeledLambda()) p += 2
+        return if (t[p].k == K.OP && t[p].s == "{") block(lambda = true) else null
+    }
+
+    private fun returnStmt(): RetS {
+        val at = next()
+        var target: LabeledReturns? = null
+        if (isOp("@") && t[p + 1].k == K.ID) {
+            next(); val l = ident()
+            target = lambdas.lastOrNull { it.label == l }
+            if (target == null && l != anonLabel && l != curFun) fail("unknown label '$l'", at)
+        }
+        val tk = t[p]
+        val r = if (tk.k == K.NL || tk.k == K.EOF || (tk.k == K.OP && (tk.s == "}" || tk.s == ";" || tk.s == ")")) || (tk.k == K.ID && tk.s == "else")) RetS(null) else RetS(expr())
+        r.target = target; target?.used = true
+        if (target == null) r.depth = lambdas.size
+        if (r.depth > 0) r.id = ++compilationContext.nextReturn
+        return r
+    }
+
     private fun function(): FunD {
+        val outer = lambdas; val outerFun = curFun
+        lambdas = ArrayList()
+        return try { functionDecl() } finally { lambdas = outer; curFun = outerFun }
+    }
+
+    private fun functionDecl(): FunD {
         val ctxPs = takeCtx()
         // `suspend` is one of the modifiers right before `fun` (the callers skip modifiers).
         var mp = p - 1; var isSusp = false
@@ -2201,6 +2403,7 @@ class Parser(toks: List<Tok>) {
             else if (rt.args.isEmpty() && rt.name.contains('.')) { recv = TypeRef(rt.name.substringBeforeLast('.'), emptyList(), false); rt.name.substringAfterLast('.') }
             else fail("expected '('")
         } else { p = save; ident() }
+        curFun = name
         expectOp("(")
         val params = nested(1) {
             val ps = ArrayList<Param>(ctxPs)
@@ -2220,13 +2423,13 @@ class Parser(toks: List<Tok>) {
         whereClause(typeParams)
         // A block body may start on the next line (`fun f(): String\n{ ... }`).
         if (peek().k == K.NL) { val save2 = p; skipNLOnly(); if (!isOp("{")) p = save2 }
-        return labelThis(if (isOp("=")) { next(); skipNLOnly(); exprBodyFun(name, params, ret, line, typeParams, recv, isSusp) }
+        return labelThis(enclosed(name.takeIf { recv != null }) { if (isOp("=")) { next(); skipNLOnly(); exprBodyFun(name, params, ret, line, typeParams, recv, isSusp) }
         else if (isOp("{")) {
             val outer = localDelegs; localDelegs = HashSet()
             val b = try { block().let { if (localDelegs.isEmpty()) it else delegLocals(it, localDelegs) } } finally { localDelegs = outer }
             FunD(name, params, ret, b, null, line, typeParams, recv, isSuspend = isSusp)
         }
-        else FunD(name, params, ret, null, null, line, typeParams, recv, isSuspend = isSusp), name) // abstract (interface) member
+        else FunD(name, params, ret, null, null, line, typeParams, recv, isSuspend = isSusp) }, name) // abstract (interface) member
     }
 
     /**
@@ -2238,21 +2441,21 @@ class Parser(toks: List<Tok>) {
         val n = "\$this\$$label"; var hit = false
         var sub: Subst? = null
         fun inner(g: FunD) = FunD(g.name, g.params, g.ret, g.body?.let { sub!!.block(it) }, g.exprBody?.let { sub!!.e(it) }, g.line, g.typeParams, g.recv, isSuspend = g.isSuspend)
-        // Local functions (anonymous functions in the body) see the label too.
+        // Local functions and classes (anonymous functions and objects in the body) see the label too.
         sub = Subst(emptyMap(), rw = { x -> if (x is NameE && x.n == "this@$label") { hit = true; NameE(n, line = x.line) } else null },
-            srw = { st -> if (st is LocalDeclS && st.d is FunD) LocalDeclS(inner(st.d), line = st.line) else null })
+            srw = { st -> when (val d = (st as? LocalDeclS)?.d) { is FunD -> LocalDeclS(inner(d), line = st.line); is ClassD -> LocalDeclS(copyClass(sub!!, d, d.name), line = st.line); else -> null } })
         val b = f.body?.let { sub.block(it) }; val eb = f.exprBody?.let { sub.e(it) }
         if (!hit) return f
-        val decl = VarS(n, false, null, NameE("this", line = f.line), line = f.line)
-        return if (b != null) FunD(f.name, f.params, f.ret, Block(listOf(decl) + b.stmts), null, f.line, f.typeParams, f.recv, isSuspend = f.isSuspend)
-        else FunD(f.name, f.params, f.ret, null, WhenE(null, listOf(WhenBranch(null, Block(listOf(decl, ExprS(eb!!, line = f.line))))), line = f.line), f.line, f.typeParams, f.recv, isSuspend = f.isSuspend)
+        return withFirst(FunD(f.name, f.params, f.ret, b, eb, f.line, f.typeParams, f.recv, isSuspend = f.isSuspend), VarS(n, false, f.recv, NameE("this", line = f.line), line = f.line))
     }
 
     /** Delegated local variables (`val x by d`) of the function body being parsed. */
     private var localDelegs = HashSet<String>()
-    /** Reads of a delegated local `x` become `$dg$x.getValue(null, null)`, assignments `$dg$x.setValue(null, null, v)`. */
+    /** Declared types of delegated locals. */
+    private val localDelegTypes = HashMap<String, TypeRef?>()
+    /** Reads of a delegated local `x` become `$dg$x.getValue(null, property)`, assignments `$dg$x.setValue(null, property, v)`. */
     private fun delegLocals(b: Block, names: Set<String>): Block {
-        fun call(n: String, m: String, line: Int, extra: List<E>) = CallE(MemberE(NameE("\$dg\$$n", line = line), m, false, line = line), emptyList(), listOf<E>(NullL(), NullL()) + extra, null, line = line)
+        fun call(n: String, m: String, line: Int, extra: List<E>) = CallE(MemberE(NameE("\$dg\$$n", line = line), m, false, line = line), listOfNotNull(localDelegTypes[n]), listOf<E>(NullL(), propertyRef(n, line)) + extra, null, line = line)
         var sb: Subst? = null
         sb = Subst(emptyMap(), rw = { x -> if (x is NameE && x.n in names) (if (x.n in lazyLocals) MemberE(NameE("\$dg\$${x.n}", line = x.line), "value", false, line = x.line)
             else call(x.n, "getValue", x.line, emptyList())) else null },
@@ -2305,9 +2508,11 @@ class Parser(toks: List<Tok>) {
         // initializers, the others delegate to it like `this()` and then run their bodies.
         val plain = secs.filter { it.kind == null }
         if (!hasPrimary && plain.size > 1 && secs.none { it.kind == "super" }) {
-            // The implicit primary would clash with a parameterless constructor (and skip its body for the others).
-            if (plain.any { it.params.isEmpty() }) fail("a parameterless constructor next to other non-delegating constructors is not supported")
-            for ((i, sc) in rest.withIndex()) if (sc.kind == null) rest[i] = SecCtor(sc.params, "this", emptyList(), sc.body, sc.line)
+            // Next to a parameterless constructor the implicit primary takes a parameter that no call written in Kotlin can name.
+            val marked = plain.any { it.params.isEmpty() }
+            if (marked) ctorParams.add(Param(IMPLICIT_PRIMARY, TypeRef("Int", emptyList(), false)))
+            for ((i, sc) in rest.withIndex()) if (sc.kind == null)
+                rest[i] = SecCtor(sc.params, "this", if (marked) listOf(NamedE(IMPLICIT_PRIMARY, IntL(0, false, line = sc.line), line = sc.line)) else emptyList(), sc.body, sc.line)
         } else if (!hasPrimary) {
             val prim = secs.firstOrNull { it.kind != "this" } ?: fail("a class without a primary constructor needs a non-delegating constructor")
             rest.remove(prim)
@@ -2328,7 +2533,7 @@ class Parser(toks: List<Tok>) {
                     x is NameE && x.n in members -> MemberE(NameE("\$self", line = x.line), x.n, false, line = x.line)
                     else -> null
                 }
-            }, srw = { x -> if (x is RetS && x.e == null) RetS(NameE("\$self", line = x.line), line = x.line) else null })
+            }, srw = { x -> if (x is RetS && x.e == null) RetS(NameE("\$self", line = x.line), line = x.line).like(x) else null })
             val stmts = ArrayList<S>()
             stmts.add(VarS("\$self", false, null, CallE(NameE(name, line = sc.line), emptyList(), sc.args, null, line = sc.line), line = sc.line))
             sc.body?.let { stmts.addAll(sub.block(it).stmts) }
@@ -2383,7 +2588,7 @@ class Parser(toks: List<Tok>) {
         headerSupers[name] = supers.toList()
         val savedCls = curClass; curClass = name
         try {
-            val c = classBody(name, isEnum, fields, ctorParams, inits, supers, superArgs, typeParams, line)
+            val c = enclosed(name) { classBody(name, isEnum, fields, ctorParams, inits, supers, superArgs, typeParams, line) }
             if (!secCtors.containsKey(name)) return c
             val cps = ArrayList(c.ctorParams); val ins = ArrayList(c.inits); val sups = ArrayList(c.supers)
             val sa = lowerSecondaries(name, hasPrimary, c.fields, cps, ins, sups, c.superArgs, c.typeParams, c.methods)
@@ -2412,8 +2617,7 @@ class Parser(toks: List<Tok>) {
                     val body = try { members(efs, eins) } finally { curClass = saved }
                     // Entries are created eagerly before top-level properties; Kotlin initializes them lazily.
                     if (eins.any { it is Block }) fail("init blocks in enum entry bodies are not supported")
-                    val cps = ctorParams.map { Param(it.name, it.type) }
-                    hoisted.add(ClassD(sub, efs, listOf(name), body, line, cps, eins, cps.map { NameE(it.name) }))
+                    hoisted.add(ClassD(sub, efs, listOf(name), body, line, ctorParams.toList(), eins, ctorParams.map { NameE(it.name).let { x -> if (it.vararg) UnE(UnOp.SPREAD, x) else x } }))
                     enumBodies["$name$$en"] = sub
                 }
                 es.add(en to args)
@@ -2511,6 +2715,9 @@ class Parser(toks: List<Tok>) {
     private fun collectAliases() {
         // CharSequence: only String implements it here (StringBuilder is not a CharSequence value), so it is String.
         aliases["CharSequence"] = TypeRef("String", emptyList(), false)
+        // The entry of a map used as a value (see mapLoop).
+        for (n in listOf("Map.Entry", "MutableMap.MutableEntry"))
+            genericAliases[n] = listOf("K", "V") to TypeRef("MapEntry__", listOf("K", "V").map { TypeRef(it, emptyList(), false) }, false)
         val save = p
         var depth = 0
         while (peek().k != K.EOF) {
@@ -2540,11 +2747,13 @@ class Parser(toks: List<Tok>) {
     }
 
     private fun block(lambda: Boolean = false): Block {
+        val returns = if (lambda) LabeledReturns(lambdaLabel()) else null
         expectOp("{")
         val params = ArrayList<String>(); val ptypes = ArrayList<TypeRef?>()
         val outerDecls = pendingDecls; pendingDecls = ArrayList(); bodyLevel++
         val pre = ArrayList<S>()
         if (lambda) lambdaDepth++
+        returns?.let { lambdas.add(it) }
         val stmts = try { nested(0) {
             if (lambda) {
                 // `x, y: T ->` parameter list (backtracks if it is not one).
@@ -2587,9 +2796,9 @@ class Parser(toks: List<Tok>) {
                 if (!(tk.k == K.NL || (tk.k == K.OP && (tk.s == ";" || tk.s == "}")))) fail("expected end of statement")
             }
             ss
-        } } finally { pendingDecls = outerDecls; bodyLevel--; if (lambda) lambdaDepth-- }
+        } } finally { pendingDecls = outerDecls; bodyLevel--; if (lambda) lambdaDepth--; if (returns != null) lambdas.removeAt(lambdas.size - 1) }
         expectOp("}")
-        return Block(stmts, params, ptypes)
+        return Block(if (returns?.used == true) returns.lower(stmts) else stmts, params, ptypes)
     }
 
     private fun controlBody(): Block { skipNLOnly(); return if (isOp("{")) block() else Block(listOf(stmt())) }
@@ -2635,25 +2844,33 @@ class Parser(toks: List<Tok>) {
         while (peek().s in LOCAL_MODIFIERS && t[p + 1].k == K.ID) {
             when (next().s) { "data" -> isData = true; "enum" -> isEnum = true; "value" -> isValue = true }
         }
-        val saved = curClass
+        val saved = curClass; val savedLevel = classLevel
         val d: Any = try {
             when {
                 isId("fun") -> function()
                 isId("interface") -> interfaceDecl()
                 isId("object") -> { next(); objectDecl(ident()) }
                 else -> {
+                    classLevel = bodyLevel
                     val c = classDecl(isEnum)
                     if (isValue) fail("local value classes are not supported")
                     if (isData) dataClass(c) else c
                 }
             }
-        } finally { curClass = saved }
+        } finally { curClass = saved; classLevel = savedLevel }
         sawLocal = true
         typeHint(d, from, t[from].line)
         return LocalDeclS(outerThis(d, t[from].line))
     }
 
     private var outerThisN = 0
+    /** Labels of the classes and extension functions being parsed: `this@label` of one of these is not a lambda's receiver. */
+    private val enclosing = ArrayList<String>()
+    private fun <T> enclosed(label: String?, f: () -> T): T {
+        if (label == null) return f()
+        enclosing.add(label)
+        return try { f() } finally { enclosing.removeAt(enclosing.size - 1) }
+    }
     /** A local function (plain `this`) or class (`this@label`) inside a lambda using the enclosing receiver: it reads a
      *  `val $othisN = this` declared before it, so lifting captures it like any local. */
     private fun outerThis(d: Any, line: Int): Any {
@@ -2661,7 +2878,7 @@ class Parser(toks: List<Tok>) {
         val n = "\$othis${outerThisN}"
         var hit = false
         val plain = d is FunD && d.recv == null
-        val sub = Subst(emptyMap(), rw = { x -> if (x is NameE && ((plain && x.n == "this") || x.n.startsWith("this@"))) { hit = true; NameE(n, line = x.line) } else null })
+        val sub = Subst(emptyMap(), rw = { x -> if (x is NameE && ((plain && x.n == "this") || x.n.startsWith("this@") && x.n.removePrefix("this@") !in enclosing)) { hit = true; NameE(n, line = x.line) } else null })
         val r: Any = when (d) {
             is FunD -> FunD(d.name, d.params, d.ret, d.body?.let { sub.block(it) }, d.exprBody?.let { sub.e(it) }, d.line, d.typeParams, d.recv, isSuspend = d.isSuspend)
             is ClassD -> { val nf = HashMap<FieldD, FieldD>(); fun fd(f: FieldD) = nf.getOrPut(f) { FieldD(f.name, f.type, f.isVar, f.init?.let { sub.e(it) }, f.lateinit) }
@@ -2713,15 +2930,17 @@ class Parser(toks: List<Tok>) {
                     next()
                     expectOp("="); skipNLOnly()
                     val d = "\$d${destructN++}"
+                    // The value first: a lambda in it would take the pending statements into its own body.
+                    val value = expr()
                     names.forEachIndexed { i, n -> if (n != "_") pendingStmts.add(destructVar(d, n, i, isVar || n in vars, line)) }
-                    VarS(d, false, null, expr())
+                    VarS(d, false, null, value)
                 } else {
                 val name = ident()
                 val ty = if (isOp(":")) { next(); type() } else null
                 if (isId("by")) {
                     next(); skipNLOnly()
-                    localDelegs.add(name)
-                    val d = provided(typedLazy(dropLazyMode(expr()), ty), NullL()); if (isLazyCall(d)) lazyLocals.add(name) else lazyLocals.remove(name)
+                    localDelegs.add(name); localDelegTypes[name] = ty
+                    val d = provided(typedLazy(dropLazyMode(expr()), ty), NullL(), name); if (isLazyCall(d)) lazyLocals.add(name) else lazyLocals.remove(name)
                     return VarS("\$dg\$$name", false, null, d, line = line)
                 }
                 // `val x: T` without an initializer (assigned later, definite assignment is not checked): a variable
@@ -2776,10 +2995,7 @@ class Parser(toks: List<Tok>) {
                 if (t[p].k == K.OP && t[p].s == "@" && t[p + 1].k == K.ID) { next(); j.label = next().s }
             }
             isId("return") -> {
-                next()
-                if (anonLabel != null && isOp("@") && t[p + 1].k == K.ID && t[p + 1].s == anonLabel) p += 2
-                val tk = t[p]
-                if (tk.k == K.NL || tk.k == K.EOF || (tk.k == K.OP && (tk.s == "}" || tk.s == ";"))) RetS(null) else RetS(expr())
+                returnStmt()
             }
             else -> {
                 val e = expr()
@@ -2945,6 +3161,8 @@ class Parser(toks: List<Tok>) {
                 if (t[j].k == K.OP && (t[j].s == "." || t[j].s == "?.")) p = j
             }
             val tk = peek()
+            // `f l@ { ... }`
+            if (labeledLambda() && !noBraceCall && (e is MemberE || (e is NameE && e.n !in NO_TRAILING))) { p += 2; e = CallE(e, emptyList(), emptyList(), block(lambda = true), line = tk.line); continue }
             if (tk.k != K.OP) break
             val line = tk.line
             e = when (tk.s) {
@@ -2962,14 +3180,17 @@ class Parser(toks: List<Tok>) {
                     // `recv.f<Int>(args)`: explicit type arguments of a member call.
                     explicitTypeArgs()?.let { ta ->
                         val a = if (isOp("(")) args() else emptyList()
-                        val lam = if (!noBraceCall && t[p].k == K.OP && t[p].s == "{") block(lambda = true) else null
+                        val lam = trailingLambda()
                         CallE(m, ta, a, lam)
                     } ?: m
                 }
                 "(" -> {
                     val a = args()
-                    val lam = if (!noBraceCall && t[p].k == K.OP && t[p].s == "{") block(lambda = true) else null
-                    foldStr(e, a, lam) ?: inSourceOrder(e, a, lam)
+                    val lam = trailingLambda()
+                    // `xs.forEach({ ... })` and `xs.forEach(::println)` are `xs.forEach { ... }`.
+                    val only = if (lam == null && e is MemberE && e.n in LAMBDA_METHODS) a.singleOrNull() as? LambdaE else null
+                    if (only != null) CallE(e, emptyList(), emptyList(), only.body)
+                    else foldStr(e, a, lam) ?: inSourceOrder(e, a, lam)
                 }
                 "[" -> { p++
                     val ix = nested(1) { val l = arrayListOf(expr()); while (isOp(",")) { next(); skipNL0(); l.add(expr()) }; l }
@@ -3001,12 +3222,15 @@ class Parser(toks: List<Tok>) {
     private fun primary(): E {
         // `context(c: C) fun R.() = ...`: an anonymous function with context parameters (function() takes them).
         if (isContextDecl()) { contextDecl(); if (!isId("fun")) fail("expected an anonymous function after 'context(...)'") }
-        val label = if (peek().k == K.ID && t[p + 1].k == K.OP && t[p + 1].s == "@" && t[p + 2].k == K.ID && t[p + 2].s == "fun") ident().also { next() } else null
+        val label = if (peek().k == K.ID && t[p + 1].k == K.OP && t[p + 1].s == "@" && t[p + 2].k == K.ID && t[p + 2].s == "fun" || labeledLambda()) ident().also { next() } else null
         if (isOp("::")) {
             // `::name`: a reference without receiver (NullL stands for "none").
             val l = next().line
             if (isId("class")) fail("class literals are not supported")
-            return UnE(UnOp.REF, NullL(), ident(), line = l)
+            val n = ident()
+            // `println` and `print` are built in and take any value: the lambda `{ println(it) }`, typed by its use.
+            if (n == "println" || n == "print") return LambdaE(Block(listOf(ExprS(CallE(NameE(n, line = l), emptyList(), listOf(NameE("it", line = l)), null, line = l), line = l))), line = l)
+            return UnE(UnOp.REF, NullL(), n, line = l)
         }
         val tk = next()
         val e: E = when (tk.k) {
@@ -3057,7 +3281,7 @@ class Parser(toks: List<Tok>) {
                     } ?: explicitTypeArgs()?.let { ta ->
                         // `f<T>(args) { lambda }` or `f<T> { lambda }`
                         val a = if (isOp("(")) args() else emptyList()
-                        val lam = if (!noBraceCall && t[p].k == K.OP && t[p].s == "{") block(lambda = true) else null
+                        val lam = trailingLambda()
                         // Constructor through a generic type alias: `ST<Int>(...)` -> the aliased class with substituted arguments.
                         val al = genericAliases[tk.s]?.takeIf { it.first.size == ta.size }?.let { (tps, rhs) -> Subst(tps.zip(ta).toMap()).ty(rhs) }
                         if (al != null) CallE(NameE(al.name, line = tk.line), al.args, a, lam)

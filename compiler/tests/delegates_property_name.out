@@ -1,0 +1,23 @@
+provide b
+a=1
+set a
+a=2
+b=p
+top=t
+kt
+loc=l
+localhost:81 true
+Key missing is missing in the map.
+{hits=2, total=20}
+22
+8081
+2
+name: none -> Ann
+name: Ann -> Bob
+Bob
+5
+Property id should be initialized before get.
+7
+SHOUT
+box: 5 -> 6
+6

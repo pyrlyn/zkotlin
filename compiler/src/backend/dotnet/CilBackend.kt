@@ -1061,6 +1061,18 @@ class CilBackend(private val ir: String, private val exports: Set<String>? = nul
                     fp(i.ops.single().t, i); load(i.ops.single(), i)
                     emit("conv_${fp(i.ty, i)}"); save(i)
                 }
+                // List and map slots hold a floating-point number by its bits.
+                "bitcast" -> {
+                    val src = i.ops.single().t
+                    val op = when {
+                        src === DoubleT && same(i.ty, IntT(64)) -> "membitsofr8"
+                        src === FloatT && same(i.ty, IntT(32)) -> "membitsofr4"
+                        i.ty === DoubleT && same(src, IntT(64)) -> "memr8ofbits"
+                        i.ty === FloatT && same(src, IntT(32)) -> "memr4ofbits"
+                        else -> err(i, "unsupported instruction 'bitcast'")
+                    }
+                    load(i.ops.single(), i); mem(op); save(i)
+                }
                 "icmp" -> {
                     if (i.ops.any { it.t === PtrT }) {
                         if (i.ops.any { it.t !== PtrT } || i.pred !in listOf("eq", "ne"))

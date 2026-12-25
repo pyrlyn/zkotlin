@@ -10,9 +10,8 @@ late
 true
 1
 closed by cause
-1
 failed producer
 1
 stopped
-Channel was cancelled
+ProducerCoroutine was cancelled
 consumer
