@@ -6,7 +6,7 @@ package zkotlin
  * (constructor/function argument, VarS initializer, assigned value, return value) and are not
  * under a branch, loop or lambda, i.e. they are evaluated exactly once whenever the statement runs.
  */
-class Use(val node: NameE, val movable: Boolean)
+class Use(val node: NameE, val movable: Boolean, val recvCall: Boolean = false)
 
 object Uses {
     fun ofStmt(s: S): List<Use> { val out = ArrayList<Use>(); stmt(s, true, out); return out }
@@ -39,7 +39,7 @@ object Uses {
             is CallE -> {
                 expr(e.callee, straight, false, out)
                 // `r.f(x)` may invoke a local of function type with receiver (`val f: R.(X) -> Y`): a (borrowing) use of `f`.
-                (e.callee as? MemberE)?.let { m -> if (!m.safe) out.add(Use(recvCallName.getOrPut(e) { NameE(m.n, line = e.line) }, false)) }
+                (e.callee as? MemberE)?.let { m -> if (!m.safe) out.add(Use(recvCallName.getOrPut(e) { NameE(m.n, line = e.line) }, false, recvCall = true)) }
                 for (a in e.args) expr(a, straight, true, out)
                 e.lambda?.let { block(it, out) }
             }

@@ -808,6 +808,11 @@ open class CoroutineScope {
         return d
     }
     fun cancelChildren() { for (c in children) c.cancel() }
+    // The scope of a coroutine is cancelled with it; a nested one (coroutineScope, withContext) ends alone, by throwing.
+    fun cancel() {
+        val o = owner
+        if (o != null && o.scope === this) o.cancel() else fail(CancellationException("Scope was cancelled"))
+    }
     suspend fun joinChildren() {
         var i = 0
         while (i < children.size) { children[i].join(); i++ }
@@ -1495,7 +1500,7 @@ fun <R, T> (suspend R.() -> T).createCoroutine(receiver: R, completion: Continua
 }
 """
 
-/** Flow operators beyond the core ones above, and `StateFlow`: only for programs that import `kotlinx.coroutines.flow`. */
+/** Flow operators beyond the core ones above, `SharedFlow` and `StateFlow`: only for programs that import `kotlinx.coroutines.flow`. */
 val FLOW_USE = Regex("""\bkotlinx\.coroutines\.flow\b""")
 val KOTLINX_FLOW = """
 suspend fun Job.cancelAndJoin() { cancel(); join() }
@@ -1578,27 +1583,234 @@ suspend fun <T> Flow<T>.single(): T {
     if (r.size == 0) throw NoSuchElementException("Flow is empty")
     return r[0]
 }
-// ---- StateFlow: a value and the collectors waiting for another one ----
-class KxState<T>(var value: T) {
-    val waiting = ArrayList<Job>()
-    fun put(x: T) { if (x != value) { value = x; KxSched.wakeAll(waiting) } }
-    // A slow collector sees the latest value only, and never the same one twice in a row.
-    suspend fun follow(out: FlowCollector<T>) {
-        val seen = ArrayList<T>()
-        val me = KxSched.me()
-        while (true) {
-            val x = value
-            if (seen.size == 0) { seen.add(x); out.emit(x) }
-            else if (seen[0] != x) { seen[0] = x; out.emit(x) }
-            else { waiting.add(me); try { kxSuspend() } finally { kxForget(waiting, me) } }
+fun <A, B, R> combine(flow: Flow<A>, flow2: Flow<B>, transform: suspend (A, B) -> R): Flow<R> = flow.combine(flow2, transform)
+fun <A, B, C, R> combine(flow: Flow<A>, flow2: Flow<B>, flow3: Flow<C>, transform: suspend (A, B, C) -> R): Flow<R> =
+    flow.combine(flow2) { a, b -> KxBoth<A, B>(a, b) }.combine(flow3) { p, c -> transform(p.a, p.b, c) }
+class KxBoth<A, B>(val a: A, val b: B)
+// Emits an element once the flow was quiet for the timeout; the last element does not wait when the flow ends.
+fun <T> Flow<T>.debounce(timeoutMillis: Long): Flow<T> {
+    if (timeoutMillis < 0L) throw IllegalArgumentException("Debounce timeout should not be negative")
+    return kxDebounce { timeoutMillis }
+}
+fun <T> Flow<T>.kxp_debounce(timeoutMillis: (T) -> Long): Flow<T> = kxDebounce { x ->
+    val ms = timeoutMillis(x)
+    if (ms < 0L) throw IllegalArgumentException("Debounce timeout should not be negative")
+    ms
+}
+fun <T> Flow<T>.kxDebounce(timeout: (T) -> Long): Flow<T> {
+    val src = this
+    return Flow<T> { out ->
+        coroutineScope {
+            val values = produce<T> { src.collect { send(it) } }
+            val last = ArrayList<T>()
+            var open = true
+            while (open) {
+                val ms = if (last.size > 0) timeout(last[0]) else 0L
+                if (last.size > 0 && ms == 0L) out.emit(last.removeAt(0))
+                select<Unit> {
+                    if (last.size > 0) onTimeout(ms) { out.emit(last.removeAt(0)) }
+                    values.onReceiveCatching { r ->
+                        if (r.isSuccess) { last.clear(); last.add(r.getOrThrow()) }
+                        else {
+                            val c = r.exceptionOrNull()
+                            if (c != null) throw c
+                            if (last.size > 0) out.emit(last.removeAt(0))
+                            open = false
+                        }
+                    }
+                }
+            }
         }
     }
 }
-open class StateFlow<T>(val kxState: KxState<T>) : Flow<T>({ out: FlowCollector<T> -> kxState.follow(out) }) { open val value: T get() = kxState.value }
+// Emits the latest element of every period that brought one; what came after the last tick is lost, as in kotlinx.coroutines.
+fun <T> Flow<T>.sample(periodMillis: Long): Flow<T> {
+    if (periodMillis <= 0L) throw IllegalArgumentException("Sample period should be positive")
+    val src = this
+    return Flow<T> { out ->
+        coroutineScope {
+            val values = produce<T>(capacity = -1) { src.collect { send(it) } }
+            val ticks = produce<Int> { while (true) { delay(periodMillis); send(0) } }
+            val last = ArrayList<T>()
+            var open = true
+            while (open) {
+                select<Unit> {
+                    values.onReceiveCatching { r ->
+                        if (r.isSuccess) { last.clear(); last.add(r.getOrThrow()) }
+                        else {
+                            val c = r.exceptionOrNull()
+                            if (c != null) throw c
+                            ticks.cancel()
+                            open = false
+                        }
+                    }
+                    ticks.onReceive { if (last.size > 0) out.emit(last.removeAt(0)) }
+                }
+            }
+        }
+    }
+}
+// ---- SharedFlow: a log of elements, and for each collector the index of the one it takes next ----
+enum class BufferOverflow { SUSPEND, DROP_OLDEST, DROP_LATEST }
+// emitter: the coroutine whose emit() waits until there is room for the element (null: the element is in the buffer).
+class KxShared<T>(val value: T, var emitter: Job?)
+class KxSubscriber(val job: Job, var next: Long) { var waits = false }
+class KxSharedLog<T>(val replay: Int, val capacity: Int, val overflow: BufferOverflow) {
+    // The elements from index head on: first the buffered ones, up to end, then those of waiting emitters.
+    val log = ArrayList<KxShared<T>>()
+    var head = 0L
+    var end = 0L
+    // Where a new collector starts.
+    var replayFrom = 0L
+    val subscribers = ArrayList<KxSubscriber>()
+    val count = KxState<Int>(0)
+    private fun slowest(): Long {
+        var m = -1L
+        for (s in subscribers) if (m < 0L || s.next < m) m = s.next
+        return m
+    }
+    private fun canTake(s: KxSubscriber): Boolean = s.next < end || (capacity == 0 && s.next == end && head + log.size > end)
+    // Brings the log up to date after an emission or a step of a collector: takes in the elements of waiting emitters
+    // there is room for, drops what nobody will read, and resumes the coroutines this concerns.
+    private fun settle() {
+        while (head + log.size > end) {
+            val low = slowest()
+            // Without a buffer an emitter waits until every collector took its element.
+            if (low >= 0L && low <= end && end - low >= capacity) break
+            val x = log[(end - head).toInt()]
+            val e = x.emitter
+            x.emitter = null
+            end++
+            if (e != null) KxSched.wake(e)
+        }
+        if (end - replay > replayFrom) replayFrom = end - replay
+        val low = slowest()
+        val keep = if (low >= 0L && low < replayFrom) low else replayFrom
+        while (head < keep && log.size > 0) { log.removeAt(0); head++ }
+        for (s in subscribers) if (s.waits && canTake(s)) { s.waits = false; KxSched.wake(s.job) }
+    }
+    fun offer(x: T): Boolean {
+        val low = slowest()
+        if (low >= 0L && end - low >= capacity) {
+            if (overflow == BufferOverflow.SUSPEND) return false
+            if (overflow == BufferOverflow.DROP_LATEST) return true
+            for (s in subscribers) if (s.next <= end - capacity) s.next = end - capacity + 1
+        }
+        log.add(KxShared<T>(x, null))
+        end++
+        settle()
+        return true
+    }
+    suspend fun put(x: T) {
+        if (offer(x)) return
+        val item = KxShared<T>(x, KxSched.me())
+        log.add(item)
+        settle()
+        try { while (item.emitter != null) kxSuspend() }
+        finally { if (item.emitter != null) withdraw(item) }
+    }
+    // The emitter was cancelled: collectors that did not take its element yet do not get it.
+    private fun withdraw(item: KxShared<T>) {
+        var i = 0
+        while (log[i] !== item) i++
+        log.removeAt(i)
+        for (s in subscribers) if (s.next > head + i) s.next--
+        settle()
+    }
+    suspend fun follow(out: FlowCollector<T>, subscribed: suspend (FlowCollector<T>) -> Unit) {
+        val me = KxSched.me()
+        val s = KxSubscriber(me, replayFrom)
+        subscribers.add(s)
+        count.put(subscribers.size)
+        try {
+            subscribed(out)
+            while (true) {
+                while (!canTake(s)) { s.waits = true; kxSuspend() }
+                if (me.cancelling()) throw CancellationException("Job was cancelled")
+                val x = log[(s.next - head).toInt()].value
+                s.next++
+                settle()
+                out.emit(x)
+            }
+        } finally {
+            var i = subscribers.size - 1
+            while (i >= 0) { if (subscribers[i] === s) subscribers.removeAt(i); i-- }
+            count.put(subscribers.size)
+            settle()
+        }
+    }
+    fun cache(): List<T> { val r = ArrayList<T>(); var i = replayFrom; while (i < end) { r.add(log[(i - head).toInt()].value); i++ }; return r }
+    fun forget() { replayFrom = end; settle() }
+}
+abstract class SharedFlow<T>(run: suspend (FlowCollector<T>) -> Unit) : Flow<T>(run) {
+    abstract val replayCache: List<T>
+    // Collects like the flow itself, with an action between the subscription and the first element.
+    abstract suspend fun kxFollow(out: FlowCollector<T>, subscribed: suspend (FlowCollector<T>) -> Unit)
+}
+class KxSubscribing<T>(val src: SharedFlow<T>, val action: suspend (FlowCollector<T>) -> Unit) : SharedFlow<T>({ out: FlowCollector<T> -> src.kxFollow(out, action) }) {
+    override val replayCache: List<T> get() = src.replayCache
+    override suspend fun kxFollow(out: FlowCollector<T>, subscribed: suspend (FlowCollector<T>) -> Unit) { src.kxFollow(out) { subscribed(it); action(it) } }
+}
+fun <T> SharedFlow<T>.onSubscription(action: suspend FlowCollector<T>.() -> Unit): SharedFlow<T> = KxSubscribing<T>(this) { out -> action(out) }
+open class KxSharedFlow<T>(val kxLog: KxSharedLog<T>) : SharedFlow<T>({ out: FlowCollector<T> -> kxLog.follow(out) { } }) {
+    override val replayCache: List<T> get() = kxLog.cache()
+    override suspend fun kxFollow(out: FlowCollector<T>, subscribed: suspend (FlowCollector<T>) -> Unit) { kxLog.follow(out, subscribed) }
+}
+fun <T> kxSharedLog(replay: Int, extra: Int, overflow: BufferOverflow): KxSharedLog<T> {
+    if (replay < 0) throw IllegalArgumentException("replay cannot be negative, but was " + replay)
+    if (extra < 0) throw IllegalArgumentException("extraBufferCapacity cannot be negative, but was " + extra)
+    if (replay == 0 && extra == 0 && overflow != BufferOverflow.SUSPEND) throw IllegalArgumentException("replay or extraBufferCapacity must be positive with non-default onBufferOverflow strategy " + overflow)
+    val total = replay + extra
+    return KxSharedLog<T>(replay, if (total < 0) 2147483647 else total, overflow)
+}
+class MutableSharedFlow<T>(replay: Int = 0, extraBufferCapacity: Int = 0, onBufferOverflow: BufferOverflow = BufferOverflow.SUSPEND) : KxSharedFlow<T>(kxSharedLog<T>(replay, extraBufferCapacity, onBufferOverflow)) {
+    val subscriptionCount: StateFlow<Int> get() = StateFlow<Int>(kxLog.count)
+    suspend fun emit(value: T) { kxLog.put(value) }
+    fun tryEmit(value: T): Boolean = kxLog.offer(value)
+    fun resetReplayCache() { kxLog.forget() }
+    fun asSharedFlow(): SharedFlow<T> = this
+}
+// ---- StateFlow: a value and the collectors waiting for another one ----
+class KxState<T>(var value: T) {
+    val waiting = ArrayList<Job>()
+    // The number of collectors, for those who ask for it: itself a state, so made on demand.
+    var collectors = 0
+    var count: KxState<Int>? = null
+    fun put(x: T) { if (x != value) { value = x; KxSched.wakeAll(waiting) } }
+    private fun add(n: Int) { collectors += n; val c = count; if (c != null) c.put(collectors) }
+    fun counted(): KxState<Int> {
+        val c = count
+        if (c != null) return c
+        val made = KxState<Int>(collectors)
+        count = made
+        return made
+    }
+    // A slow collector sees the latest value only, and never the same one twice in a row.
+    suspend fun follow(out: FlowCollector<T>, subscribed: suspend (FlowCollector<T>) -> Unit) {
+        val seen = ArrayList<T>()
+        val me = KxSched.me()
+        add(1)
+        try {
+            subscribed(out)
+            while (true) {
+                val x = value
+                if (seen.size == 0) { seen.add(x); out.emit(x) }
+                else if (seen[0] != x) { seen[0] = x; out.emit(x) }
+                else { waiting.add(me); try { kxSuspend() } finally { kxForget(waiting, me) } }
+            }
+        } finally { add(-1) }
+    }
+}
+open class StateFlow<T>(val kxState: KxState<T>) : SharedFlow<T>({ out: FlowCollector<T> -> kxState.follow(out) { } }) {
+    open val value: T get() = kxState.value
+    override val replayCache: List<T> get() { val r = ArrayList<T>(); r.add(kxState.value); return r }
+    override suspend fun kxFollow(out: FlowCollector<T>, subscribed: suspend (FlowCollector<T>) -> Unit) { kxState.follow(out, subscribed) }
+}
 class MutableStateFlow<T>(initial: T) : StateFlow<T>(KxState<T>(initial)) {
     override var value: T
         get() = kxState.value
         set(x) { kxState.put(x) }
+    val subscriptionCount: StateFlow<Int> get() = StateFlow<Int>(kxState.counted())
     fun compareAndSet(expect: T, update: T): Boolean { if (kxState.value != expect) return false; kxState.put(update); return true }
     suspend fun emit(value: T) { kxState.put(value) }
     fun tryEmit(value: T): Boolean { kxState.put(value); return true }
@@ -1606,6 +1818,69 @@ class MutableStateFlow<T>(initial: T) : StateFlow<T>(KxState<T>(initial)) {
     fun updateAndGet(function: (T) -> T): T { kxState.put(function(kxState.value)); return kxState.value }
     fun getAndUpdate(function: (T) -> T): T { val old = kxState.value; kxState.put(function(old)); return old }
     fun asStateFlow(): StateFlow<T> = this
+}
+// ---- shareIn, stateIn: one collector of a cold flow serves many ----
+class SharingStarted(val kind: Int, val stopTimeout: Long, val replayExpiration: Long) {
+    companion object {
+        val Eagerly = SharingStarted(0, 0L, 0L)
+        val Lazily = SharingStarted(1, 0L, 0L)
+        fun WhileSubscribed(stopTimeoutMillis: Long = 0L, replayExpirationMillis: Long = 9223372036854775807L): SharingStarted {
+            if (stopTimeoutMillis < 0L) throw IllegalArgumentException("stopTimeout(" + stopTimeoutMillis + " ms) cannot be negative")
+            if (replayExpirationMillis < 0L) throw IllegalArgumentException("replayExpiration(" + replayExpirationMillis + " ms) cannot be negative")
+            return SharingStarted(2, stopTimeoutMillis, replayExpirationMillis)
+        }
+    }
+}
+// Runs collect while the policy wants it; reset is for the end of the replay expiration.
+suspend fun SharingStarted.kxShare(count: KxState<Int>, collect: suspend () -> Unit, reset: () -> Unit) {
+    val policy = this
+    val subscribers = StateFlow<Int>(count)
+    if (policy.kind == 1) subscribers.filter { it > 0 }.first()
+    if (policy.kind < 2) { collect(); return }
+    coroutineScope {
+        var job: Job? = null
+        var stopping: Job? = null
+        subscribers.map { it > 0 }.dropWhile { !it }.distinctUntilChanged().collectLatest { on ->
+            // A collector that came back within the timeout finds the upstream still running.
+            if (on) {
+                val old = stopping
+                if (old != null) old.join()
+                if (job == null) job = launch { collect() }
+            } else {
+                delay(policy.stopTimeout)
+                val old = job
+                job = null
+                stopping = old
+                if (old != null) old.cancelAndJoin()
+                if (policy.replayExpiration < 9223372036854775807L) { delay(policy.replayExpiration); reset() }
+            }
+        }
+    }
+}
+fun <T> Flow<T>.shareIn(scope: CoroutineScope, started: SharingStarted, replay: Int = 0): SharedFlow<T> {
+    val src = this
+    val shared = MutableSharedFlow<T>(replay, if (replay < 64) 64 - replay else 0)
+    scope.launch { started.kxShare(shared.kxLog.count, { src.collect { shared.emit(it) } }, { shared.resetReplayCache() }) }
+    return shared
+}
+fun <T> Flow<T>.stateIn(scope: CoroutineScope, started: SharingStarted, initialValue: T): StateFlow<T> {
+    val src = this
+    val state = KxState<T>(initialValue)
+    scope.launch { started.kxShare(state.counted(), { src.collect { state.put(it) } }, { state.put(initialValue) }) }
+    return StateFlow<T>(state)
+}
+// Waits for the first element, which is the initial value.
+suspend fun <T> Flow<T>.kxa1_stateIn(scope: CoroutineScope): StateFlow<T> {
+    val src = this
+    val made = ArrayList<KxState<T>>()
+    val ready = Channel<Int>(1)
+    scope.launch {
+        try { src.collect { if (made.size == 0) { made.add(KxState<T>(it)); ready.send(0) } else made[0].put(it) } }
+        catch (e: Throwable) { ready.close(e); throw e }
+        ready.close(NoSuchElementException("Expected at least one element"))
+    }
+    ready.receive()
+    return StateFlow<T>(made[0])
 }
 """
 
