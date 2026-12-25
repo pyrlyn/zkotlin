@@ -1,0 +1,5 @@
+[1]
+x
+(a, [a])
+{k=[2]}
+java.lang.IllegalArgumentException: capacity must be non-negative.
