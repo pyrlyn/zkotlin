@@ -4208,6 +4208,8 @@ class NativeBackend(internal val prog: Program, internal val genericClasses: Map
         }
         val nothingArgs = HashMap<String, HashSet<Ty>>()
         val sameAs = ArrayList<Pair<String, String>>()
+        // Parameters bound by an argument here: `emit(Loading); emit(Data(x))` gives the common supertype of all arguments.
+        val byArgs = HashSet<String>()
         for (c in calls) {
             val n = (c.callee as NameE).n
             val ps = methods[n] ?: continue
@@ -4216,7 +4218,8 @@ class NativeBackend(internal val prog: Program, internal val genericClasses: Map
             cargs.forEachIndexed { i, a ->
                 val pr = subst(ps[i])
                 if (free(pr) && a is LambdaE) { lamInfer(pr, a); return@forEachIndexed }
-                if (!free(pr) || a is LambdaE || a is NamedE) return@forEachIndexed
+                val again = pr.name in byArgs && pr.args.isEmpty()
+                if (!free(pr) && !again || a is LambdaE || a is NamedE) return@forEachIndexed
                 val o = origin(a)
                 // `emit2(get())` with `get(): K1` into a `K2` parameter: K2 is K1 (bound below once K1 is).
                 if (o is CallE && o.callee is NameE && o.args.isEmpty() && o.lambda == null && lookup(o.callee.n) == null && pr.args.isEmpty() && !pr.nullable)
@@ -4226,7 +4229,8 @@ class NativeBackend(internal val prog: Program, internal val genericClasses: Map
                     ?: probeWith(lamParams, o) ?: probeWith(known, o) ?: return@forEachIndexed
                 // `yield(null)` / `yield(throw e)`: `Nothing?` / `Nothing` unless something else binds it (below).
                 if (pr.name in tps && pr.args.isEmpty() && ((t == Ty.RawPtr && o is NullL) || t == Ty.Nothing)) nothingArgs.getOrPut(pr.name) { HashSet() }.add(t)
-                if (t != Ty.Unit && t != Ty.RawPtr && t != Ty.Args) unify(pr, t, tps, env)
+                if (again) { env[pr.name]?.let { old -> if (t != Ty.Nothing) lub(old, t)?.let { env[pr.name] = it } }; return@forEachIndexed }
+                if (t != Ty.Unit && t != Ty.RawPtr && t != Ty.Args) { unify(pr, t, tps, env); if (pr.name in tps && pr.name in env) byArgs.add(pr.name) }
             }
         }
         // `val x: Buildee<TargetType> = this` (also in local functions / classes inside the lambda): a type naming the
