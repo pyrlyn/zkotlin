@@ -4839,7 +4839,7 @@ class NativeBackend(internal val prog: Program, internal val genericClasses: Map
         }
         fun memberParams(t: Ty, name: String, bound: Boolean): Pair<List<TypeRef>, Boolean>? = memberParams0(t, name, bound)
             // An extension `operator fun Double.times(v: V)` does not hide the member that takes a number.
-            ?: exp?.params?.let { if (bound) it else it.drop(1) }?.let { want -> builtinMember(t, name)?.takeIf { (ps, _) -> ps.map { resolve(it) } == want && ps.isNotEmpty() } }
+            ?: exp?.params?.let { if (bound) it else it.drop(1) }?.let { want -> builtinMember(t, name)?.takeIf { (ps, _) -> ps.map { resolve(it) } == want && ps.isNotEmpty() }?.also { if (name == "get") builtinGet = true } }
             ?: extFuns[name]?.filter { it.params.isNotEmpty() && extMatches(t, it.params[0].type, it.typeParams) }?.takeIf { it.isNotEmpty() }?.let { fs ->
                 fun mentions(r: TypeRef, tps: List<String>): Boolean = r.name in tps || r.args.any { mentions(it, tps) }
                 // Kotlin picks between an extension function and an extension property of the same name by scope (a
