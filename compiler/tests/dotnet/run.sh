@@ -359,8 +359,8 @@ if "$nkc" --target dotnet "$tmp/custom.kt" -o "$tmp/custom.dll" >"$tmp/custom.ou
 fi
 test ! -e "$tmp/custom.dll" && test ! -e "$tmp/custom.pdb"
 grep -q 'not supported on the dotnet target' "$tmp/custom.err"
-# Member overloads share a slot by name. Never dispatch to a different
-# Kotlin signature just because both parameters lower to a pointer.
+# An overload in a subclass is not an override: the call through the base type must
+# reach f(String), although the parameters of both functions lower to a pointer.
 cat > "$tmp/class-overload.kt" <<'EOF'
 open class Base { open fun f(s: String) = 1 }
 class Sub : Base() { fun f(s: Sub): Int = 2 }
@@ -374,11 +374,9 @@ fun call(b: I): Int = b.f("a")
 fun main() { println(call(Sub())) }
 EOF
 for fixture in class-overload interface-overload; do
-    if "$nkc" --target dotnet "$tmp/$fixture.kt" -o "$tmp/$fixture.dll" >"$tmp/$fixture.out" 2>"$tmp/$fixture.err"; then
-        echo "$fixture accepted" >&2; exit 1
-    fi
-    test ! -e "$tmp/$fixture.dll" && test ! -e "$tmp/$fixture.runtimeconfig.json" && test ! -e "$tmp/$fixture.pdb"
-    grep -q 'overloads are not supported: Sub.f' "$tmp/$fixture.err"
+    "$nkc" --target dotnet "$tmp/$fixture.kt" -o "$tmp/$fixture.dll"
+    dotnet "$tmp/$fixture.dll" > "$tmp/$fixture.out"
+    test "$(tr -d '\r' < "$tmp/$fixture.out")" = 1 || { echo "$fixture called the wrong overload" >&2; exit 1; }
 done
 # Empty tables during closure discovery must not let incomplete objects reach the CLR.
 cat > "$tmp/missing-interface.kt" <<'EOF'
@@ -404,11 +402,8 @@ cat > "$tmp/missing-key.kt" <<'EOF'
 fun main() { println(mapOf(1 to 2)[9]) }
 EOF
 "$nkc" --target dotnet "$tmp/missing-key.kt" -o "$tmp/missing-key.dll"
-if (ulimit -c 0; dotnet "$tmp/missing-key.dll") >"$tmp/missing-key.out" 2>"$tmp/missing-key.err"; then
-    echo "missing map key returned" >&2; exit 1
-fi
-test ! -s "$tmp/missing-key.out"
-grep -q 'key 9 not in map' "$tmp/missing-key.err"
+dotnet "$tmp/missing-key.dll" >"$tmp/missing-key.out"
+test "$(tr -d '\r' < "$tmp/missing-key.out")" = null
 printf 'external fun unsupportedNative(): Int\nfun main() { println(unsupportedNative()) }\n' > "$tmp/unsupported.kt"
 if "$nkc" --target dotnet "$tmp/unsupported.kt" -o "$tmp/bad.dll" >"$tmp/bad.out" 2>"$tmp/bad.err"; then
     echo "unsupported native call accepted" >&2; exit 1

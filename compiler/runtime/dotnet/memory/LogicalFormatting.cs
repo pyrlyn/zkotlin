@@ -41,6 +41,9 @@ public static class LogicalFormatting
         ulong bits = unchecked((ulong)BitConverter.DoubleToInt64Bits(value));
         bool negative = (bits >> 63) != 0;
         if (double.IsInfinity(value)) return negative ? "-Infinity" : "Infinity";
+        // MIN_VALUE: Kotlin prints the nearer two digits, not the shortest form.
+        if (single && Math.Abs((float)value) == float.Epsilon) return negative ? "-1.4E-45" : "1.4E-45";
+        if (!single && (bits << 1) == 2) return negative ? "-4.9E-324" : "4.9E-324";
         if (value == 0) return negative ? "-0.0" : "0.0";
 
         ulong m;
