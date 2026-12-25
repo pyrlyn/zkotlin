@@ -57,6 +57,7 @@ fun String.trimIndent(): String = replaceIndent("")
 fun String.trimMargin(marginPrefix: String = "|"): String { if (marginPrefix.isBlank()) throw IllegalArgumentException("marginPrefix must be non-blank string."); return kxCutLines { val rest = it.trimStart(); if (rest.startsWith(marginPrefix)) rest.substring(marginPrefix.length) else it } }
 fun String.prependIndent(indent: String = "    "): String { val r = ArrayList<String>(); for (x in lines()) r.add(if (!x.isBlank()) indent + x else if (x.length < indent.length) indent else x); return r.joinToString("\n") }
 fun String.toByteArray(): ByteArray = this.encodeToByteArray()
+fun String.kxFrom_startsWith(prefix: String, startIndex: Int, ignoreCase: Boolean = false): Boolean = if (startIndex < 0 || startIndex > length) false else if (ignoreCase) this.substring(startIndex).lowercase().startsWith(prefix.lowercase()) else kxMatchAt(prefix, startIndex)
 fun String.kxRange_substring(range: IntRange): String = substring(range.first, range.last + 1)
 fun String.kxRange_slice(range: IntRange): String = if (range.isEmpty()) "" else substring(range.first, range.last + 1)
 fun String.kxRange_removeRange(range: IntRange): String = kxReplaceRange(range.first, range.last + 1, "")
@@ -85,7 +86,7 @@ operator fun ${t}Array.plus(element: $t): ${t}Array { val n = size; val a = this
 fun ${t}Array.kxAll_plus(elements: ${t}Array): ${t}Array { val n = size; val a = this; return ${t}Array(n + elements.size) { if (it < n) a[it] else elements[it - n] } }
 """
 
-private fun declaredName(line: String): String = line.replace(Regex("kx(Range|p|All)_"), "").substringBefore('(').takeLastWhile { it.isLetterOrDigit() || it == '_' }
+private fun declaredName(line: String): String = line.replace(Regex("kx(Range|From|p|All)_"), "").substringBefore('(').takeLastWhile { it.isLetterOrDigit() || it == '_' }
 
 private val MORE_FUNS_BY_NAME: Map<String, List<String>> = MORE_FUNS.lines().filter { it.isNotEmpty() }.groupBy { declaredName(it) }
 
