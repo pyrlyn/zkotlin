@@ -3498,6 +3498,10 @@ class Parser(toks: List<Tok>) {
                         else CallE(NameE(tk.s, line = tk.line), ta, a, lam)
                     } ?: genericAliases[tk.s]?.takeIf { (tps, rhs) -> t[p].k == K.OP && t[p].s == "(" && rhs.args.map { it.name } == tps && rhs.args.none { it.args.isNotEmpty() || it.nullable } }
                         ?.let { NameE(it.second.name) }
+                    // `typealias Row = DoubleArray`: `Row(2) { ... }` calls its constructor, `Row.x` is about its companion.
+                    ?: aliases[tk.s]?.takeIf { !it.name.startsWith("\$") && t[p].k == K.OP && t[p].s in ALIAS_USE }?.let { al ->
+                        if (al.args.isEmpty() || !isOp("(")) NameE(al.name) else CallE(NameE(al.name, line = tk.line), al.args, args(), trailingLambda())
+                    }
                     ?: NameE(tk.s)
                 }
             }
@@ -3513,6 +3517,9 @@ class Parser(toks: List<Tok>) {
         if (e.line == 0) e.line = tk.line
         return e
     }
+
+    /** What follows the name of a type alias that stands for a class in an expression. */
+    private val ALIAS_USE = setOf("(", ".")
 
     /** `f<Int, String>(...)`: speculatively parses explicit type arguments before a call; backtracks otherwise. */
     private fun explicitTypeArgs(after: Set<String> = CALL_AFTER_TYPE_ARGS): List<TypeRef>? {

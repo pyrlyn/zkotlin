@@ -280,7 +280,7 @@ private val UNSIGNED_USE = Regex("""\bU(Int|Long)\b|\d[uU]""")
 private val RANGE_USE = Regex("""\.\.|\brangeTo\b|\buntil\b|\bdownTo\b|\bstep\b|Range\b|Progression\b""")
 
 // A class extending a standard exception (`class E : Throwable("m")`) needs the prelude classes too.
-private val EXC_USE = Regex("""\btry\b|\bassertFails|[:<,]\s*(Throwable|Exception|Error)\b|:\s*(Throwable|Exception|Error|[A-Z]\w*(Exception|Error))\s*\(""")
+private val EXC_USE = Regex("""\btry\b|\bassertFails|[:<,]\s*(Throwable|Exception|Error)\b|:\s*(Throwable|Exception|Error|[A-Z]\w*(Exception|Error))\s*\(|[=(,>{]\s*(Throwable|[A-Z]\w*(Exception|Error))\b""")
 
 /**
  * Merges the prelude into [p] when the source may use it. Exception classes are included for programs with

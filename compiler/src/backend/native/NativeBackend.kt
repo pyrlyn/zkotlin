@@ -2466,7 +2466,7 @@ class NativeBackend(internal val prog: Program, internal val genericClasses: Map
     internal fun sealedExhaustive(e: WhenE, subj: Val?): Boolean {
         val tn = when (val t = subj?.t) { is Ty.Cls -> t.name; is Ty.Iface -> t.name; else -> return false }
         if (e.branches.any { it.conds == null } || classDecls[tn]?.enumEntries?.isNotEmpty() == true) return false
-        val conds = e.branches.flatMap { it.conds!! }.filter { guardOf(it) == null }
+        val conds = e.branches.flatMap { it.conds!! }.filter { guardOf(it) == null && it !is NullL }
         val covered = conds.map { when {
             it is IsE && !it.neg && isSubjCond(it) -> inferTypeArgs(it.type, subj.t).let { t -> if (t.args.isEmpty()) t.name else (resolveOrNull(t) as? Ty.Cls)?.name ?: (resolveOrNull(t) as? Ty.Iface)?.name ?: return false }
             it is NameE && it.n in classes && isTopGetter(it) -> it.n
@@ -2488,7 +2488,7 @@ class NativeBackend(internal val prog: Program, internal val genericClasses: Map
         // A subject of enum type whose branches name every entry is exhaustive: the last branch acts as `else`.
         val entries = (subj?.t as? Ty.Cls)?.let { t -> classDecls[t.name]?.enumEntries?.map { "${t.name}$${it.first}" } }
         val covered = e.branches.none { it.conds == null } && (entries != null && e.branches.flatMap { b -> b.conds!!.map { (it as? NameE)?.n } }.containsAll(entries) ||
-            subj?.t == Ty.I1 && e.branches.flatMap { b -> b.conds!!.map { (it as? BoolL)?.v } }.containsAll(listOf(true, false)))
+            (subj?.t == Ty.I1 || subj?.t == Ty.NBox(Ty.I1) && e.branches.any { b -> b.conds!!.any { it is NullL } }) && e.branches.flatMap { b -> b.conds!!.map { (it as? BoolL)?.v } }.containsAll(listOf(true, false)))
         val exhaustive = covered && guardOf(e.branches.last().conds?.singleOrNull()) == null
         // Sealed hierarchies keep every `is` test (for the smart casts); falling through all of them cannot happen.
         val sealedEx = !exhaustive && (covered || sealedExhaustive(e, subj))
@@ -3812,8 +3812,11 @@ class NativeBackend(internal val prog: Program, internal val genericClasses: Map
                 fun expectedArg(pt: TypeRef): Ty? = if (cd.typeParams.any { it !in one }) null else probe { val sv = tenv; tenv = sv + one; try { resolve(pt) } finally { tenv = sv } }
                 // Lambdas last: `Box(5) { it + 1 }` takes the lambda's parameter types from the other arguments.
                 val tys = arrayOfNulls<Ty>(all.size)
-                for (i in all.indices.sortedBy { all[it] is LambdaE }) {
+                for (i in all.indices.sortedBy { if (all[it] is LambdaE) 2 else if (all[it] is NullL) 1 else 0 }) {
                     val (pt, a) = given[i]
+                    // `Node(null, 3)`: null says only that a `T` is nullable.
+                    env[pt.name]?.takeIf { a is NullL }?.let { t -> tys[i] = Ty.RawPtr; if (!pt.nullable && canBox(t)) env[pt.name] = Ty.NBox(t) }
+                    if (tys[i] != null) continue
                     // `Pair(1, emptyList())`: an argument without a type of its own has the expected one.
                     tys[i] = if (a is LambdaE) lambdaFor(a, pt, cd.typeParams, env).t else expectedArg(pt)?.let { probeType(a) ?: it } ?: genExpr(a).t
                     unify(pt, tys[i]!!, cd.typeParams, env)
