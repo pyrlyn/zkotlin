@@ -36,6 +36,9 @@ fun compileGenerics(p00: Program): String {
     val origin = HashMap<String, Pair<String, List<TypeRef>>>()
     val genericIfaces = p0.ifaces.filter { it.typeParams.isNotEmpty() }.associateBy { it.name }
     val ifaceInst = LinkedHashMap<String, InterfaceD>()
+    /** `C<Nothing>`: members of type `Nothing` hold no value; typed `Nothing?` (a null pointer) in the instance. */
+    fun instance(cd: ClassD, args: List<TypeRef>, name: String): ClassD =
+        Subst(cd.typeParams.zip(args.map { if (it.name == "Nothing" && !it.nullable && it.args.isEmpty()) TypeRef("Nothing", emptyList(), true) else it }).toMap()).cls(cd, name)
     /** Generic supertype `I<Int>` -> its instance name, instantiating it if needed. */
     fun ensure(n: String, args0: List<TypeRef>): String {
         // Nested generics (`I<Box<String>>`) use their instance name, as the backend spells them (`I$Box$String`).
@@ -47,7 +50,7 @@ fun compileGenerics(p00: Program): String {
         }
         val args = args0.map { flat(it) }
         val m = mangle(n, args)
-        generic[n]?.let { cd -> if (m !in inst) { origin[m] = n to args; inst[m] = Subst(cd.typeParams.zip(args).toMap()).cls(cd, m) } }
+        generic[n]?.let { cd -> if (m !in inst) { origin[m] = n to args; inst[m] = instance(cd, args, m) } }
         genericIfaces[n]?.let { d -> if (m !in ifaceInst) {
             origin[m] = n to args
             val sub = Subst(d.typeParams.zip(args).toMap())
@@ -87,9 +90,7 @@ fun compileGenerics(p00: Program): String {
                 if (inst.size >= 1000) throw CompileError("too many generic class instances (recursive generic type?)")
                 val cd = generic.getValue(x.name)
                 origin[m] = x.name to x.args
-                // `C<Nothing>`: members of type `Nothing` hold no value; typed `Nothing?` (a null pointer) in the instance.
-                val args = x.args.map { if (it.name == "Nothing" && !it.nullable && it.args.isEmpty()) TypeRef("Nothing", emptyList(), true) else it }
-                inst[m] = Subst(cd.typeParams.zip(args).toMap()).cls(cd, m)
+                inst[m] = instance(cd, x.args, m)
             }
             is NonLocalReturn -> {}
             is SuspendingLambda -> x.cls?.let { extraClasses.remove(it) }
@@ -436,3 +437,48 @@ open class Subst(val env: Map<String, TypeRef>, open val rw: ((E) -> E?)? = null
 
 /** Type names whose nullable form is boxed (a cast to them stays non-null in generic instances). */
 private val VALUE_TYPE_NAMES = setOf("Int", "Long", "Short", "Byte", "Double", "Float", "Boolean", "Char", "UInt", "ULong", "UShort", "UByte", "Unit", "Any", "Nothing")
+
+/**
+ * Instances of generic types with an argument `Nothing` (`Res<Nothing>`) -> the other instances they can stand for
+ * (`Res<Int>`), as an `out T` allows: no value of type `T` can come out of them. Objects of both are laid out alike as far
+ * as they can exist, so they are used as they are, unless a method takes a `T`: its parameter differs.
+ */
+internal fun NativeBackend.nothingInstances(): Map<String, List<String>> {
+    fun nothing(t: TypeRef) = t.name == "Nothing" && !t.nullable
+    val res = HashMap<String, List<String>>()
+    for ((n, o) in instOrigin) {
+        if (o.second.none(::nothing) || n !in classes && n !in ifaces) continue
+        val tps = genericClasses[o.first]?.typeParams ?: genericIfaces[o.first]?.typeParams ?: continue
+        val methods = genericClasses[o.first]?.methods ?: genericIfaces.getValue(o.first).methods
+        val free = tps.filterIndexed { i, _ -> nothing(o.second[i]) }
+        if (methods.any { m -> m.typeParams.isEmpty() && m.params.any { it.type.name in free } }) continue
+        res[n] = instOrigin.filter { (m, x) -> m != n && x.first == o.first && (m in classes || m in ifaces) &&
+            o.second.indices.all { i -> nothing(o.second[i]) || o.second[i].toString() == x.second[i].toString() } }.keys.sorted()
+    }
+    return res
+}
+
+/** Supertypes of [c] that it has only because its declared ones have an argument `Nothing` ([nothingInstances]). */
+internal fun NativeBackend.nothingSupers(c: ClassInfo): Set<String> =
+    if (nothingInstances.isEmpty()) emptySet() else (c.supers + c.ancestors + c.name).flatMap { nothingInstances[it].orEmpty() }.toSet()
+
+/** `is Ok` for `is Ok<Int>`: the arguments of the generic type [t] that follow from the static type [from] of the value. */
+internal fun NativeBackend.inferTypeArgs(t: TypeRef, from: Ty?): TypeRef {
+    if (t.args.isNotEmpty() || t.name in tenv) return t
+    val tps = genericClasses[t.name]?.typeParams ?: genericIfaces[t.name]?.typeParams ?: return t
+    val (base, args) = instOrigin[(from as? Ty.Cls)?.name ?: (from as? Ty.Iface)?.name ?: return t] ?: return t
+    fun find(x: TypeRef): TypeRef? {
+        if (x.name == base) return x
+        val own = genericClasses[x.name]?.typeParams ?: genericIfaces[x.name]?.typeParams ?: return null
+        val sub = Subst(own.zip(x.args).toMap())
+        val supers = genericClasses[x.name]?.superTypeArgs ?: IfaceSuperArgs.map[x.name].orEmpty()
+        return supers.firstNotNullOfOrNull { (n, a) -> find(TypeRef(n, a.map { sub.ty(it) }, false)) }
+    }
+    val sup = find(TypeRef(t.name, tps.map { TypeRef(it, emptyList(), false) }, false)) ?: return t
+    val env = HashMap<String, TypeRef>()
+    fun bind(p: TypeRef, a: TypeRef) {
+        if (p.name in tps && p.args.isEmpty()) { if (p.name !in env) env[p.name] = a } else if (p.args.size == a.args.size) p.args.forEachIndexed { i, x -> bind(x, a.args[i]) }
+    }
+    sup.args.forEachIndexed { i, p -> bind(p, args[i]) }
+    return if (tps.all { it in env }) TypeRef(t.name, tps.map { env.getValue(it) }, t.nullable) else t
+}

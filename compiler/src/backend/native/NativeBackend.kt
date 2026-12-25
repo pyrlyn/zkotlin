@@ -268,8 +268,8 @@ class NativeBackend(internal val prog: Program, internal val genericClasses: Map
     internal fun anyCall(fn: String, vs: List<Val>): Val =
         withTemps(vs) { xs -> genNamedCall(fn, CallE(NameE(fn, line = line), emptyList(), xs, null, line = line)) }
 
-    /** May a method with the signature [sub] override [sup]? The result may be a subtype: references are passed alike. */
-    private fun mayOverride(sub: FunSig, sup: FunSig): Boolean = sub.params == sup.params && elemUpcast(sub.ret, sup.ret)
+    /** May a method with the signature [sub] override [sup]? The result may be a subtype (references are passed alike) or `Nothing`: no result. */
+    private fun mayOverride(sub: FunSig, sup: FunSig): Boolean = sub.params == sup.params && (sub.ret == Ty.Nothing || elemUpcast(sub.ret, sup.ret))
 
     internal fun coerce(v: Val, t: Ty): Val {
         if (v.t == t) return v
@@ -460,7 +460,7 @@ class NativeBackend(internal val prog: Program, internal val genericClasses: Map
             val methods = HashMap(bi?.methods ?: emptyMap()); val impl = HashMap(bi?.impl ?: emptyMap())
             for (m in c.methods) { methods[m.name] = m; if (m.body != null || m.exprBody != null) impl[m.name] = c.name else impl.remove(m.name) }
             classes[c.name] = ClassInfo(c.name, fields, (supers + (bi?.supers ?: emptyList())).distinct(), methods,
-                if (bi != null) listOf(bi.name) + bi.ancestors else emptyList(), impl)
+                ((if (bi != null) listOf(bi.name) + bi.ancestors else emptyList()) + nothingInstances[c.name].orEmpty()).distinct(), impl)
         }
         for (c in classes.values) for (a in c.ancestors) poly.add(a)
         // Classes with abstract methods dispatch virtually even before a subclass is known (the subclass of a generic
@@ -616,9 +616,11 @@ class NativeBackend(internal val prog: Program, internal val genericClasses: Map
     internal fun computeBridges() {
         for (c in classes.values) for ((m, impl) in c.impl) {
             val ms = methodSigs["$impl.$m"] ?: continue
-            for (a in c.ancestors) methodSigs["$a.$m"]?.let { sup -> if (reprDiffers(sup.ret, ms.ret))
+            if (ms.ret == Ty.Nothing) continue  // it never returns a value to convert
+            val widened = nothingSupers(c)
+            for (a in c.ancestors) if (a !in widened) methodSigs["$a.$m"]?.let { sup -> if (reprDiffers(sup.ret, ms.ret))
                 fail("override ${c.name}.$m returns ${ms.ret} where ${sup.ret} is expected (bridges between classes are not supported)") }
-            val isups = c.supers.mapNotNull { ifaces[it]?.methods?.get(m) }
+            val isups = c.supers.filter { it !in widened }.mapNotNull { ifaces[it]?.methods?.get(m) }
             // An inferred base signature may have been missing when we visited the subclass.
             // The CLR dispatch table has one slot per name, even for unrelated pointer types.
             if (compilationContext.clrObjects && (isups.any { it.params != ms.params } ||
@@ -1007,6 +1009,8 @@ class NativeBackend(internal val prog: Program, internal val genericClasses: Map
     internal val keepsThis = HashMap<String, Boolean>()
     var stackObjects = 0; var reuseSites = 0
 
+    /** See [nothingInstances]; names of [classes] and [ifaces] are complete before the first use. */
+    internal val nothingInstances: Map<String, List<String>> by lazy { nothingInstances() }
     internal val classDecls by lazy { prog.classes.associateBy { it.name } }
 
     internal fun beginBody(cls: ClassInfo?, ret: Ty) {
@@ -2303,9 +2307,9 @@ class NativeBackend(internal val prog: Program, internal val genericClasses: Map
         if (exhaustive && typed.any { it.first.t != t }) commonIface(typed.map { it.first.t })?.let { t = it }
         if (exhaustive && res.size > 1 && res.none { it.first.v == "null" } && res.any { it.first.t != t } && "Any" in ifaces &&
             res.all { (v, _) -> v.t is Ty.Cls || v.t is Ty.Iface || (v.t !is Ty.NBox && anyBoxName(v.t) != null) } &&
-            !res.all { (v, _) -> (t is Ty.Iface || t is Ty.Cls) && (v.t == t || v.t is Ty.Cls) }) return mergeAsAny(res)
+            !res.all { (v, _) -> (t is Ty.Iface || t is Ty.Cls) && fits(v.t, t) }) return mergeAsAny(res)
         val mixed = exhaustive && "Any" !in ifaces && typed.none { it.first.t.llvm == "void" || it.first.t == Ty.UnitV } && typed.any { it.first.t != t }
-        if (!exhaustive || t == Ty.Unit || res.any { it.first.t != t && !(it.first.v == "null" && t.llvm == "ptr") && !((t is Ty.Iface || t is Ty.Cls) && it.first.t is Ty.Cls) }) {
+        if (!exhaustive || t == Ty.Unit || res.any { it.first.t != t && !(it.first.v == "null" && t.llvm == "ptr") && !((t is Ty.Iface || t is Ty.Cls) && (it.first.t is Ty.Cls || it.first.t is Ty.Iface) && fits(it.first.t, t)) }) {
             val owned = res.filter { (v, _) -> v.t.isRef && v.owned }
             if (owned.isNotEmpty()) {
                 if (!exhaustive) fail("if/when branches yield references of different types; assign the result or make the types match")
@@ -2357,14 +2361,19 @@ class NativeBackend(internal val prog: Program, internal val genericClasses: Map
         return Val(emitT("phi ptr " + ins.joinToString(", ") { "[ ${it.first}, %${it.second} ]" }), target, true)
     }
 
-    /** The single interface all branch types (classes or that interface) implement, if any; Cls -> Iface is free. */
+    /**
+     * The nearest type that every branch type (a class or an interface) is or extends, if there is only one: the most
+     * derived common superclass first, else the single common interface that no other common one extends.
+     */
     internal fun commonIface(ts: List<Ty>): Ty? {
         if (ts.any { it !is Ty.Cls && it !is Ty.Iface }) return null
-        val sets = ts.map { t -> if (t is Ty.Iface) setOf(t.name) else classes.getValue((t as Ty.Cls).name).let { it.supers.toSet() + it.name } }
-        val common = sets.reduce { a, b -> a intersect b }
-        // Most derived common superclass first, else the single common interface.
+        val sets = ts.map { t -> when (t) {
+            is Ty.Cls -> classes.getValue(t.name).let { it.supers.toSet() + it.ancestors + it.name }
+            else -> (t as Ty.Iface).name.let { setOf(it) + ifaceDecls[it]?.supers.orEmpty() }
+        } }
+        val common = sets.reduce { a, b -> a intersect b } - "Any"
         common.filter { it in classes }.maxByOrNull { classes.getValue(it).ancestors.size }?.let { return Ty.Cls(it) }
-        return common.singleOrNull()?.let { Ty.Iface(it) }
+        return common.filter { i -> common.none { it != i && ifaceDecls[it]?.supers.orEmpty().contains(i) } }.singleOrNull()?.let { Ty.Iface(it) }
     }
 
     internal fun genWhen(e: WhenE): Val {
@@ -2388,7 +2397,7 @@ class NativeBackend(internal val prog: Program, internal val genericClasses: Map
         if (e.branches.any { it.conds == null } || classDecls[tn]?.enumEntries?.isNotEmpty() == true) return false
         val conds = e.branches.flatMap { it.conds!! }.filter { guardOf(it) == null }
         val covered = conds.map { when {
-            it is IsE && !it.neg && isSubjCond(it) -> it.type.name
+            it is IsE && !it.neg && isSubjCond(it) -> inferTypeArgs(it.type, subj.t).let { t -> if (t.args.isEmpty()) t.name else (resolveOrNull(t) as? Ty.Cls)?.name ?: (resolveOrNull(t) as? Ty.Iface)?.name ?: return false }
             it is NameE && it.n in classes && isTopGetter(it) -> it.n
             else -> return false
         } }
@@ -2966,7 +2975,7 @@ class NativeBackend(internal val prog: Program, internal val genericClasses: Map
     }
 
     internal val funDecls by lazy { prog.funs.associateBy { it.name } }
-    internal val ifaceDecls by lazy { prog.ifaces.associateBy { it.name } }
+    internal val ifaceDecls by lazy { prog.ifaces.associate { i -> i.name to (nothingInstances[i.name]?.let { InterfaceD(i.name, i.methods, i.line, i.typeParams, (i.supers + it).distinct()) } ?: i) } }
 
     /** Simple argument expressions that can be duplicated into default arguments. */
     private val SIZES = setOf("size", "length", "lastIndex")
@@ -4362,7 +4371,7 @@ class NativeBackend(internal val prog: Program, internal val genericClasses: Map
                     val tys = try { o.second.map { resolve(it) } } finally { tenv = saved }
                     ref.args.forEachIndexed { i, a -> unify(a, tys[i], tps, env) }
                 } else if (ref.name == "Iterable" && copiesToList(t)) copiedElem(t)?.let { unify(ref.args[0], it, tps, env) }
-                else if (t is Ty.Cls) classes[n]?.supers?.forEach { s -> unify(ref, if (s in ifaces) Ty.Iface(s) else Ty.Cls(s), tps, env) }
+                else if (t is Ty.Cls) classes[n]?.let { c -> val widened = nothingSupers(c); c.supers.filter { it !in widened } }?.forEach { s -> unify(ref, if (s in ifaces) Ty.Iface(s) else Ty.Cls(s), tps, env) }
             }
         }
     }
@@ -4458,7 +4467,7 @@ class NativeBackend(internal val prog: Program, internal val genericClasses: Map
         fun impl(c: String, seen: HashSet<String> = HashSet()): Set<String> {
             if (!seen.add(c)) return emptySet()
             val d = classDecls[c] ?: return setOf(c)
-            return setOf(c) + d.supers.flatMap { impl(it, seen) } + (classes[c]?.ancestors ?: emptyList()).flatMap { impl(it, seen) }
+            return setOf(c) + (d.supers + classes[c]?.supers.orEmpty()).distinct().flatMap { impl(it, seen) } + (classes[c]?.ancestors ?: emptyList()).flatMap { impl(it, seen) }
         }
         val targets = if (star) (classes.keys + ifaces.keys).filter { it == n || it.startsWith("$n$") }.toSet() else setOf(n)
         return classes.keys.filter { c -> impl(c).any { it in targets } }.sorted()
@@ -4570,7 +4579,9 @@ class NativeBackend(internal val prog: Program, internal val genericClasses: Map
      * Supertypes of [c] with function types (`class A : Int.() -> String`, kept by the parser as `$Fn` / `$FnR` with
      * type arguments) resolved to their interfaces; a class implements the twin too, like a closure ([twinFn]).
      */
-    internal fun classSupers(c: ClassD): List<String> = c.supers.flatMap { s ->
+    internal fun classSupers(c: ClassD): List<String> = declaredSupers(c).let { ss -> ss + ss.flatMap { s -> if (s in ifaces) nothingInstances[s].orEmpty() else emptyList() }.filter { it !in ss }.distinct() }
+
+    private fun declaredSupers(c: ClassD): List<String> = c.supers.flatMap { s ->
         val args = c.superTypeArgs[s]
         if (!isFnSuper(s) || args == null) listOf(s)
         else {
@@ -5116,6 +5127,7 @@ class NativeBackend(internal val prog: Program, internal val genericClasses: Map
         val sig = methodSigs["${ci.name}.$n"] ?: fail("unknown method ${ci.name}.$n()")
         if (ci.name !in poly) ci.impl[n]?.let { impl -> classDecls[impl]?.methods?.firstOrNull { it.name == n }?.let { suspendingCopy(it, e) }?.let { return genGenericCall(it, e, classes.getValue(impl), r) } }
         val args = methodArgs(sig, e, r)
+        if (ci.name in poly) callNothingImpls(r, Ty.Cls(ci.name), n, sig, args)
         if (ci.name in poly && compilationContext.clrObjects) {
             val targets = subclassesOf(ci.name).mapNotNull { sub -> classes[sub]?.impl?.get(n)?.let { clrObjectId(sub) to "m.$it.$n" } }
             return if (sig.suspend) clrSuspendDispatch(r, sig, args, targets) else clrDispatch(r, sig, n, args, targets)
@@ -5130,6 +5142,22 @@ class NativeBackend(internal val prog: Program, internal val genericClasses: Map
         return finishCall("call ${sig.ret.llvm} @m.$impl.$n(ptr ${r.v}${args.joinToString("") { ", ${it.t.llvm} ${it.v}" }})", sig.ret, args, r, susp = sig.suspend)
     }
 
+    /**
+     * The virtual call of [n] on [r] for the classes below [t] whose implementation returns `Nothing` where [sig] has a
+     * result. They are called apart: a call through the vtable must have the signature of the implementation on the JVM and
+     * in WebAssembly.
+     */
+    private fun callNothingImpls(r: Val, t: Ty, n: String, sig: FunSig, args: List<Val>) {
+        if (sig.ret == Ty.Nothing || sig.ret == Ty.Unit || sig.suspend) return
+        for (c in classes.values.filter { it.impl[n] == it.name && methodSigs["${it.name}.$n"]?.ret == Ty.Nothing && statically(Ty.Cls(it.name), t) }) {
+            val here = label("nothing.call"); val next = label("nothing.next")
+            condBr(isInstance(r.v, c.name), here, next)
+            startBlock(here)
+            finishCall("call void @m.${c.name}.$n(ptr ${r.v}${args.joinToString("") { ", ${it.t.llvm} ${it.v}" }})", Ty.Nothing, args, r)
+            startBlock(next)
+        }
+    }
+
     /** Interface call through the object's vtable (slot = global interface-method index + VT_HEADER). */
     internal fun callIface(r: Val, ii: IfaceInfo, n0: String, e0: CallE): Val {
         // A property reference (`A::x`, `a::x`) is a function value; `get(...)` on it reads the property like `invoke`.
@@ -5139,6 +5167,7 @@ class NativeBackend(internal val prog: Program, internal val genericClasses: Map
         val e1 = withCtx(idecl?.params, e0) ?: e0
         val e = idecl?.let { normalize(it.params, e1, typeParams = it.typeParams) } ?: e1
         val args = methodArgs(sig, e, r)
+        callNothingImpls(r, Ty.Iface(ii.name), n, sig, args)
         if (compilationContext.clrObjects) {
             val targets = classes.values.mapNotNull { c ->
                 if (ii.name !in c.supers) null else c.impl[n]?.let { impl ->
@@ -5183,6 +5212,15 @@ class NativeBackend(internal val prog: Program, internal val genericClasses: Map
                 val b0 = if (a.t is Ty.NBox) genExpr(e.r) else withExpected(e.r, a.t) { genExpr(e.r) }
                 var b: Val? = null
                 if (!term) {
+                    // `ok() ?: Failed()`: neither side has the type of the other one, the result has a common supertype.
+                    if ((a.t is Ty.Cls || a.t is Ty.Iface) && b0.t != a.t && b0.v != "null" && fnSig(a.t) == null &&
+                        (try { probe { coerce(b0, a.t).t } } catch (_: CompileError) { null }) == null) {
+                        val rv = consume(b0); val rEnd = cur
+                        br(le); startBlock(ln)
+                        val lv = consume(a); val lEnd = cur
+                        br(le); startBlock(le)
+                        return merge(listOf(lv to lEnd, rv to rEnd), true)
+                    }
                     b = coerce(b0, a.t)
                     // Both arms must agree on ownership: the result is owned if either side is.
                     if (a.owned && !b.owned && b.v != "null" && a.t.isRef) retain(b.v, a.t)

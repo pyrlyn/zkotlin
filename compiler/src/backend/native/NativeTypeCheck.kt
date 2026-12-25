@@ -24,7 +24,8 @@ internal fun NativeBackend.isInstance(p: String, cls: String): String {
 }
 
 /** i1 for `v is t` (does not consume [v]). */
-internal fun NativeBackend.isCheck(v: Val, t: TypeRef): String {
+internal fun NativeBackend.isCheck(v: Val, t0: TypeRef): String {
+    val t = inferTypeArgs(t0, v.t)
     // A nullable primitive is null or an AnyBox: checked like an `Any?`.
     if (v.t is Ty.NBox) return isCheck(Val(v.v, Ty.Iface("Any"), false), t)
     if (Regex("Function\\d+").matches(t.name)) fail("type checks against ${t.name} are not supported")
@@ -101,7 +102,9 @@ internal fun NativeBackend.doubleBits(v0: Val): String {
     return emitT("select i1 $nan, i64 9221120237041090560, i64 $b")
 }
 
-internal fun NativeBackend.genAs(e0: AsE): Val {
+internal fun NativeBackend.genAs(cast: AsE): Val {
+    val raw = cast.type.args.isEmpty() && (cast.type.name in genericClasses || cast.type.name in genericIfaces)
+    val e0 = if (raw) AsE(cast.e, inferTypeArgs(cast.type, probeType(cast.e)), cast.safe, line = cast.line) else cast
     // `(x as Any) as X<*>` is `x as X<*>`, which keeps the static type arguments of `x`.
     (e0.e as? AsE)?.let { inner ->
         if (e0.type.args.any { it.name == "*" } && inner.type.name == "Any" && !inner.type.nullable && !inner.safe) return genAs(AsE(inner.e, e0.type, e0.safe, line = e0.line))
@@ -245,7 +248,7 @@ internal fun NativeBackend.genAsChecked(v: Val, type: TypeRef, target: Ty): Val 
 
 /** Smart casts implied by [cond] being true (positive) or false: local name -> narrowed type. */
 internal fun NativeBackend.smartCasts(cond: E, positive: Boolean): List<Pair<String, TypeRef>> = when {
-    cond is IsE && cond.e is NameE && cond.neg != positive && cond.type.args.none { it.name == "*" } && cond.type.name != "Any" -> listOf(cond.e.n to cond.type)
+    cond is IsE && cond.e is NameE && cond.neg != positive && cond.type.args.none { it.name == "*" } && cond.type.name != "Any" -> listOf(cond.e.n to inferTypeArgs(cond.type, lookup(cond.e.n)?.t))
     // `x != null` narrows a nullable primitive local to its value.
     cond is BinE && ((cond.op == BinOp.NE && positive) || (cond.op == BinOp.EQ && !positive)) && cond.l is NameE && cond.r is NullL -> listOf(cond.l.n to TypeRef("\$nn", emptyList(), false))
     cond is BinE && cond.op == BinOp.AND && positive -> smartCasts(cond.l, true) + smartCasts(cond.r, true)
