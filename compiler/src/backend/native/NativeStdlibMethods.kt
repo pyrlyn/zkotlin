@@ -320,7 +320,7 @@ internal fun NativeBackend.copiesToList(t: Ty?) = t is Ty.Cls && (t.name in comp
 /** `list + x` and `list - x` for an element or a collection [arg]. */
 private fun NativeBackend.listOperator(r: Val, t: Ty.ListTy, n: String, arg: E): Val {
     val at = probeType(arg)
-    val all = at is Ty.ListTy || at is Ty.Arr || copiesToList(at)
+    val all = at is Ty.ListTy || at is Ty.Arr || copiesToList(at) || isIterable(at)
     if (all && at == t.elem) fail("'$n' of a list of collections with a collection of its element type is not supported")
     val name = (if (n == "plus") "kxListPlus" else "kxListMinus") + if (all) "All" else ""
     val x = if (all && at !is Ty.ListTy) CallE(MemberE(arg, "toList", false, line = line), emptyList(), emptyList(), null, line = line) else arg
@@ -340,7 +340,7 @@ private fun NativeBackend.listArgs(t: Ty, n: String, e: CallE): CallE? {
     var changed = false
     val args = e.args.mapIndexed { i, a ->
         val pt = params.getOrNull(i)?.type
-        if (a is LambdaE || pt == null || pt.name !in setOf("ArrayList", "List") || probeType(a).let { it is Ty.Arr || copiesToList(it) || it == Ty.Str && t == Ty.Str }.not()) a
+        if (a is LambdaE || pt == null || pt.name !in setOf("ArrayList", "List") || probeType(a).let { it is Ty.Arr || copiesToList(it) || isIterable(it) || it == Ty.Str && t == Ty.Str }.not()) a
         else { changed = true; CallE(MemberE(a, "toList", false, line = line), emptyList(), emptyList(), null, line = line) }
     }
     return if (changed) CallE(e.callee, e.typeArgs, args, e.lambda, line = line) else null
@@ -566,7 +566,7 @@ internal fun NativeBackend.method(r: Val, n0: String, e0: CallE): Val {
         }
     // `set + collection`.
     if ((n == "plus" || n == "minus") && e0.args.size == 1 && t is Ty.Cls && hasMember(t, "kxAll_$n") &&
-        probeType(e0.args[0])?.let { a -> (a is Ty.ListTy || a is Ty.Arr || copiesToList(a)) && a != instOrigin.getValue(t.name).second.singleOrNull()?.let { resolve(it) } } == true)
+        probeType(e0.args[0])?.let { a -> (a is Ty.ListTy || a is Ty.Arr || copiesToList(a) || isIterable(a)) && a != instOrigin.getValue(t.name).second.singleOrNull()?.let { resolve(it) } } == true)
         return method(r, "kxAll_$n", e0)
     sequenceMethod(r, n, e0)?.let { return it }
     listArgs(t, n, e0)?.let { return method(r, n, it) }

@@ -1628,13 +1628,13 @@ class NativeBackend(internal val prog: Program, internal val genericClasses: Map
         val elem = probeType(s.target).let { if (it is Ty.ListTy) it.elem else copiedElem(it!!) }
         // A list added to a `MutableList<List<Int>>` is an element of it.
         val element = elem != null && vt != null && (elem is Ty.ListTy || isLibCollection(elem)) && elemUpcast(vt, elem)
-        val all = !element && (vt is Ty.ListTy || vt is Ty.Arr || copiesToList(vt))
+        val all = !element && (vt is Ty.ListTy || vt is Ty.Arr || copiesToList(vt) || isIterable(vt))
         releaseIfOwned(withTemps(listOf(genExpr(s.target))) { (target) ->
             fun change(x: E) = CallE(MemberE(target, if (add) "add" else "remove", false, line = s.line), emptyList(), listOf(x), null, line = s.line)
             if (!all) return@withTemps genExpr(change(s.value))
             val x = "\$pa${tmpN++}"
             // A copy, since the collection may be the target itself.
-            val from = if (vt is Ty.ListTy && "kxListCopy" in extFuns) CallE(MemberE(s.value, "kxListCopy", false, line = s.line), emptyList(), emptyList(), null, line = s.line) else s.value
+            val from = if (vt is Ty.ListTy && "kxListCopy" in extFuns || isIterable(vt)) CallE(MemberE(s.value, if (vt is Ty.ListTy) "kxListCopy" else "toList", false, line = s.line), emptyList(), emptyList(), null, line = s.line) else s.value
             val step = change(NameE(x, line = s.line))
             // `list -= elements` removes every occurrence.
             genStmt(ForS(x, from, Block(listOf(if (add || !list) ExprS(step, line = s.line) else WhileS(step, Block(emptyList()), line = s.line))), line = s.line))
