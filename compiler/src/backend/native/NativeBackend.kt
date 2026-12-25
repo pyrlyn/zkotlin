@@ -248,10 +248,23 @@ class NativeBackend(internal val prog: Program, internal val genericClasses: Map
         val n = anyBoxName(v.t) ?: fail("${v.t} cannot be used as Any")
         // The list box holds `ArrayList<Any>`: the element type is erased (the list's own release function stays with it).
         val v = if (n == "List") Val(v.v, Ty.ListTy(Ty.Iface("Any")), v.owned) else v
-        val b = if (n.startsWith("Of$")) withTemps(listOf(v)) { (x) -> genExpr(CallE(NameE("AnyBoxOf", line = line), listOf(tyRef(v.t)), listOf(x), null, line = line)) }
-        else withTemps(listOf(v)) { (x) -> genNamedCall("AnyBox$n", CallE(NameE("AnyBox$n", line = line), emptyList(), listOf(x), null, line = line)) }
-        return Val(b.v, t, true)
+        // Whether a string or a list can be null is not known here: null stays null instead of being put in a box.
+        if (v.t.llvm == "ptr" && !v.v.startsWith("getelementptr")) return withTemps(listOf(v)) { (x) ->
+            val from = cur; val some = label("any.some"); val end = label("any.end")
+            condBr(emitT("icmp eq ptr ${genExpr(x).v}, null"), end, some)
+            startBlock(some)
+            val b = consume(genAnyBox(n, v.t, x))
+            val someEnd = cur
+            br(end); startBlock(end)
+            Val(emitT("phi ptr [ null, %$from ], [ ${b.v}, %$someEnd ]"), t, true)
+        }
+        return Val(withTemps(listOf(v)) { (x) -> genAnyBox(n, v.t, x) }.v, t, true)
     }
+
+    /** `AnyBox<n>(x)` for [x] of type [t]. */
+    private fun genAnyBox(n: String, t: Ty, x: E): Val =
+        if (n.startsWith("Of$")) genExpr(CallE(NameE("AnyBoxOf", line = line), listOf(tyRef(t)), listOf(x), null, line = line))
+        else genNamedCall("AnyBox$n", CallE(NameE("AnyBox$n", line = line), emptyList(), listOf(x), null, line = line))
 
     /** The primitive or string inside an `AnyBox` (borrowed unless [v] is owned, then the box is released). */
     internal fun unbox(v: Val, target: Ty): Val {
