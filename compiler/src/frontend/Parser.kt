@@ -1456,9 +1456,10 @@ class Parser(toks: List<Tok>) {
      */
     private fun resolveNested(funs: MutableList<FunD>, classes: MutableList<ClassD>, ifaces: MutableList<InterfaceD>, globals: MutableList<VarS>) {
         if (nestedIn.isEmpty() && innerOf.isEmpty()) return
+        val generic = InnerClasses(classes, innerOf)
+        generic.run()
         val byName = classes.associateBy { it.name }
         val qualified = nestedIn.entries.associate { (n, o) -> "$o.$n" to TypeRef(n, emptyList(), false) }
-        for (o in innerOf.values) if (byName[o]?.typeParams?.isNotEmpty() == true) fail("inner classes of generic classes are not supported")
         // An inner class extending its outer class (or one of its ancestors): an unqualified member name could mean the
         // inherited member or the outer instance's one; that is not told apart (qualified `this.x` / `this@Outer.x` is fine).
         for ((ic, o) in innerOf) {
@@ -1486,8 +1487,12 @@ class Parser(toks: List<Tok>) {
         fun rewriter(ctx: String?, f: FunD?): Subst {
             val own = ctx?.let { allNames(it) } ?: emptySet()
             val outerName = ctx?.let { innerOf[it] }
-            val outerNames = outerName?.let { allNames(it) }?.minus(own)?.minus(f?.let { locals(it) } ?: emptySet()) ?: emptySet()
-            fun outerRef(line: Int) = NameE("outer\$", line = line)
+            // The classes around this one, the innermost first, and in which of them (from 1) an unqualified name is a member.
+            val outers = generateSequence(outerName) { innerOf[it] }.toList()
+            val outerNames = HashMap<String, Int>()
+            outers.forEachIndexed { i, o -> for (n in allNames(o)) if (n !in outerNames) outerNames[n] = i + 1 }
+            outerNames.keys.removeAll(own + (f?.let { locals(it) } ?: emptySet()))
+            fun outerRef(line: Int, level: Int = 1): E = NameE("outer\$", line = line).let { o -> (1 until level).fold(o as E) { r, _ -> MemberE(r, "outer\$", false, line = line) } }
             lateinit var sub: Subst
             sub = Subst(qualified, rw = { x ->
                 when {
@@ -1507,19 +1512,19 @@ class Parser(toks: List<Tok>) {
                     x is UnE && x.op == UnOp.REF && x.e is NameE && x.ref!!.let { n -> nestedIn[n] == x.e.n && n !in innerOf } -> UnE(UnOp.REF, NullL(), x.ref, line = x.line)
                     x is NameE && x.n.startsWith("this@") -> {
                         val l = x.n.removePrefix("this@")
-                        NameE(if (l == ctx) "\$self" else if (l == outerName) "outer\$" else fail("unknown label this@$l"), line = x.line)
+                        if (l == ctx) NameE("\$self", line = x.line) else if (l in outers) outerRef(x.line, outers.indexOf(l) + 1) else fail("unknown label this@$l")
                     }
-                    x is NameE && x.n in outerNames -> MemberE(outerRef(x.line), x.n, false, line = x.line)
+                    x is NameE && x.n in outerNames -> MemberE(outerRef(x.line, outerNames.getValue(x.n)), x.n, false, line = x.line)
                     x is CallE && x.callee is NameE && x.callee.n in innerOf -> {
                         val o = innerOf.getValue(x.callee.n)
-                        val ref: E = if (o == ctx) NameE("this", line = x.line) else if (o == outerName) outerRef(x.line) else fail("inner class ${x.callee.n} needs an outer instance")
+                        val ref: E = if (o == ctx) NameE("this", line = x.line) else if (o in outers) outerRef(x.line, outers.indexOf(o) + 1) else fail("inner class ${x.callee.n} needs an outer instance")
                         CallE(x.callee, x.typeArgs, listOf(ref) + x.args.map { sub.e(it) }, x.lambda?.let { sub.block(it) }, line = x.line)
                     }
                     x is CallE && x.callee is MemberE && x.callee.n in innerOf && x.callee.safe -> fail("safe call of an inner class constructor is not supported")
                     x is CallE && x.callee is MemberE && x.callee.n in innerOf && !(x.callee.recv is NameE && x.callee.recv.n in byName) ->
                         CallE(NameE(x.callee.n, line = x.line), x.typeArgs, listOf(sub.e(x.callee.recv)) + x.args.map { sub.e(it) }, x.lambda?.let { sub.block(it) }, line = x.line)
                     x is CallE && x.callee is NameE && x.callee.n in outerNames ->
-                        CallE(MemberE(outerRef(x.line), x.callee.n, false, line = x.line), x.typeArgs, x.args.map { sub.e(it) }, x.lambda?.let { sub.block(it) }, line = x.line)
+                        CallE(MemberE(outerRef(x.line, outerNames.getValue(x.callee.n)), x.callee.n, false, line = x.line), x.typeArgs, x.args.map { sub.e(it) }, x.lambda?.let { sub.block(it) }, line = x.line)
                     else -> null
                 }
             })
@@ -1535,8 +1540,8 @@ class Parser(toks: List<Tok>) {
             val fields = c.fields.map { FieldD(it.name, it.type?.let { t -> sub.ty(t) }, it.isVar, it.init?.let { e -> sub.e(e) }, it.lateinit) }
             val inits = c.inits.map { if (it is FieldD) fields.first { f -> f.name == it.name } else sub.block(it as Block) }
             val o = innerOf[c.name]
-            val of = if (o != null) listOf(FieldD("outer\$", TypeRef(o, emptyList(), false), false)) else emptyList()
-            val op = if (o != null) listOf(Param("outer\$", TypeRef(o, emptyList(), false))) else emptyList()
+            val of = if (o != null) listOf(FieldD("outer\$", TypeRef(o, generic.args(o), false), false)) else emptyList()
+            val op = if (o != null) listOf(Param("outer\$", TypeRef(o, generic.args(o), false))) else emptyList()
             classes[i] = ClassD(c.name, of + fields, c.supers.map { qualified[it]?.name ?: it }, ms, c.line, op + c.ctorParams.map { Param(it.name, sub.ty(it.type), it.default?.let { d -> sub.e(d) }, it.vararg, it.ctx) }, inits, c.superArgs?.map { sub.e(it) }, c.typeParams,
                 c.enumEntries?.map { (n, a) -> n to a.map { sub.e(it) } }, c.isValue, c.superTypeArgs)
         }
@@ -2746,14 +2751,9 @@ class Parser(toks: List<Tok>) {
         while (isOp(".") && t[p + 1].k == K.ID) { next(); name += "." + ident() }
         val args = ArrayList<TypeRef>()
         if (isOp("<")) {
-            next()
-            while (!isOp(">")) {
-                // Variance (`in T`, `out T`) is ignored; a star projection is `*`.
-                if ((isId("in") || isId("out")) && t[p + 1].k == K.ID) next()
-                if (isOp("*")) { next(); args.add(TypeRef("*", emptyList(), false)) } else args.add(type())
-                if (isOp(",")) next()
-            }
-            next()
+            args.addAll(typeArgs())
+            // `Box<Int>.View`: an inner class of a generic one has the type parameters of both (InnerClasses).
+            while (isOp(".") && t[p + 1].k == K.ID && t[p + 1].s in innerNames && !(t[p + 2].k == K.OP && t[p + 2].s == "(")) { next(); name = ident(); args.addAll(typeArgs()) }
         }
         val nullable = if (isOp("?")) { next(); true } else false
         val base = aliases[name]?.takeIf { args.isEmpty() }?.let { a -> TypeRef(a.name, a.args, a.nullable || nullable) }
@@ -2762,6 +2762,24 @@ class Parser(toks: List<Tok>) {
             ?: TypeRef(name, args, nullable)
         return recvFnType(base)
     }
+
+    /** `<A, B>`, or nothing. */
+    private fun typeArgs(): List<TypeRef> {
+        val args = ArrayList<TypeRef>()
+        if (!isOp("<")) return args
+        next()
+        while (!isOp(">")) {
+            // Variance (`in T`, `out T`) is ignored; a star projection is `*`.
+            if ((isId("in") || isId("out")) && t[p + 1].k == K.ID) next()
+            if (isOp("*")) { next(); args.add(TypeRef("*", emptyList(), false)) } else args.add(type())
+            if (isOp(",")) next()
+        }
+        next()
+        return args
+    }
+
+    /** The names declared with `inner class`. */
+    private val innerNames by lazy { t.indices.filter { i -> i >= 2 && t[i].k == K.ID && t[i - 1].s == "class" && t[i - 2].s == "inner" }.map { t[it].s }.toSet() }
 
     /** Parameter types of a function type up to its `)`; parameter names (`(x: Int) -> R`) are dropped. */
     private fun fnTypeParams(): List<TypeRef> = nested(1) { val xs = ArrayList<TypeRef>(); while (!isOp(")")) { if (peek().k == K.ID && t[p + 1].k == K.OP && t[p + 1].s == ":") { p += 2 }; xs.add(type()); if (isOp(",")) next() }; xs }

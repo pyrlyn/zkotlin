@@ -419,7 +419,7 @@ internal class ScopedNames(names: (E) -> E?) : Subst(emptyMap()) {
 open class Subst(val env: Map<String, TypeRef>, open val rw: ((E) -> E?)? = null, val srw: ((S) -> S?)? = null) {
     val fieldMemo = HashMap<FieldD, FieldD>()
 
-    fun ty(t: TypeRef): TypeRef = env[t.name]?.let { if (t.nullable) TypeRef(it.name, it.args, true) else it }
+    open fun ty(t: TypeRef): TypeRef = env[t.name]?.let { if (t.nullable) TypeRef(it.name, it.args, true) else it }
         ?: TypeRef(t.name, t.args.map { ty(it) }, t.nullable)
 
     fun cls(c: ClassD, name: String, keepTypeParams: Boolean = false): ClassD {

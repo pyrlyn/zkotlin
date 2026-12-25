@@ -7,6 +7,7 @@ tests/cycles_through_arrays
 tests/cycles_through_lists
 tests/cycles_through_maps
 tests/delegation_by
+tests/inner_of_generic
 tests/leaks_lambdas_coroutines
 tests/leaks_return_paths
 tests/map_keys
