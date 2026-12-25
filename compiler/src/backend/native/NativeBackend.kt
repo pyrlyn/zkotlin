@@ -4654,8 +4654,16 @@ class NativeBackend(internal val prog: Program, internal val genericClasses: Map
         }
     }
 
-    /** Top-level extension functions (`ext$Recv$name`) by name. */
-    internal val extFuns: Map<String, List<FunD>> by lazy { prog.funs.filter { it.name.startsWith("ext$") }.groupBy { it.sourceName.removePrefix("ext$").substringAfter("$") } }
+    /** Top-level extension functions (`ext$Recv$name`) by name; those of a class come before those of its supertypes. */
+    internal val extFuns: Map<String, List<FunD>> by lazy {
+        val supers = (prog.classes + genericClasses.values).associate { it.name to it.supers } + (prog.ifaces + genericIfaces.values).associate { it.name to it.supers }
+        fun below(n: String, of: String): Boolean = n != of && (of == "Any" || supers[n]?.any { it == of || it != n && below(it, of) } == true)
+        fun receiver(f: FunD): String = f.params[0].type.name.let { if (it in f.typeParams) TypeParamBounds.bounds["${f.line}:$it"]?.name ?: "Any" else it }
+        prog.funs.filter { it.name.startsWith("ext$") }.groupBy { it.sourceName.removePrefix("ext$").substringAfter("$") }
+            .mapValues { (_, fs) -> if (fs.size < 2) fs else ArrayList<FunD>().also { sorted ->
+                for (f in fs) sorted.add(sorted.indexOfFirst { below(receiver(f), receiver(it)) }.let { if (it < 0) sorted.size else it }, f)
+            } }
+    }
     private val SET_TYPES = setOf("Set", "MutableSet", "LinkedHashSet")
     internal val LISTY = setOf("List", "MutableList", "ArrayList", "Array", "Collection", "MutableCollection", "Iterable")
 
@@ -5021,7 +5029,9 @@ class NativeBackend(internal val prog: Program, internal val genericClasses: Map
                 // choice cannot be made and taking the function would silently call the wrong one.
                 if (extFuns["\$prop\$$name"]?.any { it.params.size == 1 && extMatches(t, it.params[0].type, it.typeParams) } == true)
                     fail("reference to $name, both an extension function and an extension property, is not supported")
-                val f = fs.singleOrNull() ?: fail("reference to overloaded extension $name is not supported")
+                // `f` of an interface and of its super-interface with the same parameters: the call in the lambda picks one.
+                val f = fs.first().takeIf { f -> fs.all { g -> g.typeParams.isEmpty() && g.params.drop(1).map { "${it.type}" } == f.params.drop(1).map { "${it.type}" } } } ?: fs.singleOrNull()
+                    ?: fail("reference to overloaded extension $name is not supported")
                 // A generic extension whose type parameters occur only in the receiver: the lambda's call `recv.f(..)`
                 // infers them from the receiver (`List<T>.first()`); others take them from the expected type.
                 (if (f.params.drop(1).none { mentions(it.type, f.typeParams) }) f.params.drop(1).map { it.type }
