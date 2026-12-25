@@ -1504,6 +1504,7 @@ class NativeBackend(internal val prog: Program, internal val genericClasses: Map
                 var v = coerce(v0, t)
                 if (t.isRef) v = consume(v)
                 val l = declare(s.name, t, s.isVar, true)
+                l.viewOf = viewName(s.init)
                 emit("store ${t.llvm} ${v.v}, ptr ${l.slot}")
             }
             is AssignS -> {
@@ -2842,6 +2843,7 @@ class NativeBackend(internal val prog: Program, internal val genericClasses: Map
         if (callee is NameE && callee.n in ENUM_FUNS && e.typeArgs.size == 1 && callee.n !in funDecls && lookup(callee.n) == null) return genEnumFun(callee.n, e)
         serializationCall(e)?.let { return it }
         expectedPair(e)?.let { return it }
+        viewCall(e)?.let { return genCall(it) }
         if (qn != null && qn in NANOS) return Val(emitT("call i64 @rt_nanos()"), Ty.I64)
         if (callee is NameE && callee.n == "staticCFunction" && lookup(callee.n) == null && callee.n !in funDecls) return genStaticCFunction(e)
         if (qn != null && (qn == "kotlin.math.sqrt" || qn == "kotlin.math.abs")) return genNamedCall(qn, e)

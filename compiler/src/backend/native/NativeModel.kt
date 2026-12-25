@@ -9,7 +9,10 @@ internal val MAP_TYPES = setOf("Map", "MutableMap", "HashMap", "LinkedHashMap")
 /** The library class of maps the runtime's map does not support, see OBJECT_MAP in Prelude.kt. */
 internal const val OBJ_MAP = "HashMap__"
 
-internal class Local(val slot: String, val t: Ty, val isVar: Boolean)
+internal class Local(val slot: String, val t: Ty, val isVar: Boolean) {
+    /** `keys`, `values`, `entries` or `subList` when the variable holds this view (here a copy) of another collection. */
+    var viewOf: String? = null
+}
 internal class Scope { val vars = HashMap<String, Local>(); val refs = ArrayList<Local>() }
 /** Lambdas synthesized for callable references, per reference node; survives code-generation restarts. */
 internal object RefLambdas { val map get() = compilationContext.refLambdas; val setters get() = compilationContext.refSetters }

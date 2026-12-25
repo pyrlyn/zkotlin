@@ -58,6 +58,7 @@ class CompilationContext {
     val nonLocalCalls = HashMap<Pair<Block, Ty>, E>()
     /** Calls of `Result` functions lowered to blocks, see [resultCall]. */
     val resultCalls = HashMap<CallE, Block>()
+    val subListCalls = HashMap<CallE, CallE>()
     /** Lambdas compiled to classes, by class name. */
     val lambdaBlocks = HashMap<String, Block>()
     /** Lambdas passed to plain (inline) functions that call suspend functions, found by earlier passes (SuspendingLambdas.kt). */

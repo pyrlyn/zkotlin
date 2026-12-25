@@ -4,7 +4,7 @@ package zkotlin
 val SEQUENCE_BUILDER_USE = Regex("""\b(sequence|iterator)\s*(<[^{}()]*>)?\s*\{|\bSequenceScope\b""")
 
 /** Programs that use sequences or implement the iterator interfaces get [SEQUENCES]. */
-val SEQUENCES_USE = Regex("""\b(asSequence|sequenceOf|emptySequence|generateSequence|lineSequence|splitToSequence|Sequence|Iterator|Iterable)\b|\.iterator\(|${SEQUENCE_BUILDER_USE.pattern}""")
+val SEQUENCES_USE = Regex("""\b(asSequence|sequenceOf|emptySequence|generateSequence|lineSequence|splitToSequence|Sequence|(Mutable)?Iterator|Iterable)\b|\.iterator\(|${SEQUENCE_BUILDER_USE.pattern}""")
 
 /**
  * Lazy sequences. Every operator evaluates its elements in the same order and at the same moment as Kotlin's (`map`
