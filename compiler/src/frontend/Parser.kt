@@ -273,6 +273,16 @@ class Parser(toks: List<Tok>) {
     /** Top-level delegated property: its hidden global, added by program() in declaration order. */
     private var pendingGlobal: VarS? = null
 
+    /** `lateinit var x: T` of the file: `$tbf$x: T?` starts as null, the getter checks it. */
+    private fun topLateinit(funs: MutableList<FunD>): VarS {
+        val line = next().line; next()
+        val n = ident(); expectOp(":")
+        val ty = type(); val v = "\$tbf\$$n"
+        funs.add(FunD("\$get\$$n", emptyList(), ty, null, lateValue(n, NameE(v, line = line)), line))
+        funs.add(FunD("\$tset\$$n", listOf(Param("v\$", ty)), TypeRef("Unit", emptyList(), false), Block(listOf(AssignS(NameE(v, line = line), "=", NameE("v\$", line = line), line = line))), null, line))
+        return VarS(v, true, TypeRef(ty.name, ty.args, true), NullL(), line = line)
+    }
+
     private fun topProperty(funs: MutableList<FunD>): Boolean {
         val save = p
         val isVar = next().s == "var"
@@ -847,6 +857,7 @@ class Parser(toks: List<Tok>) {
                     publicDecl = visible && tk.s != "private" && tk.s != "internal"
                     p++
                 }
+                tk.k == K.ID && tk.s == "lateinit" && t[p + 1].k == K.ID && t[p + 1].s == "var" -> globals.add(topLateinit(funs))
                 tk.k == K.ID && (tk.s == "val" || tk.s == "var") && topProperty(funs) -> { pendingGlobal?.let { globals.add(it) }; pendingGlobal = null }
                 tk.k == K.ID && (tk.s == "val" || tk.s == "var") && (t[p + 1].k == K.OP && (t[p + 1].s == "<" || t[p + 1].s == "(") ||
                     t[p + 1].k == K.ID && t[p + 2].k == K.OP && (t[p + 2].s == "." || t[p + 2].s == "<")) -> {
@@ -2438,9 +2449,7 @@ class Parser(toks: List<Tok>) {
         if (peek().k == K.NL) { val save2 = p; skipNLOnly(); if (!isOp("{")) p = save2 }
         return labelThis(enclosed(name.takeIf { recv != null }) { if (isOp("=")) { next(); skipNLOnly(); exprBodyFun(name, params, ret, line, typeParams, recv, isSusp) }
         else if (isOp("{")) {
-            val outer = localDelegs; localDelegs = HashSet()
-            val b = try { block().let { if (localDelegs.isEmpty()) it else delegLocals(it, localDelegs) } } finally { localDelegs = outer }
-            FunD(name, params, ret, b, null, line, typeParams, recv, isSuspend = isSusp)
+            FunD(name, params, ret, block(), null, line, typeParams, recv, isSuspend = isSusp)
         }
         else FunD(name, params, ret, null, null, line, typeParams, recv, isSuspend = isSusp) }, name) // abstract (interface) member
     }
@@ -2462,19 +2471,39 @@ class Parser(toks: List<Tok>) {
         return withFirst(FunD(f.name, f.params, f.ret, b, eb, f.line, f.typeParams, f.recv, isSuspend = f.isSuspend), VarS(n, false, f.recv, NameE("this", line = f.line), line = f.line))
     }
 
-    /** Delegated local variables (`val x by d`) of the function body being parsed. */
+    /** Delegated (`val x by d`) and `lateinit` local variables of the block being parsed. */
     private var localDelegs = HashSet<String>()
     /** Declared types of delegated locals. */
     private val localDelegTypes = HashMap<String, TypeRef?>()
+    /** `lateinit` locals among [localDelegs]: `x` is the variable `$late$x: T?`, null until it is assigned. */
+    private val lateLocals = HashSet<String>()
+
+    /** The value of the `lateinit` variable [x]; [v] is the nullable variable that holds it. */
+    private fun lateValue(x: String, v: E): E {
+        fun call(f: String, a: E) = CallE(NameE(f, line = v.line), emptyList(), listOf(a), null, line = v.line)
+        return BinE(BinOp.ELVIS, v, call("\$throw", call("UninitializedPropertyAccessException", strL("lateinit property $x has not been initialized").also { it.line = v.line }))).also { it.line = v.line }
+    }
+    /** `x::p.isInitialized` / `::p.isInitialized` as `$isInit(x.p)`, see NativeBackend.isInitialized. */
+    private fun initializedCheck(e: E): E? {
+        if (e !is UnE || e.op != UnOp.REF || !isId("isInitialized")) return null
+        next()
+        val v = if (e.e is NullL) NameE(e.ref!!, line = e.line) else MemberE(e.e, e.ref!!, false, line = e.line)
+        return CallE(NameE(IS_INIT, line = e.line), emptyList(), listOf(v), null, line = e.line)
+    }
     /** Reads of a delegated local `x` become `$dg$x.getValue(null, property)`, assignments `$dg$x.setValue(null, property, v)`. */
     private fun delegLocals(b: Block, names: Set<String>): Block {
         fun call(n: String, m: String, line: Int, extra: List<E>) = CallE(MemberE(NameE("\$dg\$$n", line = line), m, false, line = line), listOfNotNull(localDelegTypes[n]), listOf<E>(NullL(), propertyRef(n, line)) + extra, null, line = line)
         var sb: Subst? = null
-        sb = Subst(emptyMap(), rw = { x -> if (x is NameE && x.n in names) (if (x.n in lazyLocals) MemberE(NameE("\$dg\$${x.n}", line = x.line), "value", false, line = x.line)
+        fun late(n: String, line: Int) = NameE("\$late\$$n", line = line)
+        sb = Subst(emptyMap(), rw = { x -> if (x is CallE && (x.callee as? NameE)?.n == IS_INIT && (x.args[0] as? NameE)?.n.let { it in names && it in lateLocals })
+                BinE(BinOp.NE, late((x.args[0] as NameE).n, x.line), NullL()).also { it.line = x.line }
+            else if (x is NameE && x.n in names) (if (x.n in lateLocals) lateValue(x.n, late(x.n, x.line)) else if (x.n in lazyLocals) MemberE(NameE("\$dg\$${x.n}", line = x.line), "value", false, line = x.line)
             else call(x.n, "getValue", x.line, emptyList())) else null },
             srw = { s -> if (s is AssignS && (s.target as? NameE)?.n in names) {
+                val n = (s.target as NameE).n
+                if (n in lateLocals) return@Subst AssignS(late(n, s.line), "=", sb!!.e(if (s.op == "=") s.value else BinE(BinOp.of(s.op.dropLast(1)), s.target, s.value).also { it.line = s.line }), line = s.line)
                 if (s.op != "=") fail("compound assignment to a delegated local is not supported")
-                ExprS(call((s.target as NameE).n, "setValue", s.line, listOf(sb!!.e(s.value))), line = s.line) } else null })
+                ExprS(call(n, "setValue", s.line, listOf(sb!!.e(s.value))), line = s.line) } else null })
         return sb.block(b)
     }
 
@@ -2765,6 +2794,7 @@ class Parser(toks: List<Tok>) {
         expectOp("{")
         val params = ArrayList<String>(); val ptypes = ArrayList<TypeRef?>()
         val outerDecls = pendingDecls; pendingDecls = ArrayList(); bodyLevel++
+        val outerDelegs = localDelegs; val delegs = HashSet<String>(); localDelegs = delegs
         val pre = ArrayList<S>()
         if (lambda) lambdaDepth++
         returns?.let { lambdas.add(it) }
@@ -2810,9 +2840,10 @@ class Parser(toks: List<Tok>) {
                 if (!(tk.k == K.NL || (tk.k == K.OP && (tk.s == ";" || tk.s == "}")))) fail("expected end of statement")
             }
             ss
-        } } finally { pendingDecls = outerDecls; bodyLevel--; if (lambda) lambdaDepth--; if (returns != null) lambdas.removeAt(lambdas.size - 1) }
+        } } finally { pendingDecls = outerDecls; localDelegs = outerDelegs; bodyLevel--; if (lambda) lambdaDepth--; if (returns != null) lambdas.removeAt(lambdas.size - 1) }
         expectOp("}")
-        return Block(if (returns?.used == true) returns.lower(stmts) else stmts, params, ptypes)
+        val b = Block(if (returns?.used == true) returns.lower(stmts) else stmts, params, ptypes)
+        return if (delegs.isEmpty()) b else delegLocals(b, delegs)
     }
 
     private fun controlBody(): Block { skipNLOnly(); return if (isOp("{")) block() else Block(listOf(stmt())) }
@@ -2932,6 +2963,11 @@ class Parser(toks: List<Tok>) {
                 when (x) { is WhileS -> x.label = l; is ForS -> x.label = l; else -> fail("label on a non-loop") }
                 return x
             }
+            isId("lateinit") && t[p + 1].k == K.ID && t[p + 1].s == "var" -> {
+                next(); next(); val name = ident(); expectOp(":")
+                val ty = type(); localDelegs.add(name); lateLocals.add(name)
+                VarS("\$late\$$name", true, TypeRef(ty.name, ty.args, true), NullL())
+            }
             isId("val") || isId("var") || (isOp("[") && t[p + 1].k == K.ID && (t[p + 1].s == "val" || t[p + 1].s == "var")) -> {
                 // Full-form positional destructuring `[val a, var b] = x` has no leading keyword.
                 val isVar = if (isOp("[")) false else next().s == "var"
@@ -2953,7 +2989,7 @@ class Parser(toks: List<Tok>) {
                 val ty = if (isOp(":")) { next(); type() } else null
                 if (isId("by")) {
                     next(); skipNLOnly()
-                    localDelegs.add(name); localDelegTypes[name] = ty
+                    localDelegs.add(name); localDelegTypes[name] = ty; lateLocals.remove(name)
                     val d = provided(typedLazy(dropLazyMode(expr()), ty), NullL(), name); if (isLazyCall(d)) lazyLocals.add(name) else lazyLocals.remove(name)
                     return VarS("\$dg\$$name", false, null, d, line = line)
                 }
@@ -3182,7 +3218,9 @@ class Parser(toks: List<Tok>) {
             e = when (tk.s) {
                 ".", "?." -> {
                     p++; skipNLOnly()
+                    val init = initializedCheck(e)
                     // `recv.(fnExpr)(args)`: a function-with-receiver value called on recv, i.e. `fnExpr(recv, args)`.
+                    if (init != null) { e = init; continue }
                     if (tk.s == "." && isOp("(")) {
                         val f = primary()
                         if (!isOp("(")) fail("expected '(' after 'recv.(function)'", peek())

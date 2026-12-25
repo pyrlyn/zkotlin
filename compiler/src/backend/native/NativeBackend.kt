@@ -2607,6 +2607,21 @@ class NativeBackend(internal val prog: Program, internal val genericClasses: Map
         "Float.NEGATIVE_INFINITY" to ("0xFFF0000000000000" to Ty.F32), "Float.MAX_VALUE" to ("0x47EFFFFFE0000000" to Ty.F32),
         "Float.MIN_VALUE" to ("0x36A0000000000000" to Ty.F32))
 
+    /** The `lateinit` property that [isInitialized] reads: no error where it is not assigned. */
+    private var uncheckedLate: String? = null
+
+    /** `p.isInitialized` of a `lateinit` property; [p] reads it (see Parser.initializedCheck). */
+    private fun isInitialized(p: E): Val {
+        val n = (p as? NameE)?.n ?: (p as MemberE).n
+        val top = "\$tbf\$$n"
+        val v = if (p is NameE && lookup(n) == null && top in globalVars) genExpr(NameE(top, line = line))
+            else { uncheckedLate = n; try { genExpr(p) } finally { uncheckedLate = null } }
+        if (v.t.llvm != "ptr") fail("isInitialized needs a lateinit property")
+        val r = emitT("icmp ne ptr ${v.v}, null")
+        releaseIfOwned(v)
+        return Val(r, Ty.I1)
+    }
+
     internal val lateinitFields by lazy { prog.classes.flatMap { c -> c.fields.filter { it.lateinit }.map { "${c.name}.${it.name}" } }.toSet() }
 
     /**
@@ -2648,7 +2663,8 @@ class NativeBackend(internal val prog: Program, internal val genericClasses: Map
                 val ft = ci.fields[idx].second
                 val fv = Val(emitT("load ${ft.llvm}, ptr ${emitT("getelementptr ${ci.llType}, ptr ${r.v}, i32 0, i32 ${idx + 2}")}${tbField(ft.llvm)}"), ft)
                 // Reading an unassigned `lateinit` reference property throws.
-                if (ft.llvm == "ptr" && (listOf(t.name) + ci.ancestors).any { "$it.$n" in lateinitFields }) {
+                if (uncheckedLate == n) uncheckedLate = null
+                else if (ft.llvm == "ptr" && (listOf(t.name) + ci.ancestors).any { "$it.$n" in lateinitFields }) {
                     val ok = label("li.ok"); val bad = label("li.unset")
                     condBr(emitT("icmp ne ptr ${fv.v}, null"), ok, bad)
                     startBlock(bad)
@@ -3280,6 +3296,7 @@ class NativeBackend(internal val prog: Program, internal val genericClasses: Map
         // User-declared functions and classes shadow the built-in ones (e.g. a user `fun check`).
         if (n !in sigs && n !in classes) when (n) {
             "kxExcName" -> return exceptionName(e.args.single())
+            IS_INIT -> return isInitialized(e.args.single())
             in ARC_BUILTINS -> return genArcBuiltin(n, e)
             in MATH_FUNS -> if (e.args.size == 1) return genExpr(e.args[0]).let { a -> mathCall(MATH_FUNS.getValue(n), if (a.t == Ty.F32) Ty.F32 else Ty.F64, a) }
             "atan2" -> if (e.args.size == 2) { val a = genExpr(e.args[0]); val b = genExpr(e.args[1]); return mathCall(n, if (a.t == Ty.F32 && b.t == Ty.F32) Ty.F32 else Ty.F64, a, b) }
@@ -3461,7 +3478,9 @@ class NativeBackend(internal val prog: Program, internal val genericClasses: Map
                 return Val("undef", Ty.Nothing)
             }
             "error", "TODO" -> {
-                val m = if (e.args.isEmpty()) Val(cstr("An operation is not implemented."), Ty.Str) else coerce(genExpr(e.args[0]), Ty.Str)
+                val m = if (e.args.isEmpty()) Val(cstr("An operation is not implemented."), Ty.Str)
+                    else if (n == "TODO") coerce(genExpr(StrL(listOf(StrText("An operation is not implemented: "), e.args[0]), line = line)), Ty.Str)
+                    else coerce(genExpr(e.args[0]), Ty.Str)
                 if (excMode) { throwNew(if (n == "error") "IllegalStateException" else "NotImplementedError", m); return Val("undef", Ty.Nothing) }
                 emit("call void @rt_panic(ptr ${m.v})"); emit("unreachable"); term = true
                 return Val("undef", Ty.Nothing)

@@ -93,6 +93,9 @@ data class WhenBranch(val conds: List<E>?, val body: Block)
 /** The pseudo function that joins a condition of a `when` branch with its guard; no name of a program has a `$`. */
 const val GUARD = "\$guard"
 
+/** The pseudo function of `isInitialized` of a `lateinit` property. */
+const val IS_INIT = "\$isInit"
+
 /** The guard of the `when` condition [c], or null. */
 fun guardOf(c: E?): E? = (c as? CallE)?.takeIf { (it.callee as? NameE)?.n == GUARD }?.args?.get(1)
 
