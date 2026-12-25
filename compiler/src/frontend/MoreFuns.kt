@@ -31,6 +31,8 @@ fun <T, K> ArrayList<T>.associateByTo(destination: HashMap<K, T>, keySelector: (
 fun <T, V> ArrayList<T>.associateWithTo(destination: HashMap<T, V>, valueSelector: (T) -> V): HashMap<T, V> { for (x in this) destination.put(x, valueSelector(x)); return destination }
 fun <T, K> ArrayList<T>.groupByTo(destination: HashMap<K, ArrayList<T>>, keySelector: (T) -> K): HashMap<K, ArrayList<T>> { for (x in this) { val k = keySelector(x); if (!destination.containsKey(k)) destination.put(k, ArrayList<T>()); destination.getValue(k).add(x) }; return destination }
 fun <T> ArrayList<T>.contentDeepToString(): String { val sb = StringBuilder(); sb.append("["); var i = 0; for (x in this) { if (i > 0) sb.append(", "); sb.append(x.kxDeepText()); i++ }; sb.append("]"); return sb.toString() }
+fun <T> ArrayList<T>.contentDeepEquals(other: ArrayList<T>): Boolean { if (size != other.size) return false; var i = 0; while (i < size) { if (!get(i).kxDeepEquals(other.get(i))) return false; i++ }; return true }
+fun <T> ArrayList<T>.contentDeepHashCode(): Int { var h = 1; for (x in this) h = 31 * h + x.kxDeepHash(); return h }
 fun <T> ArrayList<T>.asList(): ArrayList<T> = this
 fun <T> ArrayList<T>.contentHashCode(): Int = hashCode()
 fun <T> ArrayList<T>.replaceAll(operator: (T) -> T) { var i = 0; while (i < size) { this[i] = operator(get(i)); i++ } }
@@ -61,11 +63,16 @@ fun String.kxRange_removeRange(range: IntRange): String = kxReplaceRange(range.f
 fun String.kxRange_replaceRange(range: IntRange, replacement: String): String = kxReplaceRange(range.first, range.last + 1, replacement)
 """
 
-/** Needed by `contentDeepToString`: the text of an element, which may be an array itself. */
-private fun deepText(): String = "fun <T> T.kxDeepText(): String = \"\" + this\nfun <T> ArrayList<T>.kxDeepText(): String = contentDeepToString()\n" +
-    PRIMITIVES.joinToString("") { "fun ${it}Array.kxDeepText(): String = contentToString()\n" }
-
 private val PRIMITIVES = listOf("Int", "Long", "Byte", "Double", "Float", "Char", "Boolean", "UInt", "ULong")
+
+/** Needed by the `contentDeep` functions, by name: the same of an element, which may be an array itself. The first that fits is called, so the general one stands last. */
+private val DEEP_ELEMENTS: Map<String, String> = mapOf(
+    "contentDeepToString" to PRIMITIVES.joinToString("") { "fun ${it}Array.kxDeepText(): String = contentToString()\n" } +
+        "fun <T> ArrayList<T>.kxDeepText(): String = contentDeepToString()\nfun <T> T.kxDeepText(): String = \"\" + this\n",
+    "contentDeepEquals" to PRIMITIVES.joinToString("") { "fun ${it}Array.kxDeepEquals(other: ${it}Array): Boolean = contentEquals(other)\n" } +
+        "fun <T> ArrayList<T>.kxDeepEquals(other: ArrayList<T>): Boolean = contentDeepEquals(other)\nfun <T> T.kxDeepEquals(other: T): Boolean = this == other\n",
+    "contentDeepHashCode" to PRIMITIVES.joinToString("") { "fun ${it}Array.kxDeepHash(): Int = this.toList().hashCode()\n" } +
+        "fun <T> ArrayList<T>.kxDeepHash(): Int = contentDeepHashCode()\nfun <T> T.kxDeepHash(): Int = hashCode()\n")
 
 private fun arrayOf(t: String): String = t.lowercase() + "ArrayOf"
 
@@ -86,7 +93,7 @@ private val MORE_FUNS_BY_NAME: Map<String, List<String>> = MORE_FUNS.lines().fil
 val MORE_LIST_FUN_NAMES: Set<String> = MORE_FUNS.lines().filter { "ArrayList<T>." in it }.map { declaredName(it) }.toSet() - "replaceAll" + PRIMITIVES.map { "to${it}Array" }
 
 /** Those that take a whole sequence, whose elements are put into a list first. */
-val SEQUENCE_ENDS: Set<String> = MORE_LIST_FUN_NAMES - setOf("asReversed", "mapIndexedNotNull", "flatMapIndexed", "elementAt", "elementAtOrNull", "firstNotNullOf", "firstNotNullOfOrNull", "contentDeepToString", "contentHashCode", "asList", "single", "singleOrNull")
+val SEQUENCE_ENDS: Set<String> = MORE_LIST_FUN_NAMES - setOf("asReversed", "mapIndexedNotNull", "flatMapIndexed", "elementAt", "elementAtOrNull", "firstNotNullOf", "firstNotNullOfOrNull", "contentDeepToString", "contentDeepEquals", "contentDeepHashCode", "contentHashCode", "asList", "single", "singleOrNull")
 
 /** The functions that the program [text] mentions, with those that they call themselves. */
 fun moreFuns(text: String): String {
@@ -101,7 +108,7 @@ fun moreFuns(text: String): String {
         }
     }
     for (name in MORE_FUNS_BY_NAME.keys) if (name in words) add(name)
-    if ("contentDeepToString" in words) sb.append(deepText())
+    for ((name, elements) in DEEP_ELEMENTS) if (name in words) sb.append(elements)
     for (t in PRIMITIVES) {
         // A program may have a class `UIntArray` of its own.
         if (("${t}Array" in words || arrayOf(t) in words) && !Regex("\\bclass\\s+${t}Array\\b").containsMatchIn(text)) {
