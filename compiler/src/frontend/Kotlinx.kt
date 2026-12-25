@@ -26,6 +26,7 @@ val KOTLINX_COROUTINES = """
 open class CancellationException(message: String) : IllegalStateException(message)
 class TimeoutCancellationException(message: String) : CancellationException(message)
 class ClosedReceiveChannelException(message: String) : IllegalStateException(message)
+enum class CoroutineStart { DEFAULT, LAZY, UNDISPATCHED }
 object KxSched {
     // For selectUnbiased: a linear congruential generator with a fixed seed, so runs are repeatable like the clock.
     var seed = 1L
@@ -63,6 +64,12 @@ object KxSched {
         }
         ready[(readyHead + readySize) and (ready.size - 1)] = j
         readySize++
+    }
+    fun begin(j: Job, start: CoroutineStart) {
+        if (start == CoroutineStart.LAZY) j.lazy = true
+        // Runs at once, up to its first suspension.
+        else if (start == CoroutineStart.UNDISPATCHED) j.step()
+        else wake(j)
     }
     fun popReady(): Job {
         val j = ready[readyHead]!!
@@ -218,6 +225,8 @@ open class Job(body0: suspend () -> Unit) {
     var body: suspend () -> Unit = body0
     var handle = 0L
     var started = false
+    // Created with CoroutineStart.LAZY and not started yet.
+    var lazy = false
     var running = false
     var isCompleted = false
     var isCancelled = false
@@ -234,7 +243,13 @@ open class Job(body0: suspend () -> Unit) {
     val waiters = ArrayList<Job>()
     // Jobs suspended in a select that waits for this one.
     val selectors = ArrayList<Job>()
-    val isActive: Boolean get() = !isCompleted && !isCancelled
+    val isActive: Boolean get() = !isCompleted && !isCancelled && !lazy
+    fun start(): Boolean {
+        if (!lazy || isCompleted) return false
+        lazy = false
+        KxSched.wake(this)
+        return true
+    }
     fun cancelling(): Boolean {
         if (isCancelled) return true
         for (s in scopes) if (s.failure != null) return true
@@ -273,6 +288,7 @@ open class Job(body0: suspend () -> Unit) {
     // The joiner registers once per join (a spurious resume does not add it again) and unregisters when it leaves.
     suspend fun join() {
         val me = KxSched.me()
+        start()
         try {
             while (!isCompleted) {
                 if (me.joinTarget !== this) { waiters.add(me); me.joinTarget = this }
@@ -308,6 +324,8 @@ class Deferred<T>(val compute: suspend () -> T) {
         return kxUnchecked(result)
     }
     fun cancel() { job.cancel() }
+    fun start(): Boolean = job.start()
+    suspend fun join() { job.join() }
 }
 open class CoroutineScope {
     val children = ArrayList<Job>()
@@ -326,12 +344,12 @@ open class CoroutineScope {
         val o = owner
         if (o != null) KxSched.poke(o)
     }
-    fun launch(context: CoroutineContext = EmptyCoroutineContext, block: suspend CoroutineScope.() -> Unit): Job {
+    fun launch(context: CoroutineContext = EmptyCoroutineContext, start: CoroutineStart = CoroutineStart.DEFAULT, block: suspend CoroutineScope.() -> Unit): Job {
         val child = CoroutineScope()
-        return kxLaunch(child, context) { block(child) }
+        return kxLaunch(child, context, start) { block(child) }
     }
     // Starts body as a child job that runs in the given (new) scope.
-    fun kxLaunch(child: CoroutineScope, context: CoroutineContext, body: suspend () -> Unit): Job {
+    fun kxLaunch(child: CoroutineScope, context: CoroutineContext, start: CoroutineStart, body: suspend () -> Unit): Job {
         val parent = this
         val h = kxHandlerOf(context)
         child.handler = if (h != null) h else handler
@@ -345,7 +363,7 @@ open class CoroutineScope {
         j.scope = child; child.owner = j; j.scopes.add(child)
         // A detached job is not a child: the scope neither waits for it nor cancels it.
         if (!detached) children.add(j)
-        KxSched.wake(j)
+        KxSched.begin(j, start)
         return j
     }
     // A launched child failed: a supervisor hands the exception to the handler, a regular scope fails.
@@ -355,7 +373,7 @@ open class CoroutineScope {
     }
     // Like launch: the context's handler is inherited by the child scope, and async(SupervisorJob()) is detached
     // (its failure stays in the Deferred, for await, instead of failing this scope).
-    fun <T> async(context: CoroutineContext = EmptyCoroutineContext, block: suspend CoroutineScope.() -> T): Deferred<T> {
+    fun <T> async(context: CoroutineContext = EmptyCoroutineContext, start: CoroutineStart = CoroutineStart.DEFAULT, block: suspend CoroutineScope.() -> T): Deferred<T> {
         val child = CoroutineScope()
         val h = kxHandlerOf(context)
         child.handler = if (h != null) h else handler
@@ -373,7 +391,7 @@ open class CoroutineScope {
         }
         d.job.scope = child; child.owner = d.job; d.job.scopes.add(child)
         if (!detached) children.add(d.job)
-        KxSched.wake(d.job)
+        KxSched.begin(d.job, start)
         return d
     }
     fun cancelChildren() { for (c in children) c.cancel() }
@@ -454,6 +472,7 @@ suspend fun <T> supervisorScope(block: suspend CoroutineScope.() -> T): T {
 }
 class CoroutineExceptionHandler(val handler: (CoroutineContext, Throwable) -> Unit) : CoroutineContext
 class KxSupervisorJob : CoroutineContext
+data class CoroutineName(val name: String) : CoroutineContext
 fun SupervisorJob(): CoroutineContext = KxSupervisorJob()
 class KxCtx(val a: CoroutineContext, val b: CoroutineContext) : CoroutineContext
 operator fun CoroutineContext.plus(other: CoroutineContext): CoroutineContext = KxCtx(this, other)
@@ -705,7 +724,7 @@ class ProducerScope<T>(val channel: Channel<T>) : CoroutineScope(), SendChannel<
 fun <T> CoroutineScope.produce(context: CoroutineContext = EmptyCoroutineContext, capacity: Int = 0, block: suspend ProducerScope<T>.() -> Unit): ReceiveChannel<T> {
     val ch = Channel<T>(capacity)
     val p = ProducerScope<T>(ch)
-    ch.producer = kxLaunch(p, context) {
+    ch.producer = kxLaunch(p, context, CoroutineStart.DEFAULT) {
         try { block(p); p.joinChildren(); ch.close() }
         catch (e: Throwable) { val f = p.failure; ch.close(if (f != null) f else e); throw e }
     }
