@@ -4131,6 +4131,8 @@ class NativeBackend(internal val prog: Program, internal val genericClasses: Map
         }
     }
 
+    private val EACH = setOf("forEach", "onEach", "map", "filter")
+
     internal fun builderInfer(b: Block, recv: TypeRef, tps: List<String>, env: MutableMap<String, Ty>, lamParams: List<Pair<String, Ty>> = emptyList()) {
         val (ctps, methods0) = genericClasses[recv.name]?.let { cd -> cd.typeParams to cd.methods.groupBy { it.name }.mapValues { (_, fs) -> fs.first().params.map { it.type } } }
             ?: genericIfaces[recv.name]?.let { d -> d.typeParams to d.methods.groupBy { it.name }.mapValues { (_, fs) -> fs.first().params.map { it.type } } }
@@ -4178,6 +4180,9 @@ class NativeBackend(internal val prog: Program, internal val genericClasses: Map
             val sv = tenv; tenv = sv + env
             return try { resolve(ft) } catch (x: CompileError) { null } finally { tenv = sv }
         }
+        /** The parameters of the lambdas around each of [calls], as in `repeat(3) { emit(it) }` and `xs.forEach { x -> emit(x) }`. */
+        val lamsOf = HashMap<CallE, List<Pair<String, () -> Ty?>>>()
+        var lams = emptyList<Pair<String, () -> Ty?>>()
         val calls = ArrayList<CallE>()
         /** Names read in the body (also `this.p`): extension properties used there. */
         val names = HashSet<String>()
@@ -4186,9 +4191,15 @@ class NativeBackend(internal val prog: Program, internal val genericClasses: Map
             when (e) {
                 null -> {}
                 // Nested plain lambdas (`execute { yield(arg) }`) still see the builder's receiver.
-                is CallE -> { if (e.callee is NameE) calls.add(e)
+                is CallE -> { if (e.callee is NameE) calls.add(e.also { lamsOf[it] = lams })
                     else if (e.callee is MemberE && !e.callee.safe && (e.callee.recv as? NameE)?.n == "this") calls.add(CallE(NameE(e.callee.n, line = e.line), e.typeArgs, e.args, null, line = e.line))
-                    if (e.callee !is NameE) ex(e.callee); e.args.forEach { ex(it) }; e.lambda?.stmts?.forEach { stF(it) } }
+                    if (e.callee !is NameE) ex(e.callee); e.args.forEach { ex(it) }
+                    e.lambda?.let { b ->
+                        val f = e.callee; val around = lams
+                        lams = around + ((b.params.firstOrNull() ?: "it") to { if (f is NameE && f.n == "repeat") Ty.I32 else if (f is MemberE && f.n in EACH) loopVarType(f.recv) else null })
+                        b.stmts.forEach { stF(it) }
+                        lams = around
+                    } }
                 is LambdaE -> e.body.stmts.forEach { stF(it) }
                 is NamedE -> ex(e.e)
                 is BinE -> { ex(e.l); ex(e.r) }
@@ -4384,6 +4395,13 @@ class NativeBackend(internal val prog: Program, internal val genericClasses: Map
             }
             out
         }
+        /** [known] with the parameters of the lambdas around [c]. */
+        fun inside(c: CallE): List<Pair<String, Ty>> = lamsOf[c].orEmpty().fold(known as List<Pair<String, Ty>>) { names, (n, type) ->
+            val sc = Scope().also { sc -> names.forEach { (k, t) -> sc.vars[k] = Local("%probe.$k", t, false) } }
+            scopes.add(sc)
+            val t = try { type() } finally { scopes.removeAt(scopes.size - 1) }
+            names.filter { it.first != n } + listOfNotNull(t?.let { n to it })
+        }
         val nothingArgs = HashMap<String, HashSet<Ty>>()
         val sameAs = ArrayList<Pair<String, String>>()
         // Parameters bound by an argument here: `emit(Loading); emit(Data(x))` gives the common supertype of all arguments.
@@ -4404,7 +4422,7 @@ class NativeBackend(internal val prog: Program, internal val genericClasses: Map
                     rets[o.callee.n]?.let { subst(it) }?.let { r -> if (r.name in tps && r.args.isEmpty() && r.name != pr.name) sameAs.add(pr.name to r.name) }
                 val t = (if (o is NameE && lookup(o.n) == null) locals[o.n]?.type?.let { try { resolve(it) } catch (x: CompileError) { null } } else null)
                     ?: (if (o is NameE && lookup(o.n) == null) recvField(o.n) else null)
-                    ?: probeWith(lamParams, o) ?: probeWith(known, o) ?: return@forEachIndexed
+                    ?: probeWith(lamParams, o) ?: probeWith(inside(c), o) ?: return@forEachIndexed
                 // `yield(null)` / `yield(throw e)`: `Nothing?` / `Nothing` unless something else binds it (below).
                 if (pr.name in tps && pr.args.isEmpty() && ((t == Ty.RawPtr && o is NullL) || t == Ty.Nothing)) nothingArgs.getOrPut(pr.name) { HashSet() }.add(t)
                 if (again) { env[pr.name]?.let { old -> if (t != Ty.Nothing) lub(old, t)?.let { env[pr.name] = it } }; return@forEachIndexed }
