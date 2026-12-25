@@ -4527,7 +4527,7 @@ class NativeBackend(internal val prog: Program, internal val genericClasses: Map
             t is Ty.Cls || t is Ty.Iface -> {
                 val n = if (t is Ty.Cls) t.name else (t as Ty.Iface).name
                 val o = instOrigin[n]
-                if (o != null && (o.first == ref.name || o.first == OBJ_MAP && ref.name in MAP_TYPES) && o.second.size == ref.args.size) {
+                if (o != null && (o.first == ref.name || o.first == OBJ_MAP && ref.name in MAP_TYPES || o.first == "HashSet" && ref.name in SET_TYPES) && o.second.size == ref.args.size) {
                     val saved = tenv; tenv = emptyMap()
                     val tys = try { o.second.map { resolve(it) } } finally { tenv = saved }
                     ref.args.forEachIndexed { i, a -> unify(a, tys[i], tps, env) }
@@ -4539,6 +4539,7 @@ class NativeBackend(internal val prog: Program, internal val genericClasses: Map
 
     /** Top-level extension functions (`ext$Recv$name`) by name. */
     internal val extFuns: Map<String, List<FunD>> by lazy { prog.funs.filter { it.name.startsWith("ext$") }.groupBy { it.sourceName.removePrefix("ext$").substringAfter("$") } }
+    private val SET_TYPES = setOf("Set", "MutableSet", "LinkedHashSet")
     internal val LISTY = setOf("List", "MutableList", "ArrayList", "Array", "Collection", "MutableCollection", "Iterable")
 
     /**
@@ -4570,7 +4571,7 @@ class NativeBackend(internal val prog: Program, internal val genericClasses: Map
             is Ty.Cls -> {
                 val ci = classes.getValue(t.name)
                 val names = (listOf(t.name) + ci.ancestors + ci.supers)
-                recv.name in names || names.any { instOrigin[it]?.first == recv.name } || recv.name in MAP_TYPES && instOrigin[t.name]?.first == OBJ_MAP ||
+                recv.name in names || recv.name in SET_TYPES && instOrigin[t.name]?.first == "HashSet" && (recv.args.any { it.name in tps } || resolveOrNull(recv) == t) || names.any { instOrigin[it]?.first == recv.name } || recv.name in MAP_TYPES && instOrigin[t.name]?.first == OBJ_MAP ||
                     recv.name == "Iterable" && copiesToList(t)
             }
             is Ty.Iface -> recv.name == t.name || instOrigin[t.name]?.first == recv.name ||
