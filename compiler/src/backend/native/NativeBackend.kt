@@ -269,7 +269,10 @@ class NativeBackend(internal val prog: Program, internal val genericClasses: Map
         withTemps(vs) { xs -> genNamedCall(fn, CallE(NameE(fn, line = line), emptyList(), xs, null, line = line)) }
 
     /** May a method with the signature [sub] override [sup]? The result may be a subtype (references are passed alike) or `Nothing`: no result. */
-    private fun mayOverride(sub: FunSig, sup: FunSig): Boolean = sub.params == sup.params && (sub.ret == Ty.Nothing || elemUpcast(sub.ret, sup.ret))
+    private fun mayOverride(sub: FunSig, sup: FunSig): Boolean = sub.params == sup.params && (sub.ret == Ty.Nothing || elemUpcast(sub.ret, sup.ret) || boxesResult(sup.ret, sub.ret))
+
+    /** Is a result [t] boxed where [sup] is expected (`Int` for `Int?` and for `Any`)? Such an override needs a bridge. */
+    private fun boxesResult(sup: Ty, t: Ty): Boolean = t != Ty.Unit && t != Ty.Nothing && (isAny(sup) || sup is Ty.NBox && sup.inner == t)
 
     internal fun coerce(v: Val, t: Ty): Val {
         if (v.t == t) return v
@@ -521,7 +524,7 @@ class NativeBackend(internal val prog: Program, internal val genericClasses: Map
             fail("custom exception class ${c.name} is not supported on the dotnet target")
         for (c in classes.values) genClass(c)
         if (compilationContext.clrObjects) genClrReleases()
-        for ((k, sup) in bridged) genBridge(k.substringBefore('.'), k.substringAfter('.'), sup)
+        for ((k, sup) in bridged + classBridged) genBridge(k.substringBefore('.'), k.substringAfter('.'), sup)
         val main = sigs["main"] ?: throw CompileError("no main function")
         genGlobals()
         for (f in prog.funs) if (f.typeParams.isEmpty()) skipWhileCollecting { genFun(f, null) }
@@ -606,6 +609,12 @@ class NativeBackend(internal val prog: Program, internal val genericClasses: Map
      */
     internal val bridged = LinkedHashMap<String, FunSig>()
 
+    /**
+     * The same for a method of a superclass (`override fun f(): Int` for `open fun f(): Int?`): "C.m#narrow:R" -> the signature
+     * with the result R. A virtual call on a class whose `m` returns R uses the slot `m#narrow:R`, where there is one.
+     */
+    internal val classBridged = LinkedHashMap<String, FunSig>()
+
     internal fun reprDiffers(sup: Ty, t: Ty) = sup.llvm != t.llvm || sup != t && (isAny(sup) || isAny(t)) && t !is Ty.Cls && t !is Ty.Iface
 
     internal fun computeBridges() {
@@ -613,8 +622,11 @@ class NativeBackend(internal val prog: Program, internal val genericClasses: Map
             val ms = methodSigs["$impl.$m"] ?: continue
             if (ms.ret == Ty.Nothing) continue  // it never returns a value to convert
             val widened = nothingSupers(c)
-            for (a in c.ancestors) if (a !in widened) methodSigs["$a.$m"]?.let { sup -> if (reprDiffers(sup.ret, ms.ret))
-                fail("override ${c.name}.$m returns ${ms.ret} where ${sup.ret} is expected (bridges between classes are not supported)") }
+            for (a in c.ancestors) if (a !in widened) methodSigs["$a.$m"]?.let { sup -> if (reprDiffers(sup.ret, ms.ret)) {
+                if (!boxesResult(sup.ret, ms.ret) || sup.params != ms.params || sup.suspend || compilationContext.clrObjects)
+                    fail("override ${c.name}.$m returns ${ms.ret} where ${sup.ret} is expected (this bridge between classes is not supported)")
+                classBridged["${c.name}.$m$NARROW:${sup.ret}"] = sup
+            } }
             val isups = c.supers.filter { it !in widened }.mapNotNull { ifaces[it]?.methods?.get(m) }
             // An inferred base signature may have been missing when we visited the subclass.
             // The CLR dispatch table has one slot per name, even for unrelated pointer types.
@@ -635,11 +647,13 @@ class NativeBackend(internal val prog: Program, internal val genericClasses: Map
             }
         }
         for (k in bridged.keys) { val m = k.substringAfter('.') + NARROW; if (m !in slots) slots.add(m) }
+        for (k in classBridged.keys) { val m = k.substringAfter('.'); if (m !in slots) slots.add(m) }
     }
 
-    /** Bridge `@br.C.m`: calls C's implementation of [m] and converts the result to the interface signature's type. */
-    internal fun genBridge(cn: String, m: String, sup: FunSig) {
+    /** Bridge `@br.C.m` for the slot [slot] of the method m: calls C's implementation and converts the result to the interface signature's type. */
+    internal fun genBridge(cn: String, slot: String, sup: FunSig) {
         val c = classes.getValue(cn)
+        val m = slot.substringBefore(NARROW)
         val impl = c.impl.getValue(m)
         val ms = methodSigs.getValue("$impl.$m")
         allocas = StringBuilder(); body = StringBuilder(); tmpN = 0; refVals.clear(); lblN = 0; cur = "entry"; term = false
@@ -650,9 +664,12 @@ class NativeBackend(internal val prog: Program, internal val genericClasses: Map
         val ps = sup.params.mapIndexed { i, t -> "${t.llvm} %a$i" }
         val r = Val(emitT("call ${ms.ret.llvm} @m.$impl.$m(ptr %this${ps.joinToString("") { ", $it" }})"), ms.ret, ms.ret.isRef)
         emitReturn(r)
-        funcs.append("define internal ${sup.ret.llvm} @br.$cn.$m(${(listOf("ptr %this") + ps).joinToString(", ")}) nounwind${dbgSuffix()} {\nentry:\n")
+        funcs.append("define internal ${sup.ret.llvm} @${bridgeName(cn, slot)}(${(listOf("ptr %this") + ps).joinToString(", ")}) nounwind${dbgSuffix()} {\nentry:\n")
         funcs.append(allocas).append(body).append("}\n\n")
     }
+
+    private fun bridgeName(cn: String, slot: String) =
+        if (NARROW !in slot) "br.$cn.$slot" else "br.$cn.${slot.substringBefore(NARROW)}.${slots.indexOf(slot)}"
 
     /** Prelude exceptions on the dotnet target are [ClrExc] records, not native vtable classes. */
     internal fun clrPreludeException(name: String) = compilationContext.clrExceptions && name in ClrExc.ids
@@ -727,10 +744,12 @@ class NativeBackend(internal val prog: Program, internal val genericClasses: Map
         val vt = listOf("ptr @rel.${c.name}", if (hooks) "ptr @trav.${c.name}" else "ptr null", if (hooks) "ptr @relo.${c.name}" else "ptr null", "ptr @free.${c.name}",
             "ptr ${if (c.name in cyclic) cyclicSlot(c) else "null"}") +
             slots.map { m ->
-                val base = m.removeSuffix(NARROW)
+                val base = m.substringBefore(NARROW)
                 when {
                     m.endsWith(NARROW) -> c.impl[base]?.takeIf { "$it.$base" in methodSigs }?.let { "ptr @m.$it.$base" } ?: "ptr null"
-                    "${c.name}.$m" in bridged -> "ptr @br.${c.name}.$m"
+                    "${c.name}.$m" in bridged || "${c.name}.$m" in classBridged -> "ptr @${bridgeName(c.name, m)}"
+                    // Called where `m` has this result: in the class itself or in one above it.
+                    NARROW in m -> c.impl[base]?.takeIf { (c.ancestors + c.name).any { a -> methodSigs["$a.$base"]?.ret?.toString() == m.substringAfter("$NARROW:") } }?.let { "ptr @m.$it.$base" } ?: "ptr null"
                     // A generic method has the name of a method of another interface: only its instances have code.
                     else -> c.impl[m]?.takeIf { c.methods.getValue(m).typeParams.isEmpty() }?.let { "ptr @m.$it.$m" } ?: "ptr null"
                 }
@@ -5390,7 +5409,7 @@ class NativeBackend(internal val prog: Program, internal val genericClasses: Map
         }
         if (ci.name in poly) {
             val vt = emitT("load ptr, ptr ${emitT("getelementptr i8, ptr ${r.v}, i64 8")}")
-            val slot = if (n + NARROW in slots) n + NARROW else n
+            val slot = listOf("$n$NARROW:${sig.ret}", n + NARROW).firstOrNull { it in slots } ?: n
             val fp = emitT("load ptr, ptr ${emitT("getelementptr ptr, ptr $vt, i64 ${slots.indexOf(slot) + VT_HEADER}")}")
             return finishCall("call ${sig.ret.llvm} $fp(ptr ${r.v}${args.joinToString("") { ", ${it.t.llvm} ${it.v}" }})", sig.ret, args, r, susp = sig.suspend)
         }
