@@ -380,7 +380,7 @@ class NativeBackend(internal val prog: Program, internal val genericClasses: Map
         val ok = label("idx.ok"); val bad = label("idx.bad")
         emit("br i1 ${emitT("icmp ult i64 ${i.v}, $len")}, label %$ok, label %$bad, !prof !0"); term = true
         startBlock(bad)
-        if (excMode) throwNew("ArrayIndexOutOfBoundsException", sbMsg("Index ", Val(i.v, Ty.I64), " out of bounds for length ", Val(len, Ty.I64)))
+        if (excMode) throwOutOfBounds("ArrayIndexOutOfBoundsException", r, i, len)
         else { emit("call void @rt_oob(i64 ${i.v}, i64 $len)"); emit("unreachable"); term = true }
         startBlock(ok)
         return emitT("getelementptr ${et.llvm}, ptr ${emitT("getelementptr i8, ptr ${r.v}, i64 8")}, i64 ${i.v}")
@@ -1722,7 +1722,7 @@ class NativeBackend(internal val prog: Program, internal val genericClasses: Map
                     withPendingTemp(r) {
                         val i = coerce(genExpr(target.idx), Ty.I64)
                         val v = consume(coerce(genArg(value), elem))
-                        withPendingTemp(v) { listIdx(r, i) }
+                        withPendingTemp(v) { listIdx(Val(r.v, r.t), i) }
                         val old = emitT("call i64 @rt_list_set(ptr ${r.v}, i64 ${i.v}, i64 ${toSlot(v)})")
                         if (elem.isRef) release(Val(fromSlot(old, elem), elem))
                     }
@@ -1983,7 +1983,7 @@ class NativeBackend(internal val prog: Program, internal val genericClasses: Map
                 if (!builtinIndexable(e.recv, false)) return genExpr(CallE(MemberE(e.recv, "get", false, line = e.line), emptyList(), listOf(e.idx), null, line = e.line))
                 val r = genExpr(e.recv)
                 if (r.t is Ty.Cls || r.t is Ty.Iface) return method(r, "get", opCall("get", e.idx))
-                val i0 = genExpr(e.idx)
+                val i0 = withPendingTemp(r) { genExpr(e.idx) }
                 val i = if (r.t is Ty.MapTy) i0 else coerce(i0, Ty.I64)
                 val res = when (val rt = r.t) {
                     is Ty.Arr -> Val(emitT("load ${rt.elem.llvm}, ptr ${elemPtr(r, i)}${tbElem(rt.elem.llvm)}"), rt.elem)
@@ -2143,6 +2143,13 @@ class NativeBackend(internal val prog: Program, internal val genericClasses: Map
     /** `throw Cls(msg)` for a computed message value. */
     internal fun throwNew(cls: String, msg: Val) {
         withTemps(listOf(msg)) { (m) -> throwValue(genNamedCall(cls, CallE(NameE(cls), emptyList(), listOf(m), null))); Val("undef", Ty.Nothing) }
+        neverReturns()  // releasing an owned message started a block after the throw
+    }
+
+    /** Throws for index [i] of [r], which has [len] elements. A temporary `r` has no owner that unwinding would release. */
+    private fun throwOutOfBounds(cls: String, r: Val, i: Val, len: String) {
+        val msg = sbMsg("Index ", Val(i.v, Ty.I64), " out of bounds for length ", Val(len, Ty.I64))
+        withPendingTemp(r) { throwNew(cls, msg) }
     }
 
     /** A string built from literal parts and values (for runtime error messages). */
@@ -2162,7 +2169,7 @@ class NativeBackend(internal val prog: Program, internal val genericClasses: Map
         val ok = label("sidx.ok"); val bad = label("sidx.bad")
         emit("br i1 ${emitT("icmp ult i64 ${i.v}, $len")}, label %$ok, label %$bad, !prof !0"); term = true
         startBlock(bad)
-        if (excMode) throwNew("IndexOutOfBoundsException", sbMsg("Index ", Val(i.v, Ty.I64), " out of bounds for length ", Val(len, Ty.I64)))
+        if (excMode) throwOutOfBounds("IndexOutOfBoundsException", r, i, len)
         else { emit("call void @rt_oob(i64 ${i.v}, i64 $len)"); emit("unreachable"); term = true }
         startBlock(ok)
     }
@@ -2174,7 +2181,7 @@ class NativeBackend(internal val prog: Program, internal val genericClasses: Map
         val bad = label("lidx.bad"); val ok = label("lidx.ok")
         emit("br i1 ${emitT("icmp ult i64 ${i.v}, $n")}, label %$ok, label %$bad, !prof !0"); term = true
         startBlock(bad)
-        throwNew("IndexOutOfBoundsException", sbMsg("Index ", Val(i.v, Ty.I64), " out of bounds for length ", Val(n, Ty.I64)))
+        throwOutOfBounds("IndexOutOfBoundsException", r, i, n)
         startBlock(ok)
     }
 

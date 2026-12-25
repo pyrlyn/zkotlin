@@ -720,13 +720,14 @@ internal fun NativeBackend.method(r: Val, n0: String, e0: CallE): Val {
             Val("true", Ty.I1)
         }
         t is Ty.ListTy && n == "get" -> {
-            val i = coerce(genExpr(e.args.single()), Ty.I64)
+            val i = withPendingTemp(r) { coerce(genExpr(e.args.single()), Ty.I64) }
             listIdx(r, i)
             val v = Val(fromSlot(emitT("call i64 @rt_list_get(ptr ${r.v}, i64 ${i.v})"), t.elem), t.elem)
             if (r.owned) consume(v) else v
         }
         t is Ty.ListTy && n == "removeAt" -> {
-            val i = coerce(genExpr(e.args.single()), Ty.I64)
+            val i = withPendingTemp(r) { coerce(genExpr(e.args.single()), Ty.I64) }
+            listIdx(r, i)
             Val(fromSlot(emitT("call i64 @rt_list_remove_at(ptr ${r.v}, i64 ${i.v})"), t.elem), t.elem, t.elem.isRef)
         }
         // The read-only functions of `CharSequence` work on the current text.
