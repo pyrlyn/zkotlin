@@ -518,7 +518,7 @@ internal fun NativeBackend.method(r: Val, n0: String, e0: CallE): Val {
     if (n == "toMutableList" && e0.args.isEmpty() && !hasMember(t, n) && extFuns[n].orEmpty().none { extMatches(t, it.params[0].type, it.typeParams) }) return method(r, "toList", e0)
     // `text.replace(regex, "x")`, `text.split(regex)`: the library's extensions under names of their own, for the members of a string take strings.
     if (t == Ty.Str && n in REGEX_ARGUMENT && "kxr_$n" in extFuns && e0.args.isNotEmpty() && (probeType(e0.args[0].let { if (it is NamedE) it.e else it }) as? Ty.Cls)?.name == "Regex")
-        return method(r, "kxr_$n", e0)
+        return method(r, if (n == "replace" && allArgs(e0).last().let { it is LambdaE || probeType(it) != Ty.Str }) "kxrp_$n" else "kxr_$n", e0)
     // `split(",", ";", limit = 2)`: several delimiters or a limit.
     if (t == Ty.Str && n == "split" && "kxSplit" in extFuns && e0.args.size > 1 && e0.args.all { it !is NamedE || it.name == "limit" }) {
         val delims = e0.args.filter { it !is NamedE }.map { if (probeType(it) == Ty.Char) strL(it) else it }
