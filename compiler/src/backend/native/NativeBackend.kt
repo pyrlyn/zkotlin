@@ -2955,7 +2955,6 @@ class NativeBackend(internal val prog: Program, internal val genericClasses: Map
             }
         }
         // A local variable that cannot be called does not hide a function (`fun f(random: Random) = random(random)`).
-        fun callable(t: Ty) = fnSig(t) != null || hasMemberNamed(t, "invoke")
         if (callee is NameE && (funShadows || lookup(callee.n)?.let { callable(it.t) } != true || (callee.n in classes && scopes.none { callee.n in it.vars }))) return genNamedCall(callee.n, e)
         if (callee is MemberE) {
             if (callee.safe) return safe(callee.recv) { r -> method(r, callee.n, e) }
@@ -2967,11 +2966,20 @@ class NativeBackend(internal val prog: Program, internal val genericClasses: Map
             }
             return method(genExpr(callee.recv), callee.n, e)
         }
-        val f = genExpr(callee)
-        if (fnSig(f.t) != null) return invokeFn(f, e)
-        // `x(args)` on a value whose class or interface declares `operator fun invoke` (or inherits it from a function type).
-        if (hasMemberNamed(f.t, "invoke")) return method(f, "invoke", e)
-        fail("unsupported call")
+        return invokeValue(genExpr(callee), e) ?: fail("unsupported call")
+    }
+
+    /** The function type that a class implements (`class F : (Int) -> Int`). */
+    private fun fnSuper(t: Ty): Ty? = (t as? Ty.Cls)?.let { classes[it.name] }?.supers?.map { Ty.Iface(it) }?.firstOrNull { fnSig(it) != null }
+
+    /** Can a value of type [t] be called: a function, or an object with `operator fun invoke` (its own or of a function type)? */
+    internal fun callable(t: Ty): Boolean = fnSig(t) != null || hasMemberNamed(t, "invoke") || fnSuper(t) != null
+
+    /** `f(args)` for a value [f]; null if it is not [callable]. */
+    internal fun invokeValue(f: Val, e: CallE): Val? = when {
+        fnSig(f.t) != null -> invokeFn(f, e)
+        hasMemberNamed(f.t, "invoke") -> method(f, "invoke", e)
+        else -> fnSuper(f.t)?.let { invokeFn(Val(f.v, it, f.owned), e) }
     }
 
     internal val funDecls by lazy { prog.funs.associateBy { it.name } }
@@ -3278,7 +3286,8 @@ class NativeBackend(internal val prog: Program, internal val genericClasses: Map
         }
         val e0 = if (lookup(n) == null) withCtx(funDecls[n]?.params, e00) ?: e00 else e00
         if (n in classDecls && lookup(n) == null) secondaryFor(n, e0)?.let { return genNamedCall(it, e0) }
-        owner?.let { o -> val i = o.index(n); if (i >= 0 && methodName(Ty.Cls(o.name), n, e0) !in o.methods && fnSig(o.fields[i].second) != null) {
+        owner?.let { o -> val i = o.index(n); if (i >= 0 && methodName(Ty.Cls(o.name), n, e0) !in o.methods && callable(o.fields[i].second)) {
+            if (fnSig(o.fields[i].second) == null) return invokeValue(property(Val("%this", Ty.Cls(o.name)), n), e0)!!
             // `f()` for a property `f: R.() -> X`: `this` is the receiver.
             val self = isRecvFn(o.fields[i].second) && fnSig(o.fields[i].second)!!.params.size == allArgs(e0).size + 1
             return invokeFn(property(Val("%this", Ty.Cls(o.name)), n), if (self) CallE(e0.callee, e0.typeArgs, listOf(NameE("this", line = line)) + e0.args, e0.lambda, line = e0.line) else e0)
@@ -3703,6 +3712,8 @@ class NativeBackend(internal val prog: Program, internal val genericClasses: Map
             if (lookup("this") != null) return method(genExpr(NameE("this", line = line)), n, e)
             owner?.let { o -> if (extFuns[n] != null) return method(Val("%this", Ty.Cls(o.name)), n, e) }
         }
+        // `p(args)` for a property `p` of the class whose getter returns something callable.
+        if (n !in sigs) probeType(NameE(n, line = line))?.takeIf(::callable)?.let { return invokeValue(genExpr(NameE(n, line = line)), e)!! }
         val sig = sigs[n] ?: fail("unknown function '$n'")
         val all = allArgs(e)
         if (sig.params.size != all.size) fail("$n expects ${sig.params.size} arguments")

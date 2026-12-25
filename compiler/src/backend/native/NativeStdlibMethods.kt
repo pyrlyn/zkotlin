@@ -569,8 +569,7 @@ internal fun NativeBackend.method(r: Val, n0: String, e0: CallE): Val {
         return withTemps(listOf(r)) { (x) ->
             val pe = MemberE(x, n, false, line = line)
             val f = genExpr(pe)
-            if (fnSig(f.t) == null) fail("unknown method ${t}.$n()")
-            invokeFn(f, CallE(pe, e0.typeArgs, e0.args, e0.lambda, line = line))
+            invokeValue(f, CallE(pe, e0.typeArgs, e0.args, e0.lambda, line = line)) ?: fail("unknown method ${t}.$n()")
         }
     }
     if (n == "count" && argc == 0 && t is Ty.ListTy) return property(r, "size")
@@ -629,8 +628,8 @@ internal fun NativeBackend.method(r: Val, n0: String, e0: CallE): Val {
             val i = coerce(genExpr(e.args.single()), Ty.I64)
             Val(emitT("getelementptr i8, ptr ${emitT("getelementptr i8, ptr ${r.v}, i64 8")}, i64 ${i.v}"), Ty.RawPtr)
         }
-        t is Ty.Cls && n !in classes.getValue(t.name).methods && classes.getValue(t.name).index(n) >= 0 && fnSig(classes.getValue(t.name).let { c -> c.fields[c.index(n)].second }) != null -> {
-            return invokeFn(property(r, n), e) // property() takes over an owned receiver
+        t is Ty.Cls && n !in classes.getValue(t.name).methods && classes.getValue(t.name).index(n) >= 0 && callable(classes.getValue(t.name).let { c -> c.fields[c.index(n)].second }) -> {
+            return invokeValue(property(r, n), e)!! // property() takes over an owned receiver
         }
         t is Ty.Cls || t is Ty.Iface -> {
             val v = if (t is Ty.Cls) callMethod(r, classes.getValue(t.name), n, e) else callIface(r, ifaces.getValue((t as Ty.Iface).name), n, e)
