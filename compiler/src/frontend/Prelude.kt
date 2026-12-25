@@ -333,15 +333,18 @@ fun <T, R> T.runCatching(block: T.() -> R): Result<R> {
 """
 private val RESULT_USE = Regex("""\bResult\b|\brunCatching\b""")
 
-/** `Pair`, `Triple` and `to`. */
+/**
+ * `Pair`, `Triple` and `to`. The library does not call a type parameter `A`, `B` or `C`: in the instances it would hide
+ * the class of that name that many programs have.
+ */
 const val PAIRS = """
-data class Pair<A, B>(val first: A, val second: B) {
+data class Pair<XA, XB>(val first: XA, val second: XB) {
     override fun toString(): String = "(" + first + ", " + second + ")"
 }
-data class Triple<A, B, C>(val first: A, val second: B, val third: C) {
+data class Triple<XA, XB, XC>(val first: XA, val second: XB, val third: XC) {
     override fun toString(): String = "(" + first + ", " + second + ", " + third + ")"
 }
-infix fun <A, B> A.to(that: B): Pair<A, B> = Pair(this, that)
+infix fun <XA, XB> XA.to(that: XB): Pair<XA, XB> = Pair(this, that)
 """
 private val PAIR_USE = Regex("\\bPair\\b|\\bTriple\\b|\\bto\\b")
 
@@ -784,7 +787,7 @@ fun <T, K> ArrayList<T>.groupBy(keySelector: (T) -> K): HashMap<K, ArrayList<T>>
 fun <T, K> ArrayList<T>.associateBy(keySelector: (T) -> K): HashMap<K, T> { val m = HashMap<K, T>(); for (x in this) m.put(keySelector(x), x); return m }
 fun <T, V> ArrayList<T>.associateWith(valueSelector: (T) -> V): HashMap<T, V> { val m = HashMap<T, V>(); for (x in this) m.put(x, valueSelector(x)); return m }
 fun <T, K, V> ArrayList<T>.associate(transform: (T) -> Pair<K, V>): HashMap<K, V> { val m = HashMap<K, V>(); for (x in this) { val p = transform(x); m.put(p.first, p.second) }; return m }
-fun <A, B> ArrayList<Pair<A, B>>.unzip(): Pair<ArrayList<A>, ArrayList<B>> { val a = ArrayList<A>(); val b = ArrayList<B>(); for (p in this) { a.add(p.first); b.add(p.second) }; return Pair(a, b) }
+fun <XA, XB> ArrayList<Pair<XA, XB>>.unzip(): Pair<ArrayList<XA>, ArrayList<XB>> { val a = ArrayList<XA>(); val b = ArrayList<XB>(); for (p in this) { a.add(p.first); b.add(p.second) }; return Pair(a, b) }
 fun <K, V> ArrayList<Pair<K, V>>.toMap(): HashMap<K, V> { val m = HashMap<K, V>(); for (p in this) m.put(p.first, p.second); return m }
 fun <T> ArrayList<T>.maxOrNull(): T? { if (size == 0) return null; var m = get(0); for (x in this) if (x > m) m = x; return m }
 fun <T> ArrayList<T>.minOrNull(): T? { if (size == 0) return null; var m = get(0); for (x in this) if (x < m) m = x; return m }
@@ -1968,7 +1971,7 @@ private val EXTRA_PARTS = listOf(
 )
 
 private val IMPLICIT_RECEIVER = Regex("""\b(apply|run|with|build(String|List|Set|Map))\s*[({<]|\b(fun|val|var)\s+(<[^>]*>\s*)?\w+(<[^>\n]*>)?\??\.\w+""")
-private val IMPLICIT_CALL = Regex("""[{;(=\n]\s*(\w+)\s*([({<])""")
+private val IMPLICIT_CALL = Regex("""(?<![.\w])(?<!fun )(\w+)\s*([({<])""")
 
 private val MEMBER_REFERENCE = Regex("""[\w>)]\s*\??::\s*(\w+)""")
 

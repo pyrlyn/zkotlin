@@ -19,13 +19,13 @@ fun <T, R> ArrayList<T>.mapIndexedNotNull(transform: (Int, T) -> R?): ArrayList<
 fun <T, R> ArrayList<T>.flatMapIndexed(transform: (Int, T) -> ArrayList<R>): ArrayList<R> { val r = ArrayList<R>(); var i = 0; for (x in this) { for (y in transform(i, x)) r.add(y); i++ }; return r }
 fun <T, R> ArrayList<T>.firstNotNullOfOrNull(transform: (T) -> R?): R? { for (x in this) { val y = transform(x); if (y != null) return y }; return null }
 fun <T, R> ArrayList<T>.firstNotNullOf(transform: (T) -> R?): R { for (x in this) { val y = transform(x); if (y != null) return y }; throw NoSuchElementException("No element of the collection was transformed to a non-null value.") }
-fun <T, C> ArrayList<T>.toCollection(destination: C): C { for (x in this) destination.add(x); return destination }
-fun <T, R, C> ArrayList<T>.mapTo(destination: C, transform: (T) -> R): C { for (x in this) destination.add(transform(x)); return destination }
-fun <T, R, C> ArrayList<T>.mapIndexedTo(destination: C, transform: (Int, T) -> R): C { var i = 0; for (x in this) { destination.add(transform(i, x)); i++ }; return destination }
-fun <T, R, C> ArrayList<T>.mapNotNullTo(destination: C, transform: (T) -> R?): C { for (x in this) { val y = transform(x); if (y != null) destination.add(y) }; return destination }
-fun <T, R, C> ArrayList<T>.flatMapTo(destination: C, transform: (T) -> ArrayList<R>): C { for (x in this) for (y in transform(x)) destination.add(y); return destination }
-fun <T, C> ArrayList<T>.filterTo(destination: C, predicate: (T) -> Boolean): C { for (x in this) if (predicate(x)) destination.add(x); return destination }
-fun <T, C> ArrayList<T>.filterNotTo(destination: C, predicate: (T) -> Boolean): C { for (x in this) if (!predicate(x)) destination.add(x); return destination }
+fun <T, XC> ArrayList<T>.toCollection(destination: XC): XC { for (x in this) destination.add(x); return destination }
+fun <T, R, XC> ArrayList<T>.mapTo(destination: XC, transform: (T) -> R): XC { for (x in this) destination.add(transform(x)); return destination }
+fun <T, R, XC> ArrayList<T>.mapIndexedTo(destination: XC, transform: (Int, T) -> R): XC { var i = 0; for (x in this) { destination.add(transform(i, x)); i++ }; return destination }
+fun <T, R, XC> ArrayList<T>.mapNotNullTo(destination: XC, transform: (T) -> R?): XC { for (x in this) { val y = transform(x); if (y != null) destination.add(y) }; return destination }
+fun <T, R, XC> ArrayList<T>.flatMapTo(destination: XC, transform: (T) -> ArrayList<R>): XC { for (x in this) for (y in transform(x)) destination.add(y); return destination }
+fun <T, XC> ArrayList<T>.filterTo(destination: XC, predicate: (T) -> Boolean): XC { for (x in this) if (predicate(x)) destination.add(x); return destination }
+fun <T, XC> ArrayList<T>.filterNotTo(destination: XC, predicate: (T) -> Boolean): XC { for (x in this) if (!predicate(x)) destination.add(x); return destination }
 fun <T, K, V> ArrayList<T>.associateTo(destination: HashMap<K, V>, transform: (T) -> Pair<K, V>): HashMap<K, V> { for (x in this) { val p = transform(x); destination.put(p.first, p.second) }; return destination }
 fun <T, K> ArrayList<T>.associateByTo(destination: HashMap<K, T>, keySelector: (T) -> K): HashMap<K, T> { for (x in this) destination.put(keySelector(x), x); return destination }
 fun <T, V> ArrayList<T>.associateWithTo(destination: HashMap<T, V>, valueSelector: (T) -> V): HashMap<T, V> { for (x in this) destination.put(x, valueSelector(x)); return destination }

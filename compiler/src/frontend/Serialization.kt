@@ -605,25 +605,25 @@ class MapSerializer<K, V>(val kxKey: KSerializer<K>, val kxValue: KSerializer<V>
     }
 }
 fun kxPart(decoder: Decoder, o: JsonObject, name: String): JsonElement = o[name] ?: throw decoder.kxMissing(o, "kotlin.Pair", listOf("first", "second"))
-class PairSerializer<A, B>(val kxA: KSerializer<A>, val kxB: KSerializer<B>) : KSerializer<Pair<A, B>> {
+class PairSerializer<XA, XB>(val kxA: KSerializer<XA>, val kxB: KSerializer<XB>) : KSerializer<Pair<XA, XB>> {
     override val descriptor = SerialDescriptor("kotlin.Pair", "CLASS", listOf("first", "second"))
-    override fun serialize(encoder: Encoder, value: Pair<A, B>) {
+    override fun serialize(encoder: Encoder, value: Pair<XA, XB>) {
         val c = CompositeEncoder(encoder)
         c.kxField("first", kxA, value.first); c.kxField("second", kxB, value.second); c.kxEnd()
     }
-    override fun deserialize(decoder: Decoder): Pair<A, B> {
+    override fun deserialize(decoder: Decoder): Pair<XA, XB> {
         val o = decoder.kxObject()
         val a = decoder.kxRead(".first", kxPart(decoder, o, "first"), kxA); val b = decoder.kxRead(".second", kxPart(decoder, o, "second"), kxB)
         return Pair(a, b)
     }
 }
-class TripleSerializer<A, B, C>(val kxA: KSerializer<A>, val kxB: KSerializer<B>, val kxC: KSerializer<C>) : KSerializer<Triple<A, B, C>> {
+class TripleSerializer<XA, XB, XC>(val kxA: KSerializer<XA>, val kxB: KSerializer<XB>, val kxC: KSerializer<XC>) : KSerializer<Triple<XA, XB, XC>> {
     override val descriptor = SerialDescriptor("kotlin.Triple", "CLASS", listOf("first", "second", "third"))
-    override fun serialize(encoder: Encoder, value: Triple<A, B, C>) {
+    override fun serialize(encoder: Encoder, value: Triple<XA, XB, XC>) {
         val c = CompositeEncoder(encoder)
         c.kxField("first", kxA, value.first); c.kxField("second", kxB, value.second); c.kxField("third", kxC, value.third); c.kxEnd()
     }
-    override fun deserialize(decoder: Decoder): Triple<A, B, C> {
+    override fun deserialize(decoder: Decoder): Triple<XA, XB, XC> {
         val o = decoder.kxObject()
         val a = decoder.kxRead(".first", kxPart(decoder, o, "first"), kxA); val b = decoder.kxRead(".second", kxPart(decoder, o, "second"), kxB)
         return Triple(a, b, decoder.kxRead(".third", kxPart(decoder, o, "third"), kxC))

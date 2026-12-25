@@ -903,11 +903,11 @@ fun <T, R> Flow<T>.flatMapLatest(f: suspend (T) -> Flow<R>): Flow<R> {
     }
 }
 // Pairs elements by position; the result ends, and the longer flow is cancelled, when the shorter one ends.
-fun <A, B, R> Flow<A>.zip(other: Flow<B>, f: suspend (A, B) -> R): Flow<R> {
+fun <XA, XB, R> Flow<XA>.zip(other: Flow<XB>, f: suspend (XA, XB) -> R): Flow<R> {
     val src = this
     return Flow<R> { out ->
         coroutineScope {
-            val second = produce<B> { other.collect { send(it) } }
+            val second = produce<XB> { other.collect { send(it) } }
             val it2 = second.iterator()
             val tag = KxTag()
             try { src.collect { a -> if (!it2.hasNext()) throw KxFlowAbort(tag); out.emit(f(a, it2.next())) } }
@@ -917,14 +917,14 @@ fun <A, B, R> Flow<A>.zip(other: Flow<B>, f: suspend (A, B) -> R): Flow<R> {
     }
 }
 // Emits for every new element of either flow, with the latest element of the other, once both have one.
-fun <A, B, R> Flow<A>.combine(other: Flow<B>, f: suspend (A, B) -> R): Flow<R> {
+fun <XA, XB, R> Flow<XA>.combine(other: Flow<XB>, f: suspend (XA, XB) -> R): Flow<R> {
     val src = this
     return Flow<R> { out ->
         coroutineScope {
-            val lastA = ArrayList<A>()
-            val lastB = ArrayList<B>()
-            val newA = ArrayList<A>()
-            val newB = ArrayList<B>()
+            val lastA = ArrayList<XA>()
+            val lastB = ArrayList<XB>()
+            val newA = ArrayList<XA>()
+            val newB = ArrayList<XB>()
             val changes = produce<Int>(capacity = 2) {
                 launch { src.collect { newA.add(it); send(0); yield() } }
                 launch { other.collect { newB.add(it); send(1); yield() } }
@@ -1007,11 +1007,11 @@ class KcLambdaContinuation<T>(override val context: CoroutineContext, val f: (Re
 }
 fun <T> Continuation(context: CoroutineContext, resumeWith: (Result<T>) -> Unit): Continuation<T> = KcLambdaContinuation<T>(context, resumeWith)
 // `c as Continuation<B>` for a `Continuation<A>` (unchecked in Kotlin): resumes c with the value cast back to A.
-class KcCastCont<A, B>(val c: Continuation<A>) : Continuation<B> {
+class KcCastCont<XA, XB>(val c: Continuation<XA>) : Continuation<XB> {
     override val context: CoroutineContext get() = c.context
-    override fun resumeWith(result: Result<B>) {
+    override fun resumeWith(result: Result<XB>) {
         val e = result.exceptionOrNull()
-        if (e != null) c.resumeWith(Result.failure<A>(e)) else c.resumeWith(Result.success<A>(result.getOrNull() as A))
+        if (e != null) c.resumeWith(Result.failure<XA>(e)) else c.resumeWith(Result.success<XA>(result.getOrNull() as XA))
     }
 }
 fun <T> Continuation<T>.resume(value: T) { resumeWith(Result.success(value)) }
@@ -1171,10 +1171,10 @@ suspend fun <T> Flow<T>.single(): T {
     if (r.size == 0) throw NoSuchElementException("Flow is empty")
     return r[0]
 }
-fun <A, B, R> combine(flow: Flow<A>, flow2: Flow<B>, transform: suspend (A, B) -> R): Flow<R> = flow.combine(flow2, transform)
-fun <A, B, C, R> combine(flow: Flow<A>, flow2: Flow<B>, flow3: Flow<C>, transform: suspend (A, B, C) -> R): Flow<R> =
-    flow.combine(flow2) { a, b -> KxBoth<A, B>(a, b) }.combine(flow3) { p, c -> transform(p.a, p.b, c) }
-class KxBoth<A, B>(val a: A, val b: B)
+fun <XA, XB, R> combine(flow: Flow<XA>, flow2: Flow<XB>, transform: suspend (XA, XB) -> R): Flow<R> = flow.combine(flow2, transform)
+fun <XA, XB, XC, R> combine(flow: Flow<XA>, flow2: Flow<XB>, flow3: Flow<XC>, transform: suspend (XA, XB, XC) -> R): Flow<R> =
+    flow.combine(flow2) { a, b -> KxBoth<XA, XB>(a, b) }.combine(flow3) { p, c -> transform(p.a, p.b, c) }
+class KxBoth<XA, XB>(val a: XA, val b: XB)
 // Emits an element once the flow was quiet for the timeout; the last element does not wait when the flow ends.
 fun <T> Flow<T>.debounce(timeoutMillis: Long): Flow<T> {
     if (timeoutMillis < 0L) throw IllegalArgumentException("Debounce timeout should not be negative")
