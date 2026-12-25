@@ -3840,7 +3840,7 @@ class NativeBackend(internal val prog: Program, internal val genericClasses: Map
                     return@forEachIndexed
                 }
                 if (a !is LambdaE) return@forEachIndexed
-                val pt = f.params[i].type
+                val pt = f.params[i].type.let { samFnRef(it) ?: it }
                 fun isBound(r: TypeRef): Boolean = (r.name !in f.typeParams || r.name in env) && r.args.all { isBound(it) }
                 fun res(r: TypeRef): Ty? = if (!isBound(r)) null else { val sv = tenv; tenv = sv + env; try { resolve(r) } finally { tenv = sv } }
                 val ptn = baseFn(pt.name)
@@ -4575,6 +4575,12 @@ class NativeBackend(internal val prog: Program, internal val genericClasses: Map
         val c = classDecls["$base\$Sam"] ?: genericClasses["$base\$Sam"] ?: return null
         val m = c.methods.singleOrNull() ?: return null
         return (ifaces[t.name]?.methods?.get(m.name) ?: return null) to (c.fields.single().type?.name?.startsWith("\$FnR") == true)
+    }
+
+    /** The function type of the method of a generic fun interface [t] (`Fold<S>`); [coerce] wraps the lambda typed by it. */
+    private fun samFnRef(t: TypeRef): TypeRef? {
+        val c = genericClasses["${t.name}\$Sam"]?.takeIf { t.args.size == it.typeParams.size } ?: return null
+        return Subst(c.typeParams.zip(t.args).toMap()).ty(c.fields.single().type!!)
     }
 
     /**

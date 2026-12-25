@@ -469,12 +469,12 @@ class Parser(toks: List<Tok>) {
         // Parameter types of callables by name (methods only when the name is declared once).
         val sigs = HashMap<String, List<TypeRef>>()
         val counts = HashMap<String, Int>()
-        /** Type parameters of each constructor's class, and of the class or interface declaring each method. */
+        /** Type parameters of each constructor's class, and of each function with those of the class or interface declaring it. */
         val ownerTps = HashMap<String, List<String>>()
-        for (f in funs) if (f.recv == null) { sigs[f.name] = f.params.map { it.type }; counts[f.name] = (counts[f.name] ?: 0) + 1 }
+        for (f in funs) if (f.recv == null) { sigs[f.name] = f.params.map { it.type }; counts[f.name] = (counts[f.name] ?: 0) + 1; ownerTps[f.name] = f.typeParams }
         for (c in classes) { sigs[c.name] = c.ctorParams.map { it.type }; counts[c.name] = (counts[c.name] ?: 0) + 1; ownerTps[c.name] = c.typeParams
-            for (f in c.methods) { sigs[f.name] = f.params.map { it.type }; counts[f.name] = (counts[f.name] ?: 0) + 1; ownerTps[f.name] = c.typeParams } }
-        for (d in ifaces) for (f in d.methods) { sigs[f.name] = f.params.map { it.type }; counts[f.name] = (counts[f.name] ?: 0) + 1; ownerTps[f.name] = d.typeParams }
+            for (f in c.methods) { sigs[f.name] = f.params.map { it.type }; counts[f.name] = (counts[f.name] ?: 0) + 1; ownerTps[f.name] = c.typeParams + f.typeParams } }
+        for (d in ifaces) for (f in d.methods) { sigs[f.name] = f.params.map { it.type }; counts[f.name] = (counts[f.name] ?: 0) + 1; ownerTps[f.name] = d.typeParams + f.typeParams }
         val topByName = funs.filter { it.recv == null && counts[it.name] == 1 }.associateBy { it.name }
         val samOverloads = HashMap<String, String>()
         fun mentions(t: TypeRef, tps: List<String>): Boolean = t.name in tps || t.args.any { mentions(it, tps) }
@@ -544,7 +544,7 @@ class Parser(toks: List<Tok>) {
                     return@rw CallE(NameE(on, line = callee.line), x.typeArgs, args, lam, line = x.line)
                 }
             }
-            // A parameter typed by the class's type parameters (`fun with(b: Consumer<T>)`, `class H<P>(s: Sink<P>)`) is
+            // A parameter typed by type parameters (`fun with(b: Consumer<T>)`, `class H<P>(s: Sink<P>)`, `fun <S> f(p: Fold<S>)`) is
             // only known per receiver or call: substituted from explicit constructor type arguments, else the backend
             // types and wraps the lambda (NativeBackend.samSig).
             val tps = ownerTps[cn].orEmpty()
