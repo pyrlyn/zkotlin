@@ -48,6 +48,12 @@ fun String.commonSuffixWith(other: String): String { var i = 0; while (i < lengt
 fun String.toShort(): Short { val n = this.toInt(); if (n < -32768 || n > 32767) throw NumberFormatException("Value out of range. Value:\"" + this + "\" Radix:10"); return n.toShort() }
 fun String.toByte(): Byte { val n = this.toInt(); if (n < -128 || n > 127) throw NumberFormatException("Value out of range. Value:\"" + this + "\" Radix:10"); return n.toByte() }
 fun String.partition(predicate: (Char) -> Boolean): Pair<String, String> { val a = StringBuilder(); val b = StringBuilder(); for (c in this) if (predicate(c)) a.append(c) else b.append(c); return Pair(a.toString(), b.toString()) }
+fun String.kxIndentWidth(): Int = length - this.trimStart().length
+fun String.kxCutLines(cut: (String) -> String): String { val all = lines(); val r = ArrayList<String>(); var i = 0; for (x in all) { if (!((i == 0 || i == all.size - 1) && x.isBlank())) r.add(cut(x)); i++ }; return r.joinToString("\n") }
+fun String.replaceIndent(newIndent: String = ""): String { var least = -1; for (x in lines()) if (!x.isBlank()) { val w = x.kxIndentWidth(); if (least < 0 || w < least) least = w }; val n = if (least < 0) 0 else least; return kxCutLines { newIndent + (if (it.length > n) it.substring(n) else "") } }
+fun String.trimIndent(): String = replaceIndent("")
+fun String.trimMargin(marginPrefix: String = "|"): String { if (marginPrefix.isBlank()) throw IllegalArgumentException("marginPrefix must be non-blank string."); return kxCutLines { val rest = it.trimStart(); if (rest.startsWith(marginPrefix)) rest.substring(marginPrefix.length) else it } }
+fun String.prependIndent(indent: String = "    "): String { val r = ArrayList<String>(); for (x in lines()) r.add(if (!x.isBlank()) indent + x else if (x.length < indent.length) indent else x); return r.joinToString("\n") }
 fun String.toByteArray(): ByteArray = this.encodeToByteArray()
 fun String.kxRange_substring(range: IntRange): String = substring(range.first, range.last + 1)
 fun String.kxRange_slice(range: IntRange): String = if (range.isEmpty()) "" else substring(range.first, range.last + 1)

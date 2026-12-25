@@ -3516,6 +3516,8 @@ class NativeBackend(internal val prog: Program, internal val genericClasses: Map
             "error", "TODO" -> {
                 val m = if (e.args.isEmpty()) Val(cstr("An operation is not implemented."), Ty.Str)
                     else if (n == "TODO") coerce(genExpr(StrL(listOf(StrText("An operation is not implemented: "), e.args[0]), line = line)), Ty.Str)
+                    // `error(message: Any)`: the text of any value.
+                    else if (probeType(e.args[0]) != Ty.Str) coerce(genExpr(StrL(listOf(e.args[0]), line = line)), Ty.Str)
                     else coerce(genExpr(e.args[0]), Ty.Str)
                 if (excMode) { throwNew(if (n == "error") "IllegalStateException" else "NotImplementedError", m); return Val("undef", Ty.Nothing) }
                 emit("call void @rt_panic(ptr ${m.v})"); emit("unreachable"); term = true
