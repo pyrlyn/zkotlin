@@ -1,46 +1,59 @@
-# Temporary: compile-time comparison of two revisions. Never merged.
+# Temporary: IR and compile-time comparison of two revisions. Never merged.
 name: compiler
 on: workflow_dispatch
 jobs:
-  passes:
+  hashes:
     strategy:
       fail-fast: false
       matrix:
-        rev: [main, language-forms]
+        rev: [language-forms, claude/ci-fix]
+        shard: [0, 1, 2, 3]
     runs-on: ubuntu-26.04
-    timeout-minutes: 30
+    timeout-minutes: 40
     steps:
       - uses: actions/checkout@v7
         with: { path: prof }
       - uses: actions/checkout@v7
         with: { path: src, ref: "${{ matrix.rev }}" }
       - uses: actions/checkout@v7
-        with: { path: tests, ref: main }
+        with: { path: tests, ref: language-forms }
       - uses: actions/setup-java@v6
         with: { distribution: temurin, java-version: "21" }
       - uses: gradle/actions/setup-gradle@v6
-      - name: Measure
+      - name: Hash
         env:
-          PROF_NAMES: "captured_vars_not_inlined coroutine_lambda_returns state_flow builder_inference_locals coroutine_flow_combining flow_functions hello"
+          PROF_NAMES: "captured_vars_not_inlined suspending_lambdas flow_functions coroutine_flow_combining state_flow coroutine_lambda_returns builder_inference_locals lazy_sequences"
+          PROF_SHARD: "${{ matrix.shard }}/4"
         run: |
           cp prof/prof/ProfileTest.kt src/mutation/jvm/src/test/kotlin/zkotlin/mutation/
           sed -i 's/maxParallelForks = 1/maxParallelForks = 1; maxHeapSize = "4g"; testLogging.showStandardStreams = true; outputs.upToDateWhen { false }/' src/mutation/jvm/build.gradle.kts
-          python3 - <<'P'
-          import re
-          p='src/compiler/src/backend/native/Generics.kt'; s=open(p).read()
-          a='            return NativeBackend(prog, generic, origin, genericIfaces).generate()\n'
-          assert a in s
-          s=s.replace(a,'            zkPass = System.nanoTime(); zkCls = prog.classes.size; zkFun = prog.funs.size\n'+a.replace('return ','return ').rstrip('\n')+'.also { println("  LAST ms=${(System.nanoTime()-zkPass)/1000000} classes=$zkCls funs=$zkFun") }\n')
-          b='        } catch (n: NeedBatch) {\n'; assert b in s
-          s=s.replace(b,b+'            println("  PASS ms=${(System.nanoTime()-zkPass)/1000000} classes=$zkCls funs=$zkFun needs=" + n.needs.groupingBy { it::class.simpleName }.eachCount())\n')
-          for k in ['NeedClass','NeedIface','NeedInstance','NeedVirtual']:
-              c='        } catch (n: %s) {\n'%k
-              s=s.replace(c,c+'            println("  PASS1 ms=${(System.nanoTime()-zkPass)/1000000} %s")\n'%k)
-          s+='\nvar zkPass = 0L; var zkCls = 0; var zkFun = 0\n'
-          open(p,'w').write(s)
-          P
           export PROF_ROOT=$PWD/tests PROF_OUT=$PWD/out
           cd src/mutation/jvm
-          gradle --no-daemon test --tests 'zkotlin.mutation.ProfileTest.passes'
-          cd $PROF_OUT
-          for f in *.ll; do echo "DEFS $f"; grep -oE '^define [^@]*@[^(]+' $f | sed 's/.*@/D /' | sort -u; done
+          gradle --no-daemon test --tests 'zkotlin.mutation.ProfileTest.hashes'
+          if [ "${{ matrix.shard }}" = 0 ]; then gradle --no-daemon test --tests 'zkotlin.mutation.ProfileTest.times'; fi
+          mkdir -p $PROF_OUT/${{ matrix.rev == 'language-forms' && 'old' || 'new' }}; mv $PROF_OUT/*.txt $PROF_OUT/${{ matrix.rev == 'language-forms' && 'old' || 'new' }}/
+      - uses: actions/upload-artifact@v7
+        with: { name: "h-${{ matrix.rev == 'language-forms' && 'old' || 'new' }}-${{ matrix.shard }}", path: out }
+  compare:
+    needs: hashes
+    runs-on: ubuntu-26.04
+    steps:
+      - uses: actions/download-artifact@v8
+        with: { path: h, merge-multiple: true }
+      - run: |
+          cat > c.py <<'P'
+          import glob
+          def load(d):
+              r={}
+              for f in glob.glob(f'h/{d}/hashes-*.txt'):
+                  for l in open(f):
+                      p,h,ms,st=l.rstrip('\n').split(' ',3); r[p]=(h,int(ms),st)
+              return r
+          a,b=load('old'),load('new')
+          print('FILES',len(a),len(b),'OK',sum(v[2]=='ok' for v in a.values()),sum(v[2]=='ok' for v in b.values()))
+          print('TOTAL ms',sum(v[1] for v in a.values()),sum(v[1] for v in b.values()))
+          d=[p for p in sorted(a) if a[p][0]!=b.get(p,('',))[0]]
+          print('DIFFERENT',len(d))
+          for p in d: print('DIFF',p,a[p],b.get(p))
+          P
+          python3 c.py; paste h/old/times.txt h/new/times.txt

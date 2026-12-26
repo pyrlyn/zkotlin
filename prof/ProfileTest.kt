@@ -71,4 +71,12 @@ class ProfileTest {
             println("SIZE $n " + ir.length + " classes " + Regex("^@vt\\.", RegexOption.MULTILINE).findAll(ir).count())
         }
     }
+
+    /** Times of the slow programs, ms: the best of the last three of six runs. */
+    @Test fun times() = big {
+        File(out, "times.txt").writeText(names.joinToString("") { n ->
+            val f = File(root, "compiler/tests/$n.kt")
+            val ts = (1..6).map { val t = System.nanoTime(); compile(f); (System.nanoTime() - t) / 1_000_000 }
+            "$n ${ts.drop(3).min()}\n" })
+    }
 }
