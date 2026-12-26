@@ -61,4 +61,14 @@ class ProfileTest {
         } }
         File(out, "hashes-${shard[0]}.txt").writeText(rows.toSortedMap().entries.joinToString("") { "${it.key} ${it.value}\n" })
     }
+
+    /** Passes and generated functions of the slow programs. */
+    @Test fun passes() = big {
+        for (n in names) {
+            val f = File(root, "compiler/tests/$n.kt"); if (!f.exists()) continue
+            println("PASSES $n"); val ir = compile(f)
+            File(out, "$n.ll").writeText(ir)
+            println("SIZE $n " + ir.length + " classes " + Regex("^@vt\\.", RegexOption.MULTILINE).findAll(ir).count())
+        }
+    }
 }
