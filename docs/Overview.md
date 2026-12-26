@@ -40,9 +40,10 @@ Users of the compiler start from [usage.md](usage.md). Contributors start from t
 **Language and library.** The supported Kotlin subset is listed feature by feature in
 [STATUS.md](../STATUS.md) and summarized in [PLAN.md](PLAN.md). Library code is compiled into the
 program from Kotlin sources inside the compiler: a prelude
-([`Prelude.kt`](../compiler/src/frontend/Prelude.kt)) and subsets of kotlinx.coroutines and
-kotlinx.serialization ([`Kotlinx.kt`](../compiler/src/frontend/Kotlinx.kt)). Coroutines run on a
-single-threaded scheduler.
+([`Prelude.kt`](../compiler/src/frontend/Prelude.kt)) and subsets of kotlinx.coroutines
+([`Kotlinx.kt`](../compiler/src/frontend/Kotlinx.kt)) and kotlinx.serialization
+([`Serialization.kt`](../compiler/src/frontend/Serialization.kt)). Coroutines run on a single-threaded
+scheduler.
 
 **C interop.** `external fun` declarations call C; `--link` adds linker inputs, and `kxbindgen`
 generates bindings from a C header. See [ffi.md](../compiler/docs/ffi.md).

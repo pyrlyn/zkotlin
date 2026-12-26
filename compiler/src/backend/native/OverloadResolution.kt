@@ -129,3 +129,41 @@ internal fun NativeBackend.hasMemberExt(t: Ty, n: String, recv: Ty): Boolean {
         listOfNotNull(if (t is Ty.Cls) classes[t.name]?.methods?.get(m) else ifaceDecls[(t as? Ty.Iface)?.name]?.methods?.firstOrNull { it.name == m })
     return ms.any { f -> if (t is Ty.Iface) resolveOrNull(f.params[0].type) == recv else extMatches(recv, f.params[0].type, f.typeParams) }
 }
+
+/** The names of the captures of a closure that hold an object or receiver around the lambda, the innermost first. */
+private val AROUND = listOf("\$recv", "\$thisCap", "\$outer")
+
+/** The objects around the lambda compiled to the class [c] that it captured, with the expressions reading them inside it. */
+internal fun NativeBackend.around(c: ClassInfo, path: E? = null): List<Pair<E, Ty>> = AROUND.flatMap { f ->
+    val t = c.fields.firstOrNull { it.first == f }?.second ?: return@flatMap emptyList()
+    val at: E = path?.let { MemberE(it, f, false, line = line) } ?: NameE(f, line = line)
+    listOf(at to t) + ((t as? Ty.Cls)?.let { classes[it.name] }?.let { around(it, at) } ?: emptyList())
+}
+
+/** The captured object around the current lambda that has a member extension [n] for receivers of type [recv]. */
+internal fun NativeBackend.capturedMext(n: String, recv: Ty): E? =
+    owner?.let { around(it) }?.firstOrNull { (_, t) -> (t is Ty.Cls || t is Ty.Iface) && hasMemberExt(t, n, recv) }?.first
+
+/** Whether [b], the body of a lambda, may call a member extension of [c] or of an object that [c], a closure, captured. */
+internal fun NativeBackend.callsMemberExt(c: ClassInfo, b: Block): Boolean {
+    val names = (listOf(c) + around(c).mapNotNull { (_, t) -> (t as? Ty.Cls)?.let { classes[it.name] } }).flatMap { it.methods.keys }
+        .filter { it.startsWith("mext\$") }.map { it.removePrefix("mext\$").substringBefore(METHOD_OVERLOAD) }.toSet()
+    if (names.isEmpty()) return false
+    // Which operator function an operator stands for is not looked up: at worst the lambda keeps the object for nothing.
+    val operators = names.any { it in OPERATOR_FUNS }
+    var found = false
+    Subst(emptyMap(), rw = { x ->
+        val hit = when (x) {
+            is MemberE -> x.n in names || "\$prop\$${x.n}" in names || "\$set\$${x.n}" in names
+            is CallE -> (x.callee as? NameE)?.n in names
+            is BinE, is UnE, is IndexE, is PostIncE -> operators
+            else -> false
+        }
+        if (hit) found = true
+        null
+    }, srw = { s -> if (operators && (s is IncS || s is ForS || s is AssignS && s.op != "=")) found = true; null }).block(b)
+    return found
+}
+
+private val OPERATOR_FUNS = setOf("plus", "minus", "times", "div", "rem", "rangeTo", "rangeUntil", "compareTo", "contains", "get", "set", "inc", "dec",
+    "not", "unaryPlus", "unaryMinus", "plusAssign", "minusAssign", "timesAssign", "divAssign", "remAssign", "iterator")

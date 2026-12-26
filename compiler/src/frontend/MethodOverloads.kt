@@ -48,9 +48,9 @@ private fun overloadNames(library: Boolean, owners: Map<String, MethodOwner>): M
     val decls = ArrayList<FunD>(); val ids = HashMap<FunD, Int>()
     for (o in owners.values) for (f in o.methods) if (f !in ids) { ids[f] = decls.size; decls.add(f) }
     val names = decls.groupBy { it.sourceName }.filter { (n, fs) -> !n.startsWith("$") && (n in implicit || fs.map { signature(it) }.toSet().size > 1) }.keys
-    if (names.isEmpty()) return emptyMap()
-    for ((n, o) in owners) o.methods.filter { it.sourceName in names }.groupBy { signature(it) }.values.firstOrNull { it.size > 1 }
+    for ((n, o) in owners) o.methods.filter { it.sourceName in names || it.typeParams.isNotEmpty() && !it.name.startsWith("$") }.groupBy { signature(it) }.values.firstOrNull { it.size > 1 }
         ?.let { throw CompileError("overloads that differ only in type parameter bounds are not supported: $n.${it[0].sourceName}") }
+    if (names.isEmpty()) return emptyMap()
 
     val parent = IntArray(decls.size) { it }
     fun find(i: Int): Int { var r = i; while (parent[r] != r) r = parent[r]; parent[i] = r; return r }

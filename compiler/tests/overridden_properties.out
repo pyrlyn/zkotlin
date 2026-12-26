@@ -1,0 +1,21 @@
+Sq(name=sq, side=3)
+<sq>
+Sq(name=sq, side=4)
+true
+sq 3
+4
+x
+ADD plus
+SUB -
+0
+5
+1 10
+2 20
+102 1020
+1
+1
+2
+8
+[6, 8]
+770
+<anonbase>

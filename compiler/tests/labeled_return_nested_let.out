@@ -1,0 +1,9 @@
+row 2: bad pay 'x'
+[Row(name=ann, pay=100), Row(name=dan, pay=90)]
+[small 1, none, big]
+[3, -1, 0]
+[5, null, null, -3]
+x1
+nothing, null
+null
+([1, 20, 3], 3)

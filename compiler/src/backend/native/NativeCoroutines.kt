@@ -82,29 +82,52 @@ internal fun NativeBackend.isSuspendConversion(a: Ty, b: Ty): Boolean = a is Ty.
  * The common type of alternative values (the last expressions of [branches]: `if`/`when` branches, vararg arguments) when only some of
  * them determine it (`if (c) build { set(x) } else build {}`, `else -> Buildee()`): each is probed on its own; the
  * ones that cannot be typed alone are left out, and a single type among the others is the result. Only computed
- * when some tail is a call of a generic function or class (the others are typed alone anyway).
+ * when some tail is a call of a generic function or class (the others are typed alone anyway). [casts] gives the smart
+ * casts that hold in a branch.
  */
-internal fun NativeBackend.commonType(branches: List<Block>): Ty? {
+internal fun NativeBackend.commonType(branches: List<Block>, casts: (Int) -> List<Pair<String, TypeRef>> = { emptyList() }): Ty? {
     val tails = branches.mapNotNull { tailOf(it) }
-    fun generic(x: E) = x is CallE && (x.callee as? NameE)?.n?.let { it in genericFuns || it in genericClasses } == true
+    fun generic(x: E) = isPairCall(x) || x is CallE && (x.callee as? NameE)?.n?.let { it in genericFuns || it in genericClasses || it in EMPTY_COLLECTIONS && x.args.isEmpty() && x.typeArgs.isEmpty() } == true
     if (tails.size < 2 || tails.none { generic(it) }) return null
-    val ts = branches.map { b -> try { if (b.stmts.size == 1) tailOf(b)?.let { probeType(it) } else probeBlock(b) } catch (c: CompileError) { null } }
-    if (ts.none { it == null }) return null
+    val ts = branches.mapIndexed { i, b ->
+        val cs = casts(i)
+        try { if (b.stmts.size == 1 && cs.isEmpty()) tailOf(b)?.let { probeType(it) } else probeBlock(b, cs) } catch (c: CompileError) { null }
+    }
+    if (ts.none { it == null }) return if (tails.size == ts.size && tails.all { isPairCall(it) }) joinPairs(ts.filterNotNull()) else null
     val known = ts.filterNotNull().filter { (it is Ty.Cls || it is Ty.Iface || it is Ty.ListTy || it is Ty.MapTy) && fnSig(it) == null }.distinct()  // function types: left to the old path (kt35914)
-    return known.singleOrNull()
+    // `List<Node>` for `it.children` beside `listOf(leaf)`.
+    return known.singleOrNull() ?: known.filterIsInstance<Ty.ListTy>().takeIf { it.size == known.size }
+        ?.let { ls -> ls.firstOrNull { l -> (l.elem is Ty.Cls || l.elem is Ty.Iface) && ls.all { it == l || it.elem is Ty.Cls && statically(it.elem, l.elem) } } }
 }
 
-/** The type of the value of [b], or null. The scopes of a block that does not compile are dropped. */
-private fun NativeBackend.probeBlock(b: Block): Ty? {
+/** Functions that without arguments make a collection whose type only the context gives. */
+private val EMPTY_COLLECTIONS = setOf("listOf", "mutableListOf", "arrayListOf", "emptyList", "setOf", "mutableSetOf", "emptySet", "mapOf", "mutableMapOf", "emptyMap")
+
+/** The type of the value of [b] under the smart [casts], or null. The scopes of a block that does not compile are dropped. */
+private fun NativeBackend.probeBlock(b: Block, casts: List<Pair<String, TypeRef>>): Ty? {
     val saved = ArrayList(scopes)
-    return probe { genBlockBody(b, true).t }.also { scopes.clear(); scopes.addAll(saved) }
+    return probe { scopes.add(Scope()); applyCasts(casts); genBlockBody(b, true).t }.also { scopes.clear(); scopes.addAll(saved) }
 }
 
 internal fun NativeBackend.tailOf(b: Block?): E? = (b?.stmts?.lastOrNull() as? ExprS)?.e
 
 /** Wraps [v] in a suspend lambda forwarding its arguments (the value is held in a scope local). */
-internal fun NativeBackend.suspendConvert(v: Val, t: Ty.Iface): Val {
-    val sig = fnSig(v.t)!!
+internal fun NativeBackend.suspendConvert(v: Val, t: Ty.Iface): Val = wrapFunction(v, t, fnSig(v.t)!!, true)
+
+/** The function value [v] as one of the type [t] with the signature [sig]; null stays null. */
+internal fun NativeBackend.convertFunction(v: Val, t: Ty.Iface, sig: FunSig): Val = withTemps(listOf(v)) { (x) ->
+    val f = genExpr(x)
+    val from = cur; val some = label("fn.some"); val end = label("fn.end")
+    condBr(emitT("icmp eq ptr ${f.v}, null"), end, some)
+    startBlock(some)
+    val r = consume(wrapFunction(f, t, sig, isSuspFnName(t.name)))
+    val someEnd = cur
+    br(end); startBlock(end)
+    Val(emitT("phi ptr [ null, %$from ], [ ${r.v}, %$someEnd ]"), t, true)
+}
+
+/** A closure of the type [t] with the signature [sig] that calls the function value [v]. */
+private fun NativeBackend.wrapFunction(v: Val, t: Ty.Iface, sig: FunSig, susp: Boolean): Val {
     val tmp = "\$sconv${suspConvN++}"
     val l = declare(tmp, v.t, false, true)
     emit("store ptr ${consume(v).v}, ptr ${l.slot}")
@@ -112,7 +135,7 @@ internal fun NativeBackend.suspendConvert(v: Val, t: Ty.Iface): Val {
     val call = CallE(NameE(tmp, line = line), emptyList(), ps.map { NameE(it, line = line) }, null, line = line)
     // Cached per function and site: a restart of the function's generation must reuse the same lambda class.
     val lam = SuspConvLambdas.map.getOrPut("$curFunKey|$tmp|${v.t}|$t") { LambdaE(Block(listOf(ExprS(call, line = line)), ps, emptyList()), line = line) }
-    val r = genLambda(lam, sig.params, sig.ret, false, susp = true)
+    val r = genLambda(lam, sig.params, sig.ret, false, susp = susp)
     return if (r.t == t) r else Val(r.v, t, r.owned)
 }
 

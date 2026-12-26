@@ -1,0 +1,5 @@
+[1, 9, 25]
+ReceiveChannel.consumeAsFlow can be collected just once
+[a, b]
+c
+[]

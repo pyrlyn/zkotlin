@@ -31,7 +31,7 @@ private fun NativeBackend.implements(t: Ty?, iface: String): Boolean {
     if ("KxFunSeq" !in compilationContext.libClasses) return false
     fun seq(n: String) = instOrigin[n]?.first == iface
     return when (t) {
-        is Ty.Iface -> seq(t.name)
+        is Ty.Iface -> seq(t.name) || ifaceDecls[t.name]?.supers?.any(::seq) == true
         is Ty.Cls -> classes[t.name]?.let { c -> (listOf(c.name) + c.ancestors).any { a -> classes[a]?.supers?.any(::seq) == true } } == true
         else -> false
     }
@@ -59,23 +59,25 @@ internal fun NativeBackend.sequenceMethod(r: Val, n: String, e: CallE): Val? {
             isSequence(a) -> null
             a is Ty.ListTy -> call(r, "kxYieldAllList")
             a is Ty.Arr || copiesToList(a) -> call(r, "kxYieldAllList", CallE(e.callee, emptyList(), listOf(CallE(MemberE(e.args[0], "toList", false, line = line), emptyList(), emptyList(), null, line = line)), null, line = line))
+            isIterable(a) -> call(r, "kxYieldAllIter", CallE(e.callee, emptyList(), listOf(CallE(MemberE(e.args[0], "iterator", false, line = line), emptyList(), emptyList(), null, line = line)), null, line = line))
             a is Ty.Iface || a is Ty.Cls -> call(r, "kxYieldAllIter")
             else -> null
         }
     }
+    if (jsonElements(t) != null && !hasMember(t, n) && extFuns[n].orEmpty().none { extMatches(t, it.params[0].type, it.typeParams) }) return call(jsonCollection(r)!!, n)
     // An `Iterable` of the program: what may stop early asks for the elements one by one, the rest works on a list of them.
-    if (isIterable(t) && !hasMember(t, n) && n != "asSequence" && extFuns[n].orEmpty().none { it.name !in compilationContext.libFuns && extMatches(t, it.params[0].type, it.typeParams) }) return when (n) {
-        in ITERABLE_EARLY -> call(call(r, "asSequence", plain("asSequence")), n)
-        "take", "takeWhile" -> call(call(call(r, "asSequence", plain("asSequence")), n), "toList", plain("toList"))
-        "toList", "toMutableList", "toSet", "toMutableSet", "toHashSet" -> call(call(r, "asSequence", plain("asSequence")), n)
-        in COLLECTION_FUN_NAMES, "map", "filter", "sumOf", "count", "forEach" -> call(call(call(r, "asSequence", plain("asSequence")), "toList", plain("toList")), n)
+    if (isIterable(t) && !hasMember(t, n) && n != "asSequence" && extFuns[n].orEmpty().none { it.name !in compilationContext.libFuns && extMatches(t, it.params[0].type, it.typeParams) }) return when {
+        n in ITERABLE_EARLY -> call(call(r, "asSequence", plain("asSequence")), n)
+        n == "take" || n == "takeWhile" -> call(call(call(r, "asSequence", plain("asSequence")), n), "toList", plain("toList"))
+        n in ITERABLE_COPIES -> call(call(r, "asSequence", plain("asSequence")), n)
+        n in COLLECTION_FUN_NAMES || n == "plus" || n == "minus" || extFuns[n].orEmpty().any { it.name in compilationContext.libFuns && it.params[0].type.name == "ArrayList" } -> call(call(call(r, "asSequence", plain("asSequence")), "toList", plain("toList")), n)
         else -> null
     }
     if (!isSequence(t) || hasMember(t, n)) return null
     val last = e.lambda ?: e.args.lastOrNull()?.let { if (it is NamedE) it.e else it }
     val fnLast = last != null && (e.lambda != null || last is LambdaE || last is UnE && last.op == UnOp.REF || probeType(last as E)?.let { fnSig(it) } != null)
     return when {
-        n in SEQUENCE_AS_LIST -> call(call(r, "toList", plain("toList")), n)
+        n in SEQUENCE_AS_LIST || n in SEQUENCE_ENDS || (n == "single" || n == "singleOrNull") && last != null -> call(call(r, "toList", plain("toList")), n)
         "kxp_$n" in SEQUENCE_PREDICATES && fnLast -> call(r, "kxp_$n")
         n in SEQUENCE_OF_MAPPED -> SEQUENCE_OF_MAPPED.getValue(n).let { all -> call(call(call(r, "map"), "toList", plain("toList")), all, plain(all)) }
         // The function returns a sequence or a list: the first overload that compiles.
@@ -97,4 +99,5 @@ internal fun NativeBackend.sequenceMethod(r: Val, n: String, e: CallE): Val? {
 /** Functions of sequences with an overload that takes a predicate or a transform. */
 private val SEQUENCE_PREDICATES = Regex("""Sequence<T>\.(kxp_\w+)""").findAll(SEQUENCES).map { it.groupValues[1] }.toSet()
 
+private val ITERABLE_COPIES = setOf("toList", "toMutableList", "toSet", "toMutableSet", "toHashSet")
 private val ITERABLE_EARLY = setOf("first", "firstOrNull", "find", "any", "none", "all", "contains", "indexOf", "indexOfFirst", "elementAt", "elementAtOrNull", "single", "singleOrNull")

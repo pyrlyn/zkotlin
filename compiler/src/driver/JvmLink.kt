@@ -80,11 +80,13 @@ internal fun directCalls(ir: String): Map<String, List<String>> {
     return calls.mapValues { (_, cs) -> cs.filter { it in calls } }
 }
 
-/** Adds to [apart] functions that [function] calls: those with one call site, or else all. False when there are no more. */
+/** Adds to [apart] functions that [function] calls (but not `alwaysinline` ones): those with one call site, or else all. False when there are no more. */
 internal fun keepCalleesApart(ir: String, function: String, apart: MutableSet<String>): Boolean {
     val calls = directCalls(ir)
+    // LLVM takes a function that is both for a broken module.
+    val inlined = ir.lineSequence().filter { it.startsWith("define ") && ") alwaysinline" in it }.map { it.substringAfter('@').substringBefore('(') }.toSet()
     // LLVM names the parts of a split coroutine `f.resume`, `f.destroy`.
-    val callees = calls[function] ?: calls[function.substringBeforeLast('.')] ?: return false
+    val callees = (calls[function] ?: calls[function.substringBeforeLast('.')] ?: return false).filter { it !in inlined }
     val sites = calls.values.flatten().groupingBy { it }.eachCount()
     return apart.addAll(callees.filter { sites[it] == 1 }) || apart.addAll(callees)
 }

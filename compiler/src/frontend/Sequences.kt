@@ -4,7 +4,7 @@ package zkotlin
 val SEQUENCE_BUILDER_USE = Regex("""\b(sequence|iterator)\s*(<[^{}()]*>)?\s*\{|\bSequenceScope\b""")
 
 /** Programs that use sequences or implement the iterator interfaces get [SEQUENCES]. */
-val SEQUENCES_USE = Regex("""\b(asSequence|sequenceOf|emptySequence|generateSequence|lineSequence|splitToSequence|Sequence|Iterator|Iterable)\b|\.iterator\(|${SEQUENCE_BUILDER_USE.pattern}""")
+val SEQUENCES_USE = Regex("""\b(asSequence|sequenceOf|emptySequence|generateSequence|lineSequence|splitToSequence|Sequence|(Mutable)?Iterator|Iterable)\b|\.iterator\(|${SEQUENCE_BUILDER_USE.pattern}""")
 
 /**
  * Lazy sequences. Every operator evaluates its elements in the same order and at the same moment as Kotlin's (`map`
@@ -214,7 +214,7 @@ class KxIfEmptyIter<T>(val a: Iterator<T>, val other: () -> Sequence<T>) : KxIte
 }
 fun <T> Sequence<T>.ifEmpty(defaultValue: () -> Sequence<T>): Sequence<T> { val s = this; return KxFunSeq<T>({ KxIfEmptyIter<T>(s.iterator(), defaultValue) }) }
 
-class KxZipIter<A, B, R>(val a: Iterator<A>, val b: Iterator<B>, val f: (A, B) -> R) : KxIter<R>() {
+class KxZipIter<XA, XB, R>(val a: Iterator<XA>, val b: Iterator<XB>, val f: (XA, XB) -> R) : KxIter<R>() {
     override fun kxClose() { kxCloseIter(a); kxCloseIter(b) }
     override fun hasNext(): Boolean = a.hasNext() && b.hasNext()
     override fun next(): R { val x = a.next(); return f(x, b.next()) }

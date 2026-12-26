@@ -41,9 +41,6 @@ public static class LogicalFormatting
         ulong bits = unchecked((ulong)BitConverter.DoubleToInt64Bits(value));
         bool negative = (bits >> 63) != 0;
         if (double.IsInfinity(value)) return negative ? "-Infinity" : "Infinity";
-        // MIN_VALUE: Kotlin prints the nearer two digits, not the shortest form.
-        if (single && Math.Abs((float)value) == float.Epsilon) return negative ? "-1.4E-45" : "1.4E-45";
-        if (!single && (bits << 1) == 2) return negative ? "-4.9E-324" : "4.9E-324";
         if (value == 0) return negative ? "-0.0" : "0.0";
 
         ulong m;
@@ -70,7 +67,8 @@ public static class LogicalFormatting
         string rounded = "";
         int exponent = exact.Exponent;
 
-        for (int keep = 1; keep <= 17; ++keep) {
+        // Never one digit: Kotlin prints the nearer 4.9E-324, not the shorter 5E-324.
+        for (int keep = 2; keep <= 17; ++keep) {
             exponent = exact.Exponent;
             string v = exact.Digits;
             if (keep >= v.Length) rounded = v.PadRight(keep, '0');

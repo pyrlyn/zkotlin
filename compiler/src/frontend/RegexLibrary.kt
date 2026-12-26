@@ -8,7 +8,7 @@ fun usesRegex(src: String): Boolean = REGEX_USE.containsMatchIn(src) && !OWN_REG
 /**
  * `kotlin.text.Regex`: a backtracking matcher with the syntax of `java.util.regex`. Character classes and case-insensitive matching know
  * ASCII letters only, and positions count bytes, like the rest of the library. Unsupported syntax is an `IllegalArgumentException`.
- * The `kxr_` functions are the members of String that take a regex; the backend picks them by the type of the argument.
+ * The `kxr_` functions are the members of String that take a regex (`kxrp_`: and a function); the backend picks them by the types of the arguments.
  */
 const val REGEX_LIBRARY = """
 enum class RegexOption { IGNORE_CASE, MULTILINE, LITERAL, UNIX_LINES, COMMENTS, DOT_MATCHES_ALL, CANON_EQ }
@@ -474,7 +474,7 @@ fun String.toRegex(option: RegexOption): Regex = Regex(this, option)
 fun String.toRegex(options: Set<RegexOption>): Regex = Regex(this, options)
 infix fun String.matches(regex: Regex): Boolean = regex.matches(this)
 fun String.kxr_replace(regex: Regex, replacement: String): String = regex.replace(this, replacement)
-fun String.kxr_replace(regex: Regex, transform: (MatchResult) -> String): String = regex.replace(this, transform)
+fun String.kxrp_replace(regex: Regex, transform: (MatchResult) -> String): String = regex.replace(this, transform)
 fun String.kxr_replaceFirst(regex: Regex, replacement: String): String = regex.replaceFirst(this, replacement)
 fun String.kxr_split(regex: Regex, limit: Int = 0): List<String> = regex.split(this, limit)
 fun String.kxr_contains(regex: Regex): Boolean = regex.containsMatchIn(this)

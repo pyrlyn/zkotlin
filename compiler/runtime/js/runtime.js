@@ -72,6 +72,12 @@ function _d2i32(d) { return d !== d ? 0 : d >= 2147483647 ? 2147483647 : d <= -2
 function _d2u32(d) { return !(d > 0) ? 0 : d >= 4294967295 ? -1 : d >>> 0 | 0; }
 function _round(x) { return x < 0 ? -Math.round(-x) : Math.round(x); }
 function _rint(x) { const r = Math.round(x); return Math.abs(x % 1) === 0.5 ? 2 * Math.round(x / 2) : r; }
+// llvm.is.fpclass: bits 0-1 are NaN, 2-5 -infinity, negative normal, negative subnormal and -0, 6-9 the same mirrored.
+function _isfpclass(x, mask, minNormal) {
+  if (x !== x) return (mask & 3) !== 0;
+  const a = Math.abs(x), size = a === 0 ? 0 : a < minNormal ? 1 : a < Infinity ? 2 : 3;
+  return (mask >> (x < 0 || Object.is(x, -0) ? 5 - size : 6 + size) & 1) !== 0;
+}
 function _copysign(a, b) { return (b < 0 || Object.is(b, -0)) ? -Math.abs(a) : Math.abs(a); }
 
 // ---- 64-bit integers as (low, high) int32 pairs ---------------------------------------------------------------
@@ -140,6 +146,8 @@ function _ctpop(a, ah) { H = 0; return _popc(a) + _popc(ah); }
 function _bswap32(x) { return (x & 255) << 24 | (x & 0xff00) << 8 | x >>> 8 & 0xff00 | x >>> 24; }
 function _bswap64(a, ah) { H = _bswap32(a); return _bswap32(ah); }
 function _fshl(a, b, c) { c &= 31; return c ? a << c | b >>> 32 - c : a; }
+function _fshln(a, b, c, n) { return (a << n | b & (1 << n) - 1) << (c & 0xffff) % n << 32 - 2 * n >> 32 - n; }
+function _fshrn(a, b, c, n) { return (a << n | b & (1 << n) - 1) >>> (c & 0xffff) % n << 32 - n >> 32 - n; }
 function _fshr(a, b, c) { c &= 31; return c ? b >>> c | a << 32 - c : b; }
 function _saddo(a, ah, b, bh) { const r = a + b | 0, rh = ah + bh + ((r >>> 0) < (a >>> 0)) | 0; H = rh; H1 = ((ah ^ rh) & (bh ^ rh)) < 0; return r; }
 function _uaddo(a, ah, b, bh) { const r = a + b | 0, rh = ah + bh + ((r >>> 0) < (a >>> 0)) | 0; H = rh; H1 = _ult(r, rh, a, ah); return r; }
@@ -329,7 +337,8 @@ function _i64s(a, ah, u) {
 // Kotlin's Double/Float toString as runtime.c's fmt_fp writes it: the fewest digits (correctly rounded, ties to even)
 // that read back as x (f: the float reader for a float, else 0); plain for 1e-3 <= |x| < 1e7, else D.DDDE<exp>.
 // toExponential() gives those digits for a double, except a power of two (its lower neighbour is nearer than its
-// upper one); a power of two and a float take fmt_fp's loop over the precision p. toExponential(p) rounds ties up,
+// upper one) and a subnormal (Kotlin prints two digits at least, the nearest ones: 4.9E-324, not 5E-324); these and
+// floats take fmt_fp's loop over the precision p. toExponential(p) rounds ties up,
 // so an exact tie (the exact digits t are p + 2 long and end in 5) is rounded to even here.
 function _kfmt(x, f) {
   if (x !== x) return "NaN";
@@ -337,9 +346,9 @@ function _kfmt(x, f) {
   if (x === 1 / 0 || x === -1 / 0) return x < 0 ? "-Infinity" : "Infinity";
   let s = x.toExponential();
   _cd[0] = x;
-  if (f || !_ci[0] && !(_ci[1] & 1048575)) {
+  if (f || !_ci[0] && !(_ci[1] & 1048575) || Math.abs(x) < 1e-307) {
     const T = x.toExponential(100), t = T.replace(/^-|\.|0*e.*/g, "");
-    for (let p = 0; ; p++) {
+    for (let p = 1; ; p++) {
       s = t.length === p + 2 && t[p + 1] === "5" && t[p] % 2 === 0 ? (x < 0 ? "-" : "") + t[0] + "." + t.slice(1, p + 1) + "e" + T.split("e")[1] : x.toExponential(p);
       if (p === 16 || (f ? f(s) : +s) === x) break; // fmt_fp stops at 17 digits too (x may not be a float)
     }

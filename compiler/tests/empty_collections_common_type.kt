@@ -1,0 +1,1 @@
+fun main() { println(listOf(listOf(1), listOf())); println(listOf(emptyList(), listOf("a", "b"), listOf()).map { it.size }); val x = listOf(mapOf("a" to 1), mapOf()); println(x); val y = if (x.size > 5) listOf() else listOf(2); println(y); println(listOf(setOf(1), setOf())); println(mapOf("a" to listOf(1), "b" to listOf())); println(listOf(1 to listOf("x"), 2 to emptyList())) }
