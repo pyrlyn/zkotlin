@@ -5,10 +5,12 @@ internal const val INT_SHIFT_MASK = 31
 internal const val LONG_SHIFT_MASK = 63
 
 /** Generates LLVM IR for a whole program. */
-class NativeBackend(internal val prog: Program, internal val genericClasses: Map<String, ClassD> = emptyMap(),
-                    /** Instance class name -> (generic class, type arguments), for inference against `Box<T>` parameters. */
-                    internal val instOrigin: Map<String, Pair<String, List<TypeRef>>> = emptyMap(),
-                    internal val genericIfaces: Map<String, InterfaceD> = emptyMap()) {
+class NativeBackend internal constructor(internal val prog: Program, internal val genericClasses: Map<String, ClassD> = emptyMap(),
+                                         /** Instance class name -> (generic class, type arguments), for inference against `Box<T>` parameters. */
+                                         internal val instOrigin: Map<String, Pair<String, List<TypeRef>>> = emptyMap(),
+                                         internal val genericIfaces: Map<String, InterfaceD> = emptyMap(),
+                                         /** What the earlier passes over this program have settled; [skipSettled]: this pass only collects. */
+                                         internal val settled: SettledFunctions? = null, internal val skipSettled: Boolean = false) {
     internal val globals = StringBuilder()
     internal val funcs = StringBuilder()
     internal val strMap = HashMap<String, String>()
@@ -25,6 +27,12 @@ class NativeBackend(internal val prog: Program, internal val genericClasses: Map
     internal val pending = ArrayList<String>()
     /** Receiver class of generic method instances (absent for top-level generic functions). */
     internal val instCls = HashMap<String, ClassInfo>()
+    /** The instances that the function being generated asked for, in order ([SettledFunctions]). */
+    internal val requested = ArrayList<SettledFunctions.Request>()
+    /** The function being generated used something that is [missing]. */
+    internal var touchedMissing = false
+    /** This pass left out a settled function, so its IR is incomplete. */
+    internal var skippedSettled = false
     /** Type-parameter bindings of the generic instance being generated. */
     internal var tenv: Map<String, Ty> = emptyMap()
 
@@ -488,6 +496,7 @@ class NativeBackend(internal val prog: Program, internal val genericClasses: Map
             classes[c.name] = ClassInfo(c.name, fields, withIntersections((supers + (bi?.supers ?: emptyList())).distinct()), methods,
                 ((if (bi != null) listOf(bi.name) + bi.ancestors else emptyList()) + nothingInstances[c.name].orEmpty()).distinct(), impl)
         }
+        classesKnown = true
         for (c in classes.values) for (a in c.ancestors) poly.add(a)
         // Classes with abstract methods dispatch virtually even before a subclass is known (the subclass of a generic
         // instance, e.g. an anonymous object in a generic function, may only be discovered later).
@@ -545,9 +554,9 @@ class NativeBackend(internal val prog: Program, internal val genericClasses: Map
         for ((k, sup) in bridged + classBridged) genBridge(k.substringBefore('.'), k.substringAfter('.'), sup)
         val main = sigs["main"] ?: throw CompileError("no main function")
         genGlobals()
-        for (f in prog.funs) if (f.typeParams.isEmpty()) skipWhileCollecting { genFun(f, null) }
+        for (f in prog.funs) if (f.typeParams.isEmpty()) genUnlessSettled("k.${f.name}", f) { genFun(f, null) }
         if (excMode && compilationContext.clrExceptions) globals.append(ClrExc.DECLS)
-        for (c in prog.classes) for (m in c.methods) if ((m.body != null || m.exprBody != null) && m.typeParams.isEmpty()) skipWhileCollecting { genFun(m, classes.getValue(c.name)) }
+        for (c in prog.classes) for (m in c.methods) if ((m.body != null || m.exprBody != null) && m.typeParams.isEmpty()) genUnlessSettled("m.${c.name}.${m.name}", m) { genFun(m, classes.getValue(c.name)) }
         for (c in prog.classes) if ((c.hasCtorBody || c.name in poly) && !clrPreludeException(c.name)) genInit(c, classes.getValue(c.name))
         for (c in prog.classes) if (c.hasCtorBody && !clrPreludeException(c.name)) genCtor(c, classes.getValue(c.name))
         if (compilationContext.clrExceptions) for (c in prog.classes) if (c.name in ClrExc.ids) genClrExceptionCtor(c, classes.getValue(c.name))
@@ -555,7 +564,7 @@ class NativeBackend(internal val prog: Program, internal val genericClasses: Map
             val sym = pending.removeAt(pending.size - 1)
             val (f, env, sig) = instances.getValue(sym)
             tenv = env; instLine = f.line; instFun = f
-            skipWhileCollecting { genFun(f, instCls[sym], sig, sym) }
+            genUnlessSettled(sym, f) { genFun(f, instCls[sym], sig, sym) }
             tenv = emptyMap(); instLine = -1; instFun = null
         }
         if (excMode) genUncaught()
@@ -3274,6 +3283,7 @@ class NativeBackend(internal val prog: Program, internal val genericClasses: Map
         private val sc = cur; private val st = term; private val sn = scopes.size
         private val sr = HashSet(refVals)
         private val si = HashSet(instances.keys); private val sp = pending.size; private val sic = HashSet(instCls.keys)
+        private val srq = requested.size
         fun restore() {
             funcs.setLength(sf); body.setLength(sb); allocas.setLength(sa); cur = sc; term = st
             // Scopes a compile error left open: their variables have no storage any more.
@@ -3281,6 +3291,7 @@ class NativeBackend(internal val prog: Program, internal val genericClasses: Map
             moves.restore(); refVals.clear(); refVals.addAll(sr)
             instances.keys.retainAll(si); instCls.keys.retainAll(sic)
             if (pending.size > sp) pending.subList(sp, pending.size).removeAll { it !in si }
+            if (requested.size > srq) requested.subList(srq, requested.size).clear()
         }
     }
 
@@ -4115,6 +4126,7 @@ class NativeBackend(internal val prog: Program, internal val genericClasses: Map
             if (cls != null) instCls[sym] = cls
             Triple(f, bound, sig).also { instances[sym] = it; pending.add(sym) }
         }
+        if (settled != null) requested.add(SettledFunctions.Request(sym, inst, instCls[sym]?.name))
         val sig = inst.third
         val vals = raw.mapIndexed { i, v -> coerce(v, sig.params[i]) }
         val args = (listOfNotNull(recv?.let { "ptr ${it.v}" }) + vals.map { "${it.t.llvm} ${it.v}" }).joinToString(", ")
@@ -4583,6 +4595,7 @@ class NativeBackend(internal val prog: Program, internal val genericClasses: Map
         if (m in classes) return Ty.Cls(m)
         if (m in ifaces) return Ty.Iface(m)
         // Recorded, and a placeholder type goes on (this pass's output is discarded, see generate).
+        touchedMissing = true
         missing.getOrPut(m) { NeedInstance(n, concrete) }
         return if (n in genericClasses) Ty.Cls(m) else Ty.Iface(m)
     }
@@ -4772,15 +4785,34 @@ class NativeBackend(internal val prog: Program, internal val genericClasses: Map
         else -> false
     }
 
+    /** All classes of this pass have their supertypes in [classes]: what follows from them does not change any more. */
+    private var classesKnown = false
+    private val supertypesMemo = HashMap<String, Set<String>>()
+    private val instanceClassesMemo = HashMap<Pair<String, Boolean>, List<String>>()
+
+    /** The class [c] and all its supertypes. */
+    private fun supertypes(c: String): Set<String> {
+        fun find(): Set<String> {
+            val seen = LinkedHashSet<String>()
+            fun add(n: String) {
+                if (!seen.add(n)) return
+                val d = classDecls[n] ?: return
+                d.supers.forEach { add(it) }
+                classes[n]?.let { ci -> ci.supers.forEach { add(it) }; ci.ancestors.forEach { add(it) } }
+            }
+            add(c)
+            return seen
+        }
+        return if (classesKnown) supertypesMemo.getOrPut(c) { find() } else find()
+    }
+
     /** Classes whose instances are instances of the class or interface named [n] (generic instances included for `Box<*>`). */
     internal fun instanceClasses(n: String, star: Boolean): List<String> {
-        fun impl(c: String, seen: HashSet<String> = HashSet()): Set<String> {
-            if (!seen.add(c)) return emptySet()
-            val d = classDecls[c] ?: return setOf(c)
-            return setOf(c) + (d.supers + classes[c]?.supers.orEmpty()).distinct().flatMap { impl(it, seen) } + (classes[c]?.ancestors ?: emptyList()).flatMap { impl(it, seen) }
+        fun find(): List<String> {
+            val targets = if (star) (classes.keys + ifaces.keys).filter { it == n || it.startsWith("$n$") }.toSet() else setOf(n)
+            return classes.keys.filter { c -> supertypes(c).any { it in targets } }.sorted()
         }
-        val targets = if (star) (classes.keys + ifaces.keys).filter { it == n || it.startsWith("$n$") }.toSet() else setOf(n)
-        return classes.keys.filter { c -> impl(c).any { it in targets } }.sorted()
+        return if (classesKnown) instanceClassesMemo.getOrPut(n to star) { find() } else find()
     }
 
     /** Static upcast check: is every value of type [a] a [b]? */
@@ -5367,6 +5399,7 @@ class NativeBackend(internal val prog: Program, internal val genericClasses: Map
                 WhenE(null, listOf(WhenBranch(null, body1)), line = line), line)
             val cd = ClassD(name, caps.map { (n, t) -> FieldD(n, capRef(t), false) }, listOf(fnT.name) + listOfNotNull(twinFn(ptys, rt, asRecvFn, susp)?.name), listOf(m), line)
             // Recorded, and a placeholder of the lambda's type goes on (this pass's output is discarded, see generate).
+            touchedMissing = true
             if (!degraded) missing.getOrPut(name) { NeedClass(cd) }
             return Val("null", fnT, false)
         }

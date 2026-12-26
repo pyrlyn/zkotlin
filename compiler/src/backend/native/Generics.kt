@@ -102,6 +102,16 @@ fun compileGenerics(p00: Program): String {
             else -> throw x
         }
     }
+    val settled = SettledFunctions()
+    /** A pass that skips what is settled only collects: once it finds nothing missing, the whole program is generated. */
+    fun generate(prog: Program): String {
+        val collecting = NativeBackend(prog, generic, origin, genericIfaces, settled, skipSettled = true)
+        val ir = try { collecting.generate() } catch (e: Exception) {
+            if (!collecting.skippedSettled || e is NeedBatch || e is NeedClass || e is NeedIface || e is NeedInstance || e is NeedVirtual) throw e
+            null
+        }
+        return if (ir != null && !collecting.skippedSettled) ir else NativeBackend(prog, generic, origin, genericIfaces, settled).generate()
+    }
     while (true) {
         var cls = (p0.classes.filter { it.typeParams.isEmpty() } + extraClasses.values).map { fixSupers(it) }
         while (true) {
@@ -117,8 +127,10 @@ fun compileGenerics(p00: Program): String {
         }
         val prog = withVirtualInstances(Program(withAnyDispatch(p0.funs, inst.values), cls, plainIfaces + ifaceInst.values + extraIfaces.values, p0.globals, p0.companions), virtual.values, virtualFuns)
         try {
-            return NativeBackend(prog, generic, origin, genericIfaces).generate()
+            return generate(prog)
         } catch (n: NeedBatch) {
+            // A lambda or a call is compiled in another way from now on, wherever it is used.
+            if (n.needs.any { it is SuspendingLambda || it is NonLocalReturn }) settled.clear()
             // Closure classes found while instances were missing may have been typed against placeholders: when
             // the batch has instances or interfaces, only those are added and the lambdas are rediscovered. A lambda
             // found to suspend is recorded only once, so its plain class goes now or the next pass fails on it.
