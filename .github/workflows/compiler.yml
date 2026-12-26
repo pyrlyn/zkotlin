@@ -1,59 +1,75 @@
-# Temporary: IR and compile-time comparison of two revisions. Never merged.
+# Temporary: leak check of the upstream tests on Linux. Never merged.
 name: compiler
 on: workflow_dispatch
+permissions: { contents: write, actions: read }
 jobs:
-  hashes:
+  linux:
     strategy:
       fail-fast: false
       matrix:
-        rev: [language-forms, claude/ci-fix]
         shard: [0, 1, 2, 3]
     runs-on: ubuntu-26.04
-    timeout-minutes: 40
+    timeout-minutes: 90
+    env:
+      KN_VERSION: "2.4.21"
     steps:
       - uses: actions/checkout@v7
-        with: { path: prof }
-      - uses: actions/checkout@v7
-        with: { path: src, ref: "${{ matrix.rev }}" }
-      - uses: actions/checkout@v7
-        with: { path: tests, ref: language-forms }
+        with: { ref: 'af794bf8acaad8d4a64ddcf32d6eb938c4b8f837' }
+      - uses: mlugg/setup-zig@v2
+        with:
+          version: 0.17.1
+      # The JVM target's runtime (KxRt.java) uses Math.unsignedMultiplyHigh (Java 18+); the image default is 17.
       - uses: actions/setup-java@v6
-        with: { distribution: temurin, java-version: "21" }
-      - uses: gradle/actions/setup-gradle@v6
-      - name: Hash
-        env:
-          PROF_NAMES: "captured_vars_not_inlined suspending_lambdas flow_functions coroutine_flow_combining state_flow coroutine_lambda_returns builder_inference_locals lazy_sequences"
-          PROF_SHARD: "${{ matrix.shard }}/4"
+        with:
+          distribution: temurin
+          java-version: "21"
+      - uses: actions/setup-dotnet@v6
+        with:
+          # SDK 11 builds the tools. Offline net10.0 restore and execution need the 10.x packs and runtime.
+          dotnet-version: |
+            10.0.x
+            11.0.x
+      - name: Verify SDK selection and offline CLR restore
+        run: dotnet --version
+      # ubuntu-26.04 images ship clang/opt 20–22. Picking the newest opt (LLVM 22)
+      # leaves it ahead of clang / toolchain/cc (LLVM 21), which cannot read newer IR.
+      # Pair NK_OPT to the same LLVM major as NK_CC, as the macOS job already does.
+      - name: clang, opt, mimalloc and sqlite (ffi test)
         run: |
-          cp prof/prof/ProfileTest.kt src/mutation/jvm/src/test/kotlin/zkotlin/mutation/
-          sed -i 's/maxParallelForks = 1/maxParallelForks = 1; maxHeapSize = "4g"; testLogging.showStandardStreams = true; outputs.upToDateWhen { false }/' src/mutation/jvm/build.gradle.kts
-          export PROF_ROOT=$PWD/tests PROF_OUT=$PWD/out
-          cd src/mutation/jvm
-          gradle --no-daemon test --tests 'zkotlin.mutation.ProfileTest.hashes'
-          if [ "${{ matrix.shard }}" = 0 ]; then gradle --no-daemon test --tests 'zkotlin.mutation.ProfileTest.times'; fi
-          mkdir -p $PROF_OUT/${{ matrix.rev == 'language-forms' && 'old' || 'new' }}; mv $PROF_OUT/*.txt $PROF_OUT/${{ matrix.rev == 'language-forms' && 'old' || 'new' }}/
-      - uses: actions/upload-artifact@v7
-        with: { name: "h-${{ matrix.rev == 'language-forms' && 'old' || 'new' }}-${{ matrix.shard }}", path: out }
-  compare:
-    needs: hashes
-    runs-on: ubuntu-26.04
-    steps:
-      - uses: actions/download-artifact@v8
-        with: { path: h, merge-multiple: true }
-      - run: |
-          cat > c.py <<'P'
-          import glob
-          def load(d):
-              r={}
-              for f in glob.glob(f'h/{d}/hashes-*.txt'):
-                  for l in open(f):
-                      p,h,ms,st=l.rstrip('\n').split(' ',3); r[p]=(h,int(ms),st)
-              return r
-          a,b=load('old'),load('new')
-          print('FILES',len(a),len(b),'OK',sum(v[2]=='ok' for v in a.values()),sum(v[2]=='ok' for v in b.values()))
-          print('TOTAL ms',sum(v[1] for v in a.values()),sum(v[1] for v in b.values()))
-          d=[p for p in sorted(a) if a[p][0]!=b.get(p,('',))[0]]
-          print('DIFFERENT',len(d))
-          for p in d: print('DIFF',p,a[p],b.get(p))
-          P
-          python3 c.py; paste h/old/times.txt h/new/times.txt
+          sudo apt-get update
+          sudo apt-get install -y clang llvm libmimalloc-dev libsqlite3-dev
+          NK_CC=$(command -v clang)
+          cc_major=$("$NK_CC" --version | sed -n 's/.*clang version \([0-9][0-9]*\).*/\1/p' | head -1)
+          test -n "$cc_major"
+          if ! [ -x "/usr/lib/llvm-${cc_major}/bin/opt" ]; then
+            sudo apt-get install -y "llvm-${cc_major}"
+          fi
+          NK_OPT="/usr/lib/llvm-${cc_major}/bin/opt"
+          test -x "$NK_CC" && test -x "$NK_OPT"
+          echo "NK_CC=$NK_CC" >> "$GITHUB_ENV"
+          echo "NK_OPT=$NK_OPT" >> "$GITHUB_ENV"
+          "$NK_CC" --version | head -1
+          "$NK_OPT" --version | head -1
+      - name: Kotlin/Native toolchain
+        run: |
+          mkdir -p ~/.konan
+          curl -fsSL "https://github.com/JetBrains/kotlin/releases/download/v${KN_VERSION}/kotlin-native-prebuilt-linux-x86_64-${KN_VERSION}.tar.gz" | tar xz -C ~/.konan
+      - name: Build Zig GC static libs
+        run: |
+          bash native/gc/ensure_pkg.sh
+          ( cd native/gc/zig && zig build gc-libs )
+      - name: Build compiler
+        run: ZKOTLIN_KN_FLAGS=-opt compiler/build.sh
+      - name: Golden test, native and JVM
+        if: matrix.shard == 0
+        run: |
+          for t in native jvm; do
+            f=""; [ $t = jvm ] && f="--target=jvm"
+            compiler/build/zkotlinc.kexe $f --leak-check compiler/tests/array_initializer_exits.kt -o /tmp/aie-$t && { /tmp/aie-$t || java -jar /tmp/aie-$t; } 2>&1 | tee /tmp/$t.txt | tail -20
+          done
+          grep -v -e '^leak-check: ' -e '^region: ' /tmp/native.txt | diff - compiler/tests/array_initializer_exits.out
+      - name: Upstream tests under --leak-check
+        run: |
+          find compiler/tests/upstream/box compiler/tests/upstream/native -name '*.kt' | sort | awk 'NR % 4 == ${{ matrix.shard }}' > /tmp/list
+          wc -l /tmp/list
+          xargs -a /tmp/list python3 compiler/tests/upstream/run.py --leak-check --nkc compiler/build/zkotlinc.kexe --jobs 4 --timeout 30 | tail -30
