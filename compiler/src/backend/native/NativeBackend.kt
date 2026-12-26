@@ -5823,6 +5823,10 @@ class NativeBackend internal constructor(internal val prog: Program, internal va
             t
         }
         val c = mk(n, et)
+        // A `return` or an exception in the initializer leaves with the array: a hidden local owns it until the loop ends.
+        scopes.add(Scope())
+        val held = declare("\$tmp${tmpN++}", c.t, false, true)
+        emit("store ptr ${c.v}, ptr ${held.slot}")
         val idx = "%l.ai.${tmpN++}"
         allocas.append("  $idx = alloca i32\n")
         emit("store i32 0, ptr $idx")
@@ -5839,6 +5843,7 @@ class NativeBackend internal constructor(internal val prog: Program, internal va
         put(c, i, v)
         emit("store i32 ${emitT("add i32 $i, 1")}, ptr $idx")
         br(lc)
+        scopes.removeAt(scopes.size - 1)
         startBlock(le)
         return c
     }
