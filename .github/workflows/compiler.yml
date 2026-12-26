@@ -1,21 +1,36 @@
-# Temporary: import of upstream tests with two compilers. Never merged.
+# Temporary: results of the import run and seven programs of PR 313. Never merged.
 name: compiler
-on: workflow_dispatch
+on:
+  workflow_dispatch:
+    inputs:
+      rev: { required: true }
+permissions: { contents: write, actions: read }
 jobs:
-  linux:
-    strategy:
-      fail-fast: false
-      matrix:
-        rev: [main, language-forms]
+  results:
     runs-on: ubuntu-26.04
-    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v7
+        with: { ref: '${{ inputs.rev }}' }
+      - uses: actions/download-artifact@v8
+        with: { name: "import-${{ inputs.rev }}", path: /tmp/o, run-id: 51988553553, github-token: "${{ github.token }}" }
+      - run: |
+          ls -la /tmp/o; echo SUMMARY-BEGIN; cat /tmp/o/summary.md; echo SUMMARY-END
+          tar xzf /tmp/o/upstream.tgz; find compiler/tests/upstream -name __pycache__ -prune -exec rm -r {} +
+          git config user.name ci; git config user.email ci@users.noreply.github.com
+          git checkout -b "claude/import-${{ inputs.rev }}"
+          git add -A compiler/tests/upstream; git commit -qm "import result (temporary)"; git show --stat | tail -1
+          git push -f origin "HEAD:refs/heads/claude/import-${{ inputs.rev }}"
+  pr313:
+    runs-on: ubuntu-26.04
     env:
       KN_VERSION: "2.4.21"
     steps:
       - uses: actions/checkout@v7
-        with: { ref: '${{ matrix.rev }}' }
+        with: { ref: '${{ inputs.rev }}' }
       - uses: actions/checkout@v7
-        with: { ref: upstream-tests-update, path: up }
+        with: { ref: claude/ci-import, path: imp }
+      - uses: actions/download-artifact@v8
+        with: { name: "zkotlinc-${{ inputs.rev }}", path: compiler/build, run-id: 51988553553, github-token: "${{ github.token }}" }
       - uses: mlugg/setup-zig@v2
         with:
           version: 0.17.1
@@ -59,17 +74,10 @@ jobs:
         run: |
           bash native/gc/ensure_pkg.sh
           ( cd native/gc/zig && zig build gc-libs )
-      - name: Build compiler
-        run: ZKOTLIN_KN_FLAGS=-opt compiler/build.sh
-      - name: Import
+      - name: Programs
         run: |
-          cp up/compiler/tests/upstream/*.py up/compiler/tests/upstream/README.md compiler/tests/upstream/
-          mkdir /tmp/o
-          python3 compiler/tests/upstream/import.py --update cd1cb3ff26c4d9a9a7d0f9fdab22e248ed0e56ba --cache /tmp/kotlin --jobs 4 --timeout 30 --accept-lost --summary /tmp/o/summary.md
-          tar czf /tmp/o/upstream.tgz compiler/tests/upstream
-      - uses: actions/upload-artifact@v7
-        if: always()
-        with: { name: "import-${{ matrix.rev }}", path: /tmp/o }
-      - uses: actions/upload-artifact@v7
-        if: always()
-        with: { name: "zkotlinc-${{ matrix.rev }}", path: compiler/build/zkotlinc.kexe }
+          chmod +x compiler/build/zkotlinc.kexe; mkdir /tmp/p
+          for f in imp/x313/*.kt; do n=$(basename "$f" .kt)
+            if ! compiler/build/zkotlinc.kexe "$f" -o /tmp/p/$n > /tmp/p/$n.log 2>&1; then echo "P313 $n COMPILE FAIL"; tail -5 /tmp/p/$n.log; continue; fi
+            timeout 30 /tmp/p/$n > /tmp/p/$n.txt 2>&1; echo "P313 $n exit $?"; diff /tmp/p/$n.txt imp/x313/$n.out && echo "P313 $n SAME"
+          done
