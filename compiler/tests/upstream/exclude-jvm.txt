@@ -144,6 +144,8 @@ compiler/testData/codegen/boxInline/assert/jvmCrossinlineSAMDeclarationSite.kt
 compiler/testData/codegen/boxInline/assert/jvmDoubleInline.kt
 compiler/testData/codegen/boxInline/assert/jvmInlineIntoTwoMethods.kt
 compiler/testData/codegen/boxInline/assert/jvmInlineUsedAsNoinline.kt
+compiler/testData/codegen/boxInline/assert/statelessLambdaJvmAssertions.kt
+compiler/testData/codegen/boxInline/assert/statelessLambdaJvmAssertionsInDeclaration.kt
 compiler/testData/codegen/boxInline/builders/builders.kt
 compiler/testData/codegen/boxInline/builders/buildersAndLambdaCapturing.kt
 compiler/testData/codegen/boxInline/bytecodePreprocessing/apiVersionAtLeast1.kt
@@ -177,6 +179,10 @@ compiler/testData/codegen/boxInline/invokedynamic/sam/crossinlineLambda2.kt
 compiler/testData/codegen/boxInline/invokedynamic/sam/inlineFunInDifferentPackage.kt
 compiler/testData/codegen/boxInline/invokedynamic/sam/inlineLambda1.kt
 compiler/testData/codegen/boxInline/lambdaTransformation/lambdaInLambda2.kt
+compiler/testData/codegen/boxInline/lambdaTransformation/statelessCallableReferenceReuseAfterRegeneration.kt
+compiler/testData/codegen/boxInline/lambdaTransformation/statelessLambdaReuseAfterRegeneration.kt
+compiler/testData/codegen/boxInline/lambdaTransformation/statelessLambdaReuseAfterRegenerationClass.kt
+compiler/testData/codegen/boxInline/lambdaTransformation/statelessSamImplementationReuseAfterRegeneration.kt
 compiler/testData/codegen/boxInline/multifileClasses/defaultArguments.kt
 compiler/testData/codegen/boxInline/multifileClasses/inlineFromOptimizedMultifileClass.kt
 compiler/testData/codegen/boxInline/multifileClasses/inlineFromOtherPackage.kt
@@ -243,6 +249,7 @@ compiler/testData/codegen/boxInline/suspend/inlineUsedAsNoinline/withCapturedInl
 compiler/testData/codegen/boxInline/suspend/inlineUsedAsNoinline/withCapturedInlineLambda2.kt
 compiler/testData/codegen/boxInline/suspend/jvmName.kt
 compiler/testData/codegen/boxInline/suspend/kt52198.kt
+compiler/testData/codegen/boxInline/suspend/kt52198_inlineOnly.kt
 compiler/testData/codegen/boxInline/suspend/linenumberZero.kt
 compiler/testData/codegen/boxInline/suspend/nestedMethodWith2XParameter.kt
 compiler/testData/codegen/boxInline/suspend/stateMachine/unreachableSuspendMarker.kt

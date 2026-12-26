@@ -82,6 +82,10 @@ FEATURE_RULES = [
     (r"(at '[^']*')", "other syntax ({0})"),
 ]
 
+def target_backends(src):
+    """Names in the TARGET_BACKEND directives of a test."""
+    return sorted({b.strip() for m in re.findall(r"^//\s*TARGET_BACKEND:\s*(.+)$", src, re.M) for b in m.split(",") if b.strip()})
+
 def na_reason(src):
     for rx, why in NA_RE:
         if rx.search(src):
@@ -124,8 +128,7 @@ def run_one(path, nkc, timeout, cflags, src=None):
     box() driver and the OPTIONAL_JVM_INLINE_ANNOTATION macro are applied to a temporary copy, as upstream does."""
     if src is None:
         src = open(path, encoding="utf-8", errors="replace").read()
-    tb = re.findall(r"^//\s*TARGET_BACKEND:\s*(.+)$", src, re.M)
-    targets = sorted({b.strip() for m in tb for b in m.split(",") if b.strip()})
+    targets = target_backends(src)
     if targets and "NATIVE" not in targets:
         # Applies to other backends (JS/Wasm); only the native target exists for now.
         return {"status": "SKIPPED_TARGET", "detail": "targets: " + ", ".join(targets)}
@@ -157,7 +160,7 @@ def run_one(path, nkc, timeout, cflags, src=None):
         err = (c.stderr + c.stdout).strip()
         if c.returncode != 0 or not os.path.exists(exe):
             if "clang failed" in err or ".ll:" in err or c.returncode < 0 or "kfun:" in err or "Uncaught Kotlin exception" in err:
-                return {"status": "COMPILER_CRASH", "detail": err[:400]}
+                return {"status": "COMPILER_CRASH", "detail": err[:400] or f"exit={c.returncode} without a message"}
             return {"status": "UNSUPPORTED", "detail": normalise(err)[:300], "feature": feature_bucket(err)}
         try:
             r = subprocess.run([exe], capture_output=True, text=True, timeout=timeout, errors="replace", cwd=td)
@@ -192,7 +195,7 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--nkc", default=os.environ.get("NKC", DEFAULT_NKC))
     ap.add_argument("--jobs", type=int, default=6)
-    ap.add_argument("--timeout", type=float, default=30)
+    ap.add_argument("--timeout", type=float, default=10)
     ap.add_argument("--cflags", default=None)
     ap.add_argument("--json")
     ap.add_argument("--leak-check", action="store_true", help="compile with --leak-check; a passing test that leaks is LEAK")
