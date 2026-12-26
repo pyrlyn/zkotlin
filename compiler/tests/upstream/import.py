@@ -24,7 +24,7 @@ import argparse, json, os, re, shutil, subprocess, sys
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import run as R
 
-PINNED_COMMIT = "19c36e179da4ff601be5043468aefb63dcb1f201"   # JetBrains/kotlin master, 2026-10-28
+PINNED_COMMIT = "cd1cb3ff26c4d9a9a7d0f9fdab22e248ed0e56ba"   # JetBrains/kotlin, 2026-12-24
 URL = "https://github.com/JetBrains/kotlin"
 HERE = os.path.dirname(os.path.abspath(__file__))
 # (upstream dir, tree prefix, exclude subdir regex)

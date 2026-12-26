@@ -85,7 +85,8 @@ Polar Quest / GC status refreshed 2026-12-04 against main `b7013f8` and zgc main
 
 ## 2. Current numbers
 - `compiler/test.sh`: ALL PASSED (Mac).
-- Upstream (`compiler/tests/upstream`, JetBrains/kotlin @ 19c36e1): 3497/3497 kept tests pass, MISCOMPILE 0.
+- Upstream (`compiler/tests/upstream`, JetBrains/kotlin @ cd1cb3f): 3863/3863 kept tests pass; 50 candidates miscompile
+  and are not kept ([report](../compiler/tests/upstream/report.md)).
   The macOS [leak baseline](../compiler/tests/upstream/leak-baseline-macos.txt) tracks outstanding failures
   from `run.py --leak-check`.
 - Reference tests (`~/Grok/upref`, 119 files, rerun on this branch): 80/119 PASS, 39 UNSUPPORTED, no MISCOMPILE/crash.
