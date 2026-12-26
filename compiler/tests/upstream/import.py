@@ -132,9 +132,11 @@ def source(path):
     out = os.path.splitext(path)[0] + ".out"
     return read(path), read(out) if os.path.exists(out) else None
 
+BUGS = ("MISCOMPILE", "COMPILER_CRASH")
+
 def compare(old, tests, meta):
     """What happened to the tests since the manifest `old`: {group: [(test, note)]}. Kept files are the old sources."""
-    groups = {g: [] for g in ("lost", "changed", "removed", "moved", "fixed", "new_pass", "new_fail")}
+    groups = {g: [] for g in ("lost", "changed", "removed", "moved", "worse", "fixed", "new_pass", "new_fail")}
     def failure(t):
         return f"{tests[t]['status']}: {(tests[t]['detail'].splitlines() or [''])[0][:160]}"
     new_paths = [t for t in tests if t not in old]
@@ -146,6 +148,8 @@ def compare(old, tests, meta):
         if e["status"] != "PASS":
             if t in tests and tests[t]["status"] == "PASS":
                 groups["fixed"].append((t, f"was {e['status']}"))
+            elif t in tests and tests[t]["status"] in BUGS and e["status"] not in BUGS:
+                groups["worse"].append((t, f"was {e['status']}, now {failure(t)}"))
         elif t not in tests:
             to = by_source.get(source(kept)) if os.path.exists(kept) else None
             if to and tests[to]["status"] == "PASS":
@@ -173,6 +177,7 @@ GROUP_TITLES = {
     "changed": "Changed upstream and no longer passing (dropped from the tree)",
     "removed": "Removed upstream",
     "moved": "Moved upstream",
+    "worse": "Rejected before, now miscompiled or a crash of the compiler",
     "fixed": "Known tests that pass now",
     "new_pass": "New upstream tests that pass",
     "new_fail": "New upstream tests that do not pass yet",

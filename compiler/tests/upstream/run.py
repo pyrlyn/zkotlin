@@ -160,7 +160,7 @@ def run_one(path, nkc, timeout, cflags, src=None):
         err = (c.stderr + c.stdout).strip()
         if c.returncode != 0 or not os.path.exists(exe):
             if "clang failed" in err or ".ll:" in err or c.returncode < 0 or "kfun:" in err or "Uncaught Kotlin exception" in err:
-                return {"status": "COMPILER_CRASH", "detail": err[:400]}
+                return {"status": "COMPILER_CRASH", "detail": err[:400] or f"exit={c.returncode} without a message"}
             return {"status": "UNSUPPORTED", "detail": normalise(err)[:300], "feature": feature_bucket(err)}
         try:
             r = subprocess.run([exe], capture_output=True, text=True, timeout=timeout, errors="replace", cwd=td)

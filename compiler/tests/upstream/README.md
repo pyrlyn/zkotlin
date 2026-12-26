@@ -11,7 +11,8 @@ Tests are imported automatically from JetBrains/kotlin (pinned commit) — never
   with a compiler built from `main`. `--update` moves the pin to the head of master, `--update REV` to a commit, branch or
   tag (`--update v2.4.21`). The summary lists what upstream added, changed, moved and removed, and which new tests do not
   pass yet. A kept test whose source did not change and that no longer passes is a regression of the compiler: the script
-  then writes nothing and exits with 1. Tests that are only for the JVM, JavaScript or Wasm backend go into the
+  then writes nothing and exits with 1. It also lists the tests that were rejected before and are now miscompiled or crash
+  the compiler. Tests that are only for the JVM, JavaScript or Wasm backend go into the
   `exclude-*.txt` lists by themselves.
 - `run.py` — re-runs the kept tests: `python3 compiler/tests/upstream/run.py` (box tests: driver calls `box()`, pass = `OK`;
   native tests with `main`: stdout must equal the `.out` golden). Directives (TARGET_BACKEND, IGNORE_BACKEND NATIVE,
