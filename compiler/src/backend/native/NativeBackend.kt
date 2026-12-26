@@ -2825,12 +2825,13 @@ class NativeBackend internal constructor(internal val prog: Program, internal va
     }): Val {
         if (v.t.llvm != "ptr") return v
         // `null!!` (an untyped null literal) always throws: its type is Nothing.
-        if (v.v == "null" && (v.t == Ty.RawPtr || v.t is Ty.NBox)) { raise(); return Val("undef", Ty.Nothing) }
+        if (v.v == "null" && v.t == Ty.RawPtr) { raise(); return Val("undef", Ty.Nothing) }
         val ok = label("nn.ok"); val bad = label("nn.null")
         condBr(emitT("icmp ne ptr ${v.v}, null"), ok, bad)
         startBlock(bad); raise()
         startBlock(ok)
-        return if (v.v == "null") Val("null", v.t) else if (v.t is Ty.NBox) unbox(v, v.t.inner) else v
+        // The value of `(null as Int?)!!` is never used: the check above always fails.
+        return if (v.v == "null") if (v.t is Ty.NBox) Val("undef", v.t.inner) else Val("null", v.t) else if (v.t is Ty.NBox) unbox(v, v.t.inner) else v
     }
 
     /** `a ?: b` with a nullable primitive `a` and a non-null primitive (or jumping) `b`: the unboxed value. */

@@ -175,12 +175,11 @@ internal fun NativeBackend.genAs(cast: AsE): Val {
     // Instances of one generic class with different type arguments are distinct monomorphized classes.
     if (v.t is Ty.Cls && target is Ty.Cls && v.t != target && '$' in v.t.name && v.t.name.substringBefore('$') == target.name.substringBefore('$'))
         fail("unchecked cast between instances of generic class ${e.type.name} is not supported")
-    // `xs as Array<Any?>` with `xs: Array<Int>`, or `arrayOfNulls<Int>(n) as Array<Int>` (unchecked erasing casts
-    // that Kotlin code relies on): list elements are stored in their own representation (an Int unboxed, an Any?
-    // or Int? boxed), so the list cannot be reinterpreted and the runtime check would always fail. Other list casts
-    // keep that check, which only fails when it runs.
-    val erasing = { from: Ty, to: Ty -> isAny(to) || from is Ty.NBox && from.inner == to }
-    if (v.t is Ty.ListTy && target is Ty.ListTy && erasing(v.t.elem, target.elem) && !statically(v.t, target))
+    // `xs as Array<Any?>` with `xs: Array<Int>` (an unchecked erasing cast that Kotlin code relies on): list
+    // elements are stored in their own representation (an Int unboxed, an Any? boxed), so the list cannot be
+    // reinterpreted and the runtime check would always fail. Other list casts keep that check, which only fails
+    // when it runs.
+    if (v.t is Ty.ListTy && target is Ty.ListTy && isAny(target.elem) && !statically(v.t, target))
         fail("unchecked cast from ${v.t} to $target is not supported")
     // `x as Int?` with `x: Int?`: the value itself, also when it is null.
     if (v.t is Ty.NBox && v.t.inner == target && e.type.nullable) return v
