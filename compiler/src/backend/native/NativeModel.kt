@@ -37,6 +37,8 @@ internal class ClassInfo(val name: String, val fields: List<Pair<String, Ty>>, v
     /** Whether an unqualified [n] names a field, method or property of this class. */
     fun has(n: String) = index(n) >= 0 || n in methods || "\$prop\$$n" in methods
 }
+/** Start of the name of an interface that stands for a type `A & B` (NativeBackend.commonIface). */
+internal const val INTERSECTION = "\$And\$"
 internal class IfaceInfo(val name: String, val methods: Map<String, FunSig>)
 
 /** libc functions callable by name from Kotlin/Native-style `platform.posix` code. */

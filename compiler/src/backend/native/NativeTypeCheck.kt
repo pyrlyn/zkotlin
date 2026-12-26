@@ -31,6 +31,7 @@ internal fun NativeBackend.isCheck(v: Val, t0: TypeRef): String {
     if (Regex("Function\\d+").matches(t.name)) fail("type checks against ${t.name} are not supported")
     val star = t.args.any { it.name == "*" }
     val target = if (star || t.name == "Number") null else resolveOrNull(t)
+    if ((v.t == Ty.UnitV || v.t == Ty.Unit) && (target == Ty.UnitV || target == Ty.Unit)) return "true"
     if (v.t.llvm != "ptr") return if (target == v.t || (target == null && t.name == "Any")) "true" else "false"
     if (v.v == "null") return if (t.nullable) "true" else "false"
     val nonNull = if (t.nullable) "true" else emitT("icmp ne ptr ${v.v}, null")
@@ -100,10 +101,11 @@ internal fun NativeBackend.comparesAsObjects(e: BinE): Boolean {
     else if (e.op !in ORDERINGS) return false
     val f = instFun ?: return false
     if (tenv.none { (tp, t) -> t.isFp && TypeParamBounds.bounds["$instLine:$tp"]?.name !in setOf("Double", "Float") }) return false
-    if (f.params.firstOrNull()?.type?.name == "ClosedRange" || f.name.substringAfterLast('_').substringAfterLast('$') in OVERLOADED_FOR_DOUBLE) return false
+    if (f.name in CLOSED_RANGE_MEMBERS && owner?.name?.startsWith("KxClosedRange") == true || f.name.substringAfterLast('_').substringAfterLast('$') in OVERLOADED_FOR_DOUBLE) return false
     fun isNumber(x: E) = x is DblL || x is NameE && f.params.any { it.name == x.n && (it.type.name == "Double" || it.type.name == "Float") }
     return !isNumber(e.l) && !isNumber(e.r)
 }
+private val CLOSED_RANGE_MEMBERS = setOf("contains", "isEmpty")
 private val ORDERINGS = setOf(BinOp.LT, BinOp.GT, BinOp.LE, BinOp.GE)
 
 /** An Int64 that orders like `Double.compareTo`: the bits, with the order of the negative numbers reversed. */
@@ -173,11 +175,12 @@ internal fun NativeBackend.genAs(cast: AsE): Val {
     // Instances of one generic class with different type arguments are distinct monomorphized classes.
     if (v.t is Ty.Cls && target is Ty.Cls && v.t != target && '$' in v.t.name && v.t.name.substringBefore('$') == target.name.substringBefore('$'))
         fail("unchecked cast between instances of generic class ${e.type.name} is not supported")
-    // `xs as Array<Any?>` with `xs: Array<Int>` (an unchecked erasing cast that Kotlin code relies on): list
-    // elements are stored in their own representation (an Int unboxed, an Any? boxed), so the list cannot be
-    // reinterpreted and the runtime check would always fail. Other list casts keep that check, which only fails
-    // when it runs.
-    if (v.t is Ty.ListTy && target is Ty.ListTy && isAny(target.elem) && !statically(v.t, target))
+    // `xs as Array<Any?>` with `xs: Array<Int>`, or `arrayOfNulls<Int>(n) as Array<Int>` (unchecked erasing casts
+    // that Kotlin code relies on): list elements are stored in their own representation (an Int unboxed, an Any?
+    // or Int? boxed), so the list cannot be reinterpreted and the runtime check would always fail. Other list casts
+    // keep that check, which only fails when it runs.
+    val erasing = { from: Ty, to: Ty -> isAny(to) || from is Ty.NBox && from.inner == to }
+    if (v.t is Ty.ListTy && target is Ty.ListTy && erasing(v.t.elem, target.elem) && !statically(v.t, target))
         fail("unchecked cast from ${v.t} to $target is not supported")
     // `x as Int?` with `x: Int?`: the value itself, also when it is null.
     if (v.t is Ty.NBox && v.t.inner == target && e.type.nullable) return v

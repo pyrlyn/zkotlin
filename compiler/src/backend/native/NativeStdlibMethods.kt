@@ -225,7 +225,7 @@ internal fun NativeBackend.dataMethod(r: Val, n: String, e: CallE): Val? {
                     genNamedCall(t.name, CallE(NameE(t.name), emptyList(), args, null, line = line))
                 }
             }
-            "equals" -> return compare(BinOp.EQ, r, genExpr(e.args.single()))
+            "equals" -> return compare(BinOp.EQ, r, genExpr(e.args.singleOrNull() ?: fail("equals takes one argument")))
             "hashCode" -> {
                 needRangeEquality(t)
                 // A value class hashes like its property, any other class by identity.
@@ -930,6 +930,9 @@ internal fun NativeBackend.inRange(xe: E, re: E): Val {
         // A wider value is compared in its own type (`x: ULong in UInt.MIN_VALUE..UInt.MAX_VALUE`).
         val t = if (k != "C" && x.t.isInt && x.t.rank > t0.rank && x.t.isUnsigned == t0.isUnsigned) x.t else t0
         val c = { v: Val -> if (v.t == Ty.Char) Val(v.v, Ty.I32) else coerce(v, t) }
+        // `10L in 1..10` with an extension `ClosedRange<Int>.contains(value: Long)` of the program calls the extension.
+        if (x.t != lo.t && extFuns["contains"].orEmpty().any { it.params.size == 2 && it.params[0].type.name == "ClosedRange" && resolveOrNull(it.params[1].type) == x.t })
+            fail("'in' of ${x.t} and a range of ${lo.t} with an extension contains is not supported")
         if (k == "C" && x.t != Ty.Char) fail("type mismatch: expected Char, found ${x.t}")
         val xv = c(x); val l = c(lo); val h = c(hi)
         val (p, q) = when (re.op) {

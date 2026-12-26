@@ -85,6 +85,21 @@ class Parser(toks: List<Tok>) {
         }
     }
 
+    /** Classes that declare `final override fun toString()`, and the `toString` generated for data objects. */
+    private val finalToString = HashSet<String>()
+    private val dataToString = ArrayList<FunD>()
+
+    /** A data object gets no `toString` if a superclass has a final one. */
+    private fun keepFinalToString(classes: MutableList<ClassD>) {
+        if (finalToString.isEmpty()) return
+        val byName = classes.associateBy { it.name }
+        for ((i, c) in classes.withIndex()) {
+            val generated = c.methods.firstOrNull { m -> dataToString.any { it === m } } ?: continue
+            if (generateSequence(byName[c.superClass]) { byName[it.superClass] }.none { it.name in finalToString }) continue
+            classes[i] = ClassD(c.name, c.fields, c.supers, c.methods.filter { it !== generated }, c.line, c.ctorParams, c.inits, c.superArgs, c.typeParams, c.enumEntries, c.isValue, c.superTypeArgs)
+        }
+    }
+
     private fun dataClass(c: ClassD): ClassD {
         val props = c.ctorParams.filter { p -> c.fields.any { it.name == p.name } }
         // An overload with parameters does not replace the generated member.
@@ -898,6 +913,7 @@ class Parser(toks: List<Tok>) {
         checkValueRecursion()
         classes.addAll(companions); funs.addAll(ctorFactories)
         classes.addAll(hoisted); ifaces.addAll(hoistedIfaces)
+        keepFinalToString(classes)
         classes.addAll(topAnon); topAnon.mapTo(topAnonNames) { it.name }; topAnon.clear()
         funs.addAll(topAnonFuns); topAnonFuns.clear()
         collLiterals(funs, classes, globals)
@@ -945,7 +961,7 @@ class Parser(toks: List<Tok>) {
         for ((k, v) in companionOf.entries.toList()) classes.firstOrNull { it.name == v.first }?.let { c ->
             companionOf[k] = v.first to (v.second + c.methods.flatMap { listOf(it.name, it.name.removePrefix("\$prop\$").removePrefix("\$set\$")) })
         }
-        return Program(funs, classes, ifaces, objGlobals + enumGlobals(classes) + globals, companionOf)
+        return Program(funs, classes, ifaces, objGlobals + enumGlobals(classes) + globals, companionOf, ifaceDefaults)
     }
 
     /**
@@ -976,7 +992,7 @@ class Parser(toks: List<Tok>) {
         val savedObj = curObject; curObject = name
         val own = try { braceOnNextLine(); if (isOp("{")) enclosed(name) { members(fields, inits) } else emptyList() } finally { curIface = savedIface; curClass = saved; curObject = savedObj; nestOwner = savedNestOwner }
         val ms = if (!isData || own.any { it.name == "toString" && it.params.isEmpty() }) own else
-            own + FunD("toString", emptyList(), TypeRef("String", emptyList(), false), null, StrL(listOf(StrText(writtenName(name))), line = line), line)
+            own + FunD("toString", emptyList(), TypeRef("String", emptyList(), false), null, StrL(listOf(StrText(writtenName(name))), line = line), line).also { dataToString.add(it) }
         if (name !in objects) objects.add(name)
         // During its own initialization the object's global is not assigned yet: `Obj.x` in initializers means `this.x`.
         val self = Subst(emptyMap(), rw = { x: E -> if (x is NameE && x.n == name) NameE("this", line = x.line) else null })
@@ -1096,7 +1112,7 @@ class Parser(toks: List<Tok>) {
                 skipNL()
                 if (isOp("}")) break
                 var isConst = false; var isLate = false
-                var isPrivate = false; var isAbstract = false; var isOverride = false
+                var isPrivate = false; var isAbstract = false; var isOverride = false; var isFinal = false
                 if (isContextDecl()) { contextDecl(); continue }
                 if (pendingCtx != null && !isId("fun") && !isId("val") && !isId("var") && !(peek().k == K.ID && peek().s in MEMBER_MODS)) noCtx()
                 // `inline` on a member function (not `inline class`) only affects inlining, which we don't model.
@@ -1104,7 +1120,8 @@ class Parser(toks: List<Tok>) {
                     if (isId("inline") && t[p + 1].k == K.ID && (t[p + 1].s == "fun" || t[p + 1].s in MEMBER_MODS)) { p++; continue }
                     if (!(peek().k == K.ID && peek().s in MEMBER_MODS && t[p + 1].k == K.ID)) break
                     if (peek().s == "const") isConst = true; if (peek().s == "lateinit") isLate = true; if (peek().s == "private") isPrivate = true; if (peek().s == "abstract") isAbstract = true
-                    if (peek().s == "override") isOverride = true; p++ }
+                    if (peek().s == "override") isOverride = true; if (peek().s == "final") isFinal = true; p++ }
+                if (isFinal && isId("fun") && t[p + 1].k == K.ID && t[p + 1].s == "toString") curClass?.let { finalToString.add(it) }
                 if (pendingCtx != null && (isId("val") || isId("var"))) { ctxMemberProp(ms, props == null || isAbstract); continue }
                 if (isPrivate && curClass != null && (isId("val") || isId("var") || isId("fun")) && t[p + 1].k == K.ID) privateMembers.add(curClass!! to t[p + 1].s)
                 if (isPrivate && curIface != null && isId("fun") && t[p + 1].k == K.ID) privateIfaceFuns.getOrPut(curIface!!) { HashSet() }.add(t[p + 1].s)

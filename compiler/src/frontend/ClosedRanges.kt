@@ -5,9 +5,9 @@ private const val CLOSED_RANGE = """
 interface ClosedRange<T> {
     val start: T
     val endInclusive: T
+    fun contains(value: T): Boolean = start <= value && value <= endInclusive
+    fun isEmpty(): Boolean = !(start <= endInclusive)
 }
-fun <T> ClosedRange<T>.contains(value: T): Boolean = start <= value && value <= endInclusive
-fun <T> ClosedRange<T>.isEmpty(): Boolean = !(start <= endInclusive)
 class KxClosedRange<T>(override val start: T, override val endInclusive: T) : ClosedRange<T> {
     override fun toString(): String = "" + start + ".." + endInclusive
     override fun equals(other: Any?): Boolean = other is KxClosedRange<T> && (isEmpty() && other.isEmpty() || start == other.start && endInclusive == other.endInclusive)

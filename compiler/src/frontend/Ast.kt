@@ -201,4 +201,6 @@ object IfaceSuperArgs { val map get() = compilationContext.ifaceSuperArgs }
 /** `globals`: top-level properties, initialized in declaration order before `main`. */
 class Program(val funs: List<FunD>, val classes: List<ClassD>, val ifaces: List<InterfaceD>, val globals: List<VarS> = emptyList(),
               /** Class name -> (companion object name, names the companion object declares, incl. its own name). */
-              val companions: Map<String, Pair<String, Set<String>>> = emptyMap())
+              val companions: Map<String, Pair<String, Set<String>>> = emptyMap(),
+              /** Interface name -> its default methods. Set by the parser only, for the interfaces of the library. */
+              val defaults: Map<String, List<FunD>> = emptyMap())

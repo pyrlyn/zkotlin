@@ -2060,7 +2060,7 @@ fun withPrelude(text: String, p: Program): Program {
     compilationContext.libFuns.addAll(lib.funs.map { it.name })
     val taken = p.funs.map { it.name }.toSet() + p.classes.map { it.name }
     val libClasses = lib.classes.filter { it.name !in taken }.map { if (it.name == "Result") resultFor(p, it) else it }
-    val classes = ArrayList(withLibraryProperties(p.classes, lib.ifaces) + libClasses)
+    val classes = ArrayList(withLibraryDefaults(withLibraryProperties(p.classes, lib.ifaces), lib) + libClasses)
     // `override val message` of an exception: the parser saw only the classes of the program.
     if (p.classes.any { c -> libClasses.any { it.name == c.superClass } }) separateOverriddenProperties(classes) { emptyList() }
     return Program(p.funs + lib.funs.filter { it.name !in taken }, classes,
@@ -2081,6 +2081,24 @@ private fun withLibraryProperties(classes: List<ClassD>, ifaces: List<InterfaceD
                 val field = c.fields.firstOrNull { it.name == g.name.removePrefix("\$prop\$") } ?: return@mapNotNull null
                 FunD(g.name, emptyList(), g.ret?.let { Subst(d!!.typeParams.zip(args).toMap()).ty(it) }, null, NameE(field.name, line = c.line), c.line)
             }
+        }
+        if (add.isEmpty()) c else ClassD(c.name, c.fields, c.supers, c.methods + add, c.line, c.ctorParams, c.inits, c.superArgs, c.typeParams, c.enumEntries, c.isValue, c.superTypeArgs)
+    }
+}
+
+/** The default methods of library interfaces for the classes of the program. The parser copies those of the program's own interfaces. */
+private fun withLibraryDefaults(classes: List<ClassD>, lib: Program): List<ClassD> {
+    if (lib.defaults.isEmpty()) return classes
+    val byName = classes.associateBy { it.name }
+    val ifaces = lib.ifaces.associateBy { it.name }
+    return classes.map { c ->
+        val superclasses = generateSequence(byName[c.superClass]) { byName[it.superClass] }.toList()
+        val add = ArrayList<FunD>()
+        // A superclass that implements the interface already has its defaults.
+        for (s in c.supers) if (superclasses.none { s in it.supers }) for (m in lib.defaults[s].orEmpty()) {
+            val own = (listOf(c) + superclasses).flatMap { it.methods }.filter { it.sourceName == m.sourceName }
+            if (own.any { it.name != m.name }) throw CompileError("overloads of ${m.sourceName} of $s in ${c.name} are not supported")
+            if (own.isEmpty() && add.none { it.name == m.name }) add.add(Subst(ifaces.getValue(s).typeParams.zip(c.superTypeArgs[s].orEmpty()).toMap()).fn(m))
         }
         if (add.isEmpty()) c else ClassD(c.name, c.fields, c.supers, c.methods + add, c.line, c.ctorParams, c.inits, c.superArgs, c.typeParams, c.enumEntries, c.isValue, c.superTypeArgs)
     }

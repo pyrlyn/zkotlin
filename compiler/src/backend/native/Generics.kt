@@ -488,7 +488,7 @@ open class Subst(val env: Map<String, TypeRef>, open val rw: ((E) -> E?)? = null
         is NamedE -> NamedE(x.name, e(x.e))
         is IsE -> IsE(e(x.e), ty(x.type), x.neg)
         // `x as T` is unchecked (erasure): with T a class type a null passes through, as in Kotlin.
-        is AsE -> AsE(e(x.e), ty(x.type).let { t -> if (x.type.name in env && x.type.args.isEmpty() && !x.type.nullable && t.name !in VALUE_TYPE_NAMES && !t.name.startsWith("\$")) TypeRef(t.name, t.args, true) else t }, x.safe)
+        is AsE -> AsE(e(x.e), ty(x.type).let { t -> if (x.type.name in env && x.type.args.isEmpty() && !x.type.nullable && t.name !in VALUE_TYPE_NAMES && (!t.name.startsWith("\$") || t.name.startsWith(INTERSECTION))) TypeRef(t.name, t.args, true) else t }, x.safe)
         is IfE -> IfE(e(x.cond), block(x.th), blockN(x.el))
         is LambdaE -> LambdaE(block(x.body))
         is TryE -> TryE(block(x.body), x.catches.map { Catch(it.name, ty(it.type), block(it.body, it.name)) }, blockN(x.fin), cleanup = x.cleanup)

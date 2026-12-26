@@ -2449,14 +2449,12 @@ class NativeBackend internal constructor(internal val prog: Program, internal va
 
     /** The interface that stands for the type `A & B`: every class with all of [parts] implements it ([withIntersections]). */
     private fun intersection(parts: List<String>): String {
-        val name = INTERSECTION + parts.joinToString("&")
+        val name = INTERSECTION + parts.joinToString("\$with\$") // LLVM takes no `&` in a name
         if (name in ifaces) return name
         val decls = parts.map { ifaceDecls.getValue(it) }
         val methods = decls.flatMap { it.methods }.distinctBy { it.name }.map { FunD(it.name, it.params, it.ret, null, null, it.line, it.typeParams, it.recv, isSuspend = it.isSuspend) }
         throw NeedIface(InterfaceD(name, methods, line, supers = (parts + decls.flatMap { it.supers }).distinct()))
     }
-
-    private val INTERSECTION = "\$And\$"
 
     private fun withIntersections(supers: List<String>): List<String> =
         supers + prog.ifaces.filter { i -> i.name.startsWith(INTERSECTION) && supers.containsAll(i.supers) }.map { it.name }
@@ -2827,7 +2825,7 @@ class NativeBackend internal constructor(internal val prog: Program, internal va
     }): Val {
         if (v.t.llvm != "ptr") return v
         // `null!!` (an untyped null literal) always throws: its type is Nothing.
-        if (v.v == "null" && v.t == Ty.RawPtr) { raise(); return Val("undef", Ty.Nothing) }
+        if (v.v == "null" && (v.t == Ty.RawPtr || v.t is Ty.NBox)) { raise(); return Val("undef", Ty.Nothing) }
         val ok = label("nn.ok"); val bad = label("nn.null")
         condBr(emitT("icmp ne ptr ${v.v}, null"), ok, bad)
         startBlock(bad); raise()
@@ -5082,6 +5080,9 @@ class NativeBackend internal constructor(internal val prog: Program, internal va
                 // choice cannot be made and taking the function would silently call the wrong one.
                 if (extFuns["\$prop\$$name"]?.any { it.params.size == 1 && extMatches(t, it.params[0].type, it.typeParams) } == true)
                     fail("reference to $name, both an extension function and an extension property, is not supported")
+                // `Short` and `Int` are one type here, so a call could not tell `Short.f` from `Int.f`.
+                if (fs.size > 1 && fs.all { it.typeParams.isEmpty() } && fs.distinctBy { resolveOrNull(it.params[0].type) }.size < fs.size)
+                    fail("reference to overloaded extension $name is not supported")
                 // `f` of an interface and of its super-interface with the same parameters: the call in the lambda picks one.
                 val f = fs.first().takeIf { f -> fs.all { g -> g.typeParams.isEmpty() && g.params.drop(1).map { "${it.type}" } == f.params.drop(1).map { "${it.type}" } } } ?: fs.singleOrNull()
                     ?: fail("reference to overloaded extension $name is not supported")
@@ -5092,6 +5093,7 @@ class NativeBackend internal constructor(internal val prog: Program, internal va
             // A generic extension property needs no instantiation here: the reference's getter call resolves it.
             ?: extFuns["\$prop\$$name"]?.firstOrNull { it.params.size == 1 && extMatches(t, it.params[0].type, it.typeParams) }?.let { emptyList<TypeRef>() to true }
             ?: builtinMember(t, name)?.also { if (name == "get") builtinGet = true }
+            ?: (if (name == "equals" && exp == null && (t is Ty.Cls || t is Ty.Iface)) { if ("Any" !in ifaces) throw NeedAny(); listOf(TypeRef("Any", emptyList(), true)) to false } else null)
             ?: knownCall(t, name, bound)
         if (recv == null) {
             // A generic or built-in function, or one of several overloads: the expected parameters tell which one is meant.
