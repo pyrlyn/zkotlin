@@ -1,13 +1,13 @@
-# Temporary: import of upstream tests with two compilers. Never merged.
+# Temporary: a few upstream tests with the compiler of one branch. Never merged.
 name: compiler
 on: workflow_dispatch
-permissions: { contents: write, actions: read }
+permissions: { contents: read }
 jobs:
   linux:
     strategy:
       fail-fast: false
       matrix:
-        rev: [language-forms]
+        rev: [claude/lf-probe]
     runs-on: ubuntu-26.04
     timeout-minutes: 90
     env:
@@ -15,6 +15,9 @@ jobs:
     steps:
       - uses: actions/checkout@v7
         with: { ref: '${{ matrix.rev }}' }
+      - uses: actions/checkout@v7
+        with: { path: ci }
+      - run: cp -r ci/probe probe
       - uses: actions/checkout@v7
         with: { ref: upstream-tests-update, path: up }
       - uses: mlugg/setup-zig@v2
@@ -62,18 +65,17 @@ jobs:
           ( cd native/gc/zig && zig build gc-libs )
       - name: Build compiler
         run: ZKOTLIN_KN_FLAGS=-opt compiler/build.sh
-      - name: Import
+      - name: Probe
         run: |
           set +e
+          sudo apt-get install -y gdb > /dev/null
           rm -rf compiler/tests/upstream; cp -r up/compiler/tests/upstream compiler/tests/upstream
-          mkdir /tmp/o
-          python3 compiler/tests/upstream/import.py --cache /tmp/kotlin --jobs 4 --timeout 30 --accept-lost --summary /tmp/o/summary.md; echo "IMPORT EXIT $?"
-          sudo dmesg | grep -i "killed process" | tail -20
-          find compiler/tests/upstream -name __pycache__ -prune -exec rm -r {} +
-          git config user.name ci; git config user.email ci@users.noreply.github.com
-          git checkout -b "claude/import-${{ matrix.rev }}"; git add -A compiler/tests/upstream; git commit -qm "import result (temporary)"
-          git push -f origin "HEAD:refs/heads/claude/import-${{ matrix.rev }}"
-          echo SUMMARY-BEGIN; cat /tmp/o/summary.md; echo SUMMARY-END
-      - uses: actions/upload-artifact@v7
-        if: always()
-        with: { name: "zkotlinc-${{ matrix.rev }}", path: compiler/build/zkotlinc.kexe }
+          git clone -q --depth 1 --filter=blob:none --no-checkout https://github.com/JetBrains/kotlin /tmp/kotlin
+          cd /tmp/kotlin; git fetch -q --depth 1 origin cd1cb3ff26c4d9a9a7d0f9fdab22e248ed0e56ba; git sparse-checkout set compiler/testData/codegen/box; git checkout -q FETCH_HEAD; cd -
+          B=/tmp/kotlin/compiler/testData/codegen/box; L=""
+          for t in $(cat probe/list.txt); do L="$L $B/$t.kt"; done
+          echo PROBE-BEGIN
+          python3 compiler/tests/upstream/run.py --nkc compiler/build/zkotlinc.kexe --jobs 4 $L | cut -c1-1500
+          for t in $(cat probe/trace.txt); do echo "== $t"; gdb -batch -ex run -ex 'bt 60' --args compiler/build/zkotlinc.kexe $B/$t.kt -o /tmp/x --runtime compiler/runtime/runtime.c 2>&1 | grep '^#' | cut -c1-220; done
+          for f in probe/*.kt compiler/tests/{closed_range,range_,intersection,equals_ref,final_to,data,callable}*.kt; do echo "== $f"; compiler/build/zkotlinc.kexe $f -o /tmp/x 2>&1 | head -c 1500 ; rm -f /tmp/out; /tmp/x > /tmp/out 2>&1; [ -f "${f%.kt}.out" ] && { diff /tmp/out "${f%.kt}.out" | head -20; } || head -40 /tmp/out; done
+          echo PROBE-END
