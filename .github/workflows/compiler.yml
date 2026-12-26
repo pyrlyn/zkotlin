@@ -63,8 +63,10 @@ jobs:
         run: ZKOTLIN_KN_FLAGS=-opt compiler/build.sh
       - name: Import
         run: |
-          python3 up/compiler/tests/upstream/import.py --update cd1cb3ff26c4d9a9a7d0f9fdab22e248ed0e56ba --cache /tmp/kotlin --nkc $PWD/compiler/build/zkotlinc.kexe --jobs 4 --timeout 30 --accept-lost --summary up/summary.md
-          cd up && git add -A && git diff --cached --binary > /tmp/import.patch && mkdir /tmp/o && cp /tmp/import.patch summary.md compiler/tests/upstream/manifest.json /tmp/o/
+          cp up/compiler/tests/upstream/*.py up/compiler/tests/upstream/README.md compiler/tests/upstream/
+          mkdir /tmp/o
+          python3 compiler/tests/upstream/import.py --update cd1cb3ff26c4d9a9a7d0f9fdab22e248ed0e56ba --cache /tmp/kotlin --jobs 4 --timeout 30 --accept-lost --summary /tmp/o/summary.md
+          tar czf /tmp/o/upstream.tgz compiler/tests/upstream
       - uses: actions/upload-artifact@v7
         if: always()
         with: { name: "import-${{ matrix.rev }}", path: /tmp/o }
