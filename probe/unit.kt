@@ -5,5 +5,4 @@ fun main() {
     println(a.component1())
     println(a.component1() is Unit)
     println(a.x is Unit)
-    println(a.x == Unit)
 }

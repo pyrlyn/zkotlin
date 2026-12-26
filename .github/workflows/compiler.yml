@@ -7,7 +7,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        rev: [language-forms]
+        rev: [claude/lf-probe]
     runs-on: ubuntu-26.04
     timeout-minutes: 90
     env:
@@ -76,6 +76,6 @@ jobs:
           for t in $(cat probe/list.txt); do L="$L $B/$t.kt"; done
           echo PROBE-BEGIN
           python3 compiler/tests/upstream/run.py --nkc compiler/build/zkotlinc.kexe --jobs 4 $L | cut -c1-1500
-          for t in $(cat probe/trace.txt); do echo "== $t"; gdb -batch -ex run -ex 'bt 60' --args compiler/build/zkotlinc.kexe $B/$t.kt -o /tmp/x --runtime native/runtime 2>&1 | grep '^#' | cut -c1-220; done
-          for f in probe/*.kt; do echo "== $f"; compiler/build/zkotlinc.kexe $f -o /tmp/x 2>&1 | head -c 1500 && /tmp/x 2>&1 | head -60; done
+          for t in $(cat probe/trace.txt); do echo "== $t"; gdb -batch -ex run -ex 'bt 60' --args compiler/build/zkotlinc.kexe $B/$t.kt -o /tmp/x --runtime compiler/runtime/runtime.c 2>&1 | grep '^#' | cut -c1-220; done
+          for f in probe/*.kt compiler/tests/{closed_range,range_,intersection,equals_ref,final_to,data,callable}*.kt; do echo "== $f"; compiler/build/zkotlinc.kexe $f -o /tmp/x 2>&1 | head -c 1500 ; rm -f /tmp/out; /tmp/x > /tmp/out 2>&1; [ -f "${f%.kt}.out" ] && { diff /tmp/out "${f%.kt}.out" | head -20; } || head -40 /tmp/out; done
           echo PROBE-END
