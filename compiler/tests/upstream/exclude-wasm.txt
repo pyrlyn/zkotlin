@@ -7,7 +7,9 @@ compiler/testData/codegen/box/casts/kt73931.kt
 compiler/testData/codegen/box/casts/wasmCastMessages.kt
 compiler/testData/codegen/box/casts/wasmCastMessagesWasmJs.kt
 compiler/testData/codegen/box/debugExperience/internalLocalsAreRenamed.kt
+compiler/testData/codegen/box/defaultArguments/wasmPrimitiveDefaultsAcrossModules.kt
 compiler/testData/codegen/box/exceptions/stacktraceWasm.kt
+compiler/testData/codegen/box/reflection/classes/qualifiedNameSyntheticWasm.kt
 compiler/testData/codegen/box/reflection/classes/qualifiedNameWasm.kt
 compiler/testData/codegen/box/reflection/classes/toStringWasm.kt
 compiler/testData/codegen/box/wasm-annotations/branchHint.kt

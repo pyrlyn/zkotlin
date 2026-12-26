@@ -82,6 +82,10 @@ FEATURE_RULES = [
     (r"(at '[^']*')", "other syntax ({0})"),
 ]
 
+def target_backends(src):
+    """Names in the TARGET_BACKEND directives of a test."""
+    return sorted({b.strip() for m in re.findall(r"^//\s*TARGET_BACKEND:\s*(.+)$", src, re.M) for b in m.split(",") if b.strip()})
+
 def na_reason(src):
     for rx, why in NA_RE:
         if rx.search(src):
@@ -124,8 +128,7 @@ def run_one(path, nkc, timeout, cflags, src=None):
     box() driver and the OPTIONAL_JVM_INLINE_ANNOTATION macro are applied to a temporary copy, as upstream does."""
     if src is None:
         src = open(path, encoding="utf-8", errors="replace").read()
-    tb = re.findall(r"^//\s*TARGET_BACKEND:\s*(.+)$", src, re.M)
-    targets = sorted({b.strip() for m in tb for b in m.split(",") if b.strip()})
+    targets = target_backends(src)
     if targets and "NATIVE" not in targets:
         # Applies to other backends (JS/Wasm); only the native target exists for now.
         return {"status": "SKIPPED_TARGET", "detail": "targets: " + ", ".join(targets)}
