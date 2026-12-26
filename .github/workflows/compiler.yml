@@ -7,7 +7,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        rev: [claude/lf-probe]
+        rev: [main]
     runs-on: ubuntu-26.04
     timeout-minutes: 90
     env:
@@ -73,9 +73,9 @@ jobs:
           git clone -q --depth 1 --filter=blob:none --no-checkout https://github.com/JetBrains/kotlin /tmp/kotlin
           cd /tmp/kotlin; git fetch -q --depth 1 origin cd1cb3ff26c4d9a9a7d0f9fdab22e248ed0e56ba; git sparse-checkout set compiler/testData/codegen/box; git checkout -q FETCH_HEAD; cd -
           B=/tmp/kotlin/compiler/testData/codegen/box; L=""
-          for t in $(cat probe/list.txt); do L="$L $B/$t.kt"; done
+          for t in boxing/kt84727; do L="$L $B/$t.kt"; done
           echo PROBE-BEGIN
           python3 compiler/tests/upstream/run.py --nkc compiler/build/zkotlinc.kexe --jobs 4 $L | cut -c1-1500
           for t in $(cat probe/trace.txt); do echo "== $t"; gdb -batch -ex run -ex 'bt 60' --args compiler/build/zkotlinc.kexe $B/$t.kt -o /tmp/x --runtime compiler/runtime/runtime.c 2>&1 | grep '^#' | cut -c1-220; done
-          for f in probe/*.kt compiler/tests/{closed_range,range_,intersection,equals_ref,final_to,data,callable}*.kt; do echo "== $f"; compiler/build/zkotlinc.kexe $f -o /tmp/x 2>&1 | head -c 1500 ; rm -f /tmp/out; /tmp/x > /tmp/out 2>&1; [ -f "${f%.kt}.out" ] && { diff /tmp/out "${f%.kt}.out" | head -20; } || head -40 /tmp/out; done
+          for f in probe/gaps/*.kt; do echo "== $f"; compiler/build/zkotlinc.kexe $f -o /tmp/x 2>&1 | head -c 1500 ; rm -f /tmp/out; /tmp/x > /tmp/out 2>&1; [ -f "${f%.kt}.out" ] && { diff /tmp/out "${f%.kt}.out" | head -20; } || head -40 /tmp/out; done
           echo PROBE-END
