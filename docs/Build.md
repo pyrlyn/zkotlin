@@ -53,7 +53,7 @@ native/gc/ensure_pkg.sh                      # materialize the pinned pyrlyn/zgc
 compiler/test.sh                             # golden tests, benchmark checksums, leak, ARC and GC tests
 python3 compiler/tests/upstream/run.py       # kept upstream Kotlin tests
 compiler/tests/wasm/run.sh                   # golden tests on --target=wasm (also size.sh, perf.sh)
-compiler/tests/runtime/run.sh                # runtime number formatting against libc
+compiler/tests/runtime/run.sh                # runtime number formatting against libc; KxRt.java libc (java 21+)
 compiler/tests/arc/run.sh                    # --memory=arc; must print ARC ALL PASSED
 compiler/tests/dotnet/run.sh                 # .NET target golden and rejection tests
 python3 compiler/tests/dotnet/matrix.py      # .NET compatibility matrix
