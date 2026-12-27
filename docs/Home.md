@@ -51,6 +51,7 @@ other with relative Markdown links, so they work the same in Obsidian and on Git
 - [zpit design](../zpit/DESIGN.md) and [zpit README](../zpit/README.md): mutation testing on the
   emitted LLVM IR.
 - [Mutation testing](../mutation/README.md): mutants of the C runtime and of the compiler on the JVM.
+- [Review notes (2026-12-27)](review/2026-12-27-review-notes.md): remarks from a code review.
 
 ## Benchmarks
 
