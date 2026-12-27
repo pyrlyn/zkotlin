@@ -85,12 +85,14 @@ public final class KxRt {
 
     // ------------------------------------------------------------------ allocator
     // Segregated free lists (16-byte classes up to 1 KiB) carved from 1 MiB chunks; larger blocks come from the
-    // system allocator. An 8-byte header before each block holds its class (or -1 for a system block); user pointers
-    // are 16-byte aligned like malloc's.
+    // system allocator. An 8-byte header before each block holds its class, SYSTEM for a system block (allocated at
+    // user - 16) or ALIGNED for a block of aligned_alloc (allocated at the address stored at user - 16, with its size
+    // at user - 24); user pointers are 16-byte aligned like malloc's.
 
     private static final int SMALL = 1024;
     private static final long[] free = new long[SMALL / 16 + 1];
     private static long bump, bumpEnd;
+    private static final long SYSTEM = -1L, ALIGNED = -2L;
 
     public static long malloc(long n) {
         if (n <= SMALL - 8) {
@@ -104,7 +106,7 @@ public final class KxRt {
             return blk + 8;
         }
         long raw = U.allocateMemory(n + 16);
-        U.putLong(raw + 8, -1L);
+        U.putLong(raw + 8, SYSTEM);
         return raw + 16;
     }
 
@@ -117,6 +119,7 @@ public final class KxRt {
     public static void free(long p) {
         if (p == 0) return;
         long cls = U.getLong(p - 8);
+        if (cls == ALIGNED) { U.freeMemory(U.getLong(p - 16)); return; }
         if (cls < 0) { U.freeMemory(p - 16); return; }
         U.putLong(p, free[(int) cls]);
         free[(int) cls] = p;
@@ -124,11 +127,15 @@ public final class KxRt {
 
     private static long usable(long p) { long cls = U.getLong(p - 8); return cls < 0 ? Long.MAX_VALUE : (cls << 4) - 8; }
 
-    public static long calloc(long n, long size) { long b = n * size; long p = malloc(b); U.setMemory(p, b, (byte) 0); return p; }
+    public static long calloc(long n, long size) {
+        if (Math.unsignedMultiplyHigh(n, size) != 0) return 0; // n * size does not fit a size_t: NULL, as C's calloc
+        long b = n * size; long p = malloc(b); U.setMemory(p, b, (byte) 0); return p;
+    }
 
     public static long realloc(long p, long n) {
         if (p == 0) return malloc(n);
         long cls = U.getLong(p - 8);
+        if (cls == ALIGNED) { long q = malloc(n); U.copyMemory(p, q, Math.min(n, U.getLong(p - 24))); free(p); return q; }
         if (cls < 0) {
             if (n <= SMALL - 8) { long q = malloc(n); U.copyMemory(p, q, n); free(p); return q; }
             long raw = U.reallocateMemory(p - 16, n + 16);
@@ -144,11 +151,12 @@ public final class KxRt {
 
     public static long aligned_alloc(long align, long n) {
         if (align <= 16) return malloc(n);
-        long raw = U.allocateMemory(n + align + 16);
-        long user = (raw + 16 + align - 1) & -align;
-        U.putLong(user - 8, -1L);
-        // free(user) releases raw: keep raw at user - 16 (user - 16 >= raw since user >= raw + 16)
+        long raw = U.allocateMemory(n + align + 24);
+        long user = (raw + 24 + align - 1) & -align;
+        // free(user) releases raw and realloc(user) copies n bytes: both are kept below the header (user >= raw + 24)
+        U.putLong(user - 8, ALIGNED);
         U.putLong(user - 16, raw);
+        U.putLong(user - 24, n);
         return user;
     }
 
@@ -317,7 +325,8 @@ public final class KxRt {
     }
     public static long clock() { return java.lang.management.ManagementFactory.getThreadMXBean().getCurrentThreadCpuTime() / 1000; }
     public static long time(long out) { long t = System.currentTimeMillis() / 1000; if (out != 0) U.putLong(out, t); return t; }
-    public static int gettimeofday(long tv, long tz) { long ms = System.currentTimeMillis(); U.putLong(tv, ms / 1000); U.putInt(tv + 8, (int) (ms % 1000) * 1000); return 0; }
+    // tv_usec is a long on Linux and an int followed by 4 bytes of padding on macOS: one 8-byte store fits both.
+    public static int gettimeofday(long tv, long tz) { long ms = System.currentTimeMillis(); U.putLong(tv, ms / 1000); U.putLong(tv + 8, (ms % 1000) * 1000); return 0; }
     public static int usleep(int us) { try { Thread.sleep(us / 1000, (us % 1000) * 1000); } catch (InterruptedException e) { } return 0; }
     public static int sleep(int s) { try { Thread.sleep(s * 1000L); } catch (InterruptedException e) { } return 0; }
     public static int getrlimit(int res, long r) { U.putLong(r, 8L << 20); U.putLong(r + 8, Long.MAX_VALUE); return 0; }
@@ -335,17 +344,20 @@ public final class KxRt {
         if (rest.startsWith("infinity")) return i + 8 - st;
         if (rest.startsWith("inf") || rest.startsWith("nan")) return i + 3 - st;
         int d0 = i;
-        while (i < n && Character.isDigit(s.charAt(i))) i++;
+        while (i < n && isAsciiDigit(s.charAt(i))) i++;
         int digits = i - d0;
-        if (i < n && s.charAt(i) == '.') { i++; int f0 = i; while (i < n && Character.isDigit(s.charAt(i))) i++; digits += i - f0; }
+        if (i < n && s.charAt(i) == '.') { i++; int f0 = i; while (i < n && isAsciiDigit(s.charAt(i))) i++; digits += i - f0; }
         if (digits == 0) return 0;
         if (i < n && (s.charAt(i) == 'e' || s.charAt(i) == 'E')) {
             int e = i + 1; if (e < n && (s.charAt(e) == '+' || s.charAt(e) == '-')) e++;
-            int e0 = e; while (e < n && Character.isDigit(s.charAt(e))) e++;
+            int e0 = e; while (e < n && isAsciiDigit(s.charAt(e))) e++;
             if (e > e0) i = e;
         }
         return i - st;
     }
+
+    /** strtod reads ASCII digits only (Character.isDigit also takes other scripts, which Double.parseDouble rejects). */
+    private static boolean isAsciiDigit(char c) { return c >= '0' && c <= '9'; }
 
     private static double parseD(String t) {
         String l = t.toLowerCase(); boolean neg = l.startsWith("-");
@@ -371,8 +383,9 @@ public final class KxRt {
     }
     public static double atof(long p) { return strtod(p, 0); }
 
-    public static long strtoll(long p, long end, int base) {
-        long i = p; while (U.getByte(i) == ' ' || U.getByte(i) == '\t' || U.getByte(i) == '\n') i++;
+    /** strtoll / strtoull: [unsigned] values may use all 64 bits; out of range gives the C limit of the type. */
+    private static long strto(long p, long end, int base, boolean unsigned) {
+        long i = p; while (isCSpace(U.getByte(i))) i++;
         boolean neg = false;
         if (U.getByte(i) == '-' || U.getByte(i) == '+') { neg = U.getByte(i) == '-'; i++; }
         if ((base == 0 || base == 16) && U.getByte(i) == '0' && (U.getByte(i + 1) | 32) == 'x') { i += 2; base = 16; }
@@ -382,15 +395,21 @@ public final class KxRt {
         for (;; i++) {
             int c = U.getByte(i), d = c >= '0' && c <= '9' ? c - '0' : (c | 32) >= 'a' && (c | 32) <= 'z' ? (c | 32) - 'a' + 10 : 99;
             if (d >= base) break;
-            long nv = v * base + d; if (nv < v || (v != 0 && nv / base != v)) ovf = true; v = nv;
+            if (ovf) continue;
+            // v * base + d as an unsigned 64-bit value
+            long lo = v * base, nv = lo + d;
+            if (Math.unsignedMultiplyHigh(v, base) != 0 || Long.compareUnsigned(nv, lo) < 0) ovf = true; else v = nv;
         }
         if (end != 0) U.putLong(end, i == st ? p : i);
-        if (ovf) return neg ? Long.MIN_VALUE : Long.MAX_VALUE;
+        if (unsigned) return ovf ? -1L : neg ? -v : v;
+        if (ovf || Long.compareUnsigned(v, neg ? Long.MIN_VALUE : Long.MAX_VALUE) > 0) return neg ? Long.MIN_VALUE : Long.MAX_VALUE;
         return neg ? -v : v;
     }
-    public static long strtol(long p, long end, int base) { return strtoll(p, end, base); }
-    public static long strtoul(long p, long end, int base) { return strtoll(p, end, base); }
-    public static long strtoull(long p, long end, int base) { return strtoll(p, end, base); }
+    private static boolean isCSpace(byte c) { return c == ' ' || (c >= '\t' && c <= '\r'); }
+    public static long strtoll(long p, long end, int base) { return strto(p, end, base, false); }
+    public static long strtol(long p, long end, int base) { return strto(p, end, base, false); }
+    public static long strtoul(long p, long end, int base) { return strto(p, end, base, true); }
+    public static long strtoull(long p, long end, int base) { return strto(p, end, base, true); }
     public static int atoi(long p) { return (int) strtoll(p, 0, 10); }
     public static long atol(long p) { return strtoll(p, 0, 10); }
 
