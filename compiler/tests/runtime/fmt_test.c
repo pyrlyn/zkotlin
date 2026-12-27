@@ -17,8 +17,7 @@ static void ref_fmt_fp(char *buf, size_t n, double d, int f32) {
     if (d == -1.0 / 0.0) { snprintf(buf, n, "-Infinity"); return; }
     if (d == 0) { snprintf(buf, n, (1.0 / d < 0) ? "-0.0" : "0.0"); return; }
     char e[40] = "";
-    int least = fabs(d) == (f32 ? 0x1p-149 : 0x1p-1074);
-    for (int p = least; p <= 16; p++) { snprintf(e, sizeof e, "%.*e", p, d); if (f32 ? (double)strtof(e, NULL) == d : strtod(e, NULL) == d) break; }
+    for (int p = 1; p <= 16; p++) { snprintf(e, sizeof e, "%.*e", p, d); if (f32 ? (double)strtof(e, NULL) == d : strtod(e, NULL) == d) break; }
     char digits[24]; int nd = 0, neg = 0; const char *q = e;
     if (*q == '-') { neg = 1; q++; }
     for (; *q && *q != 'e'; q++) if (*q != '.') digits[nd++] = *q;

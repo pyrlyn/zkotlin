@@ -14,6 +14,8 @@ internal fun returnLocal(e: WhenE): String? =
  */
 internal class LabeledReturns(val label: String?) {
     var used = false
+    /** The local that holds the receiver of the lambda for the lambdas inside it, if they use `this@label`. */
+    var receiver: String? = null
 
     private fun mine(s: S) = s is RetS && s.target === this
 

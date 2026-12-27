@@ -1,0 +1,47 @@
+eager starts
+a 2
+next 3
+a 3
+eager ends
+[3]
+done
+nobody yet
+lazy starts
+b 1
+c 1
+b 2
+c 2
+b 3
+lazy ends
+true
+0
+upstream starts
+2
+again 4
+upstream ends
+kept 5
+upstream starts
+restarted 1
+upstream ends
+reset starts
+2
+reset ends
+-1
+state starts
+first 10
+20
+state ends
+30
+none
+ann 30
+ann 31
+[kot, kotlin]
+[kot, kotl, kotlin]
+[1, 2, 3]
+[]
+[3, 5, 8, 10]
+[]
+1
+broken
+Sample period should be positive
+Debounce timeout should not be negative

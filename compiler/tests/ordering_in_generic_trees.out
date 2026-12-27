@@ -1,0 +1,27 @@
+1
+null
+[a, c]
+1
+1:5 2:10
+Done
+[Idle, Idle, Run, Idle, Run, Done, Done]
+[Done]
+fun   |  1,234,567.89
+rent  |      1,200.00
+food  |          9.25
+{a=2, b=2, c=1}
+[2024-01, 2024-02]
+(2, 2)
+Row2(date=2024-02-11, cat=fun, amount=1234567.891, tags=[z])
+line 2: For input string: "x"
+true
+[1,187.50, -1,203.25, 1,234,571.14]
+[2024-01-03, 2024-01-15, 2024-02-11]
+89 55
+55 34
+true
+true
+2 != 3
+5
+[brown, dog, fox, jumps, lazy, over, quick, the]
+browndogfoxjumpslazyoverquickthe

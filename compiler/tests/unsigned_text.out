@@ -1,0 +1,56 @@
+101
+ff
+1000000000000000000000000000000000000000000000000000000000000001
+1u5hvr4
+ffffffffffffffff
+11001000
+177777
+-101
+255
+1295
+3
+0 0 0 0 0 0
++7 7 7 7 7 7
+-1 null null null null null
+ null null null null null
++ null null null null null
+4294967295 4294967295 4294967295 null null null
+4294967296 null 4294967296 null null null
+18446744073709551615 null 18446744073709551615 null null null
+18446744073709551616 null null null null null
+12x null null null null null
+255 255 255 255 255 597
+65536 65536 65536 null null 415030
+java.lang.NumberFormatException: Invalid number format: '-1'
+java.lang.NumberFormatException: Invalid number format: ''
+java.lang.NumberFormatException: Invalid number format: '999'
+java.lang.NumberFormatException: Invalid number format: 'zz'
+13
+14
+3
+8
+9
+5
+null
+5
+null
+1
+null
+1
+null
+5
+200
+null
+null
+3
+-1
+[1, null]
+1
+null
+8
+true
+201
+null
+null
+70
+null

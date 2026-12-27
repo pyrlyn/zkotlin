@@ -101,7 +101,7 @@ Kernel time ns (in-process clock), peak RSS (`/usr/bin/time -l`), CPU % = (user+
   receivers (`Array<String>::first`). Arrays compare and hash by identity; a printed array shows its contents (`[1, 2]`,
   as a data class's `toString` does; Kotlin prints `[I@hash` for a bare primitive array). Not yet: smart casts to
   `Array<*>` from `Any`, overloads on `Array<A>` / `Array<B>` receivers, calling `main(args)` from code.
-- kotlinx subsets (`compiler/src/frontend/Kotlinx.kt`, tests `kotlinx_coroutines`, `kotlinx_serialization`):
+- kotlinx subsets (`compiler/src/frontend/Kotlinx.kt` and `Serialization.kt`, tests `kotlinx_coroutines`, `kotlinx_serialization`):
   coroutines (`runBlocking` (also nested) and `coroutineScope`, both returning their block's value, `launch`, `async`/`await`, `Job` with cancellation
   (`cancel`, `isActive`, `CancellationException` at suspension points, children cancelled with the parent), `Channel` (all capacities, iteration, `produce`, `receiveCatching`), `select`/`selectUnbiased`,
   cold `Flow`): CPS. `suspend fun` and suspend function types (`suspend () -> T`, `suspend R.() -> T`) compile to LLVM
@@ -115,7 +115,9 @@ Kernel time ns (in-process clock), peak RSS (`/usr/bin/time -l`), CPU % = (user+
   `suspendCoroutine`, `startCoroutine`/`createCoroutine` (also with a receiver). Suspend calls are only
   allowed in suspend functions/lambdas (and in lambdas the compiler inlines, e.g. `forEach`). Serialization: `@Serializable`
   classes (Int/Long/Double/Boolean/String, nested @Serializable, sealed hierarchies, enums, `List<T>`, `Map<K, V>`, nullable) with `X.serializer()`,
-  `Json.encodeToString/decodeFromString(serializer, ...)`, `parseToJsonElement` and the `JsonElement` tree.
+  `Json.encodeToString/decodeFromString` with or without a serializer, serializers written by hand
+  (`@Serializable(with = ...)`, `encodeStructure`/`decodeStructure`), `@Transient`, `@Required`, `@EncodeDefault`, `@JsonNames`,
+  the settings of `Json { ... }`, open hierarchies through `SerializersModule { polymorphic(...) }`, `parseToJsonElement` and the `JsonElement` tree with its builders.
 - Not yet: user generics, function types and general lambdas, inheritance from classes (open/abstract/sealed), objects and
   companions, enums, inline/value classes, extension and operator functions, default/named arguments, exceptions,
   labeled jumps. `compiler/tests/upstream/report.md` ranks the missing features by upstream test count.
@@ -124,7 +126,7 @@ Kernel time ns (in-process clock), peak RSS (`/usr/bin/time -l`), CPU % = (user+
   cycle collector with an adaptive root threshold. Leak tests (`compiler/tests/leaks`) check live count = 0, ASan and macOS `leaks`.
 - Tests: `compiler/test.sh` (golden `compiler/tests/*.kt|.out`, benchmark checksums, leak tests);
   upstream Kotlin tests in `compiler/tests/upstream` (unmodified, JetBrains/kotlin @ cd1cb3f), 8581 candidates
-  (`manifest.json`): PASS 3863, MISCOMPILE 50, COMPILER_CRASH 2, UNSUPPORTED 1627, N/A 3039 (passing ones are kept and
+  (`manifest.json`): PASS 4155, MISCOMPILE 55, COMPILER_CRASH 1, UNSUPPORTED 1331, N/A 3039 (passing ones are kept and
   re-runnable with `run.py`; `run.py --leak-check` also fails a passing test that leaks); reference tests the compiler
   does not fully pass yet: `compiler/tests/reference/fetch.py` (list in `compiler/tests/reference/list.txt`); `import.py --no-fetch` re-scans all candidates and keeps the newly passing ones.
 

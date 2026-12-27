@@ -1,0 +1,22 @@
+[3, 2, 1]
+null
+empty
+[x, y]
+words 0
+failed: n=-1 2 null 0 []
+n=-1
+load 3 3 null 0 []
+busy
+load 1 1 v5 2 [a, b]
+V5
+13
+true
+5
+2
+5
+3
+odd 3
+4
+null
+[load 1, load 3, failed: z]
+failed: k

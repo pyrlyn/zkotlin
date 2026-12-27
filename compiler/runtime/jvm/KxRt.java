@@ -628,6 +628,15 @@ public final class KxRt {
 
     // ------------------------------------------------------------------ helpers for LLVM intrinsics and casts
 
+    // llvm.is.fpclass: bits 0-1 are NaN, 2-5 -infinity, negative normal, negative subnormal and -0, 6-9 the same mirrored.
+    public static boolean isfpclass(double x, int mask) { return isfpclass(x, Double.MIN_NORMAL, mask); }
+    public static boolean isfpclass(float x, int mask) { return isfpclass((double) x, Float.MIN_NORMAL, mask); }
+    private static boolean isfpclass(double x, double minNormal, int mask) {
+        if (Double.isNaN(x)) return (mask & 3) != 0;
+        double a = Math.abs(x);
+        int size = a == 0 ? 0 : a < minNormal ? 1 : a <= Double.MAX_VALUE ? 2 : 3;
+        return (mask >> (Double.doubleToRawLongBits(x) < 0 ? 5 - size : 6 + size) & 1) != 0;
+    }
     public static double minnum(double a, double b) { return Double.isNaN(a) ? b : Double.isNaN(b) ? a : Math.min(a, b); }
     public static double maxnum(double a, double b) { return Double.isNaN(a) ? b : Double.isNaN(b) ? a : Math.max(a, b); }
     public static float minnum(float a, float b) { return Float.isNaN(a) ? b : Float.isNaN(b) ? a : Math.min(a, b); }
@@ -638,6 +647,10 @@ public final class KxRt {
     public static long umin64(long a, long b) { return Long.compareUnsigned(a, b) <= 0 ? a : b; }
     public static int fshl32(int a, int b, int s) { s &= 31; return s == 0 ? a : (a << s) | (b >>> (32 - s)); }
     public static int fshr32(int a, int b, int s) { s &= 31; return s == 0 ? b : (a << (32 - s)) | (b >>> s); }
+    // Integers of n <= 16 bits, in an int with the sign extended: `a` and `b` side by side are one int of 2n bits.
+    public static int fshlNarrow(int a, int b, int s, int n) { return (sideBySide(a, b, n) << (s & 0xffff) % n) << (32 - 2 * n) >> (32 - n); }
+    public static int fshrNarrow(int a, int b, int s, int n) { return (sideBySide(a, b, n) >>> (s & 0xffff) % n) << (32 - n) >> (32 - n); }
+    private static int sideBySide(int a, int b, int n) { return a << n | b & ((1 << n) - 1); }
     public static long fshl64(long a, long b, long s) { int k = (int) (s & 63); return k == 0 ? a : (a << k) | (b >>> (64 - k)); }
     public static long fshr64(long a, long b, long s) { int k = (int) (s & 63); return k == 0 ? b : (a << (64 - k)) | (b >>> k); }
     public static long fptoui64(double d) { return d >= 0x1p63 ? (long) (d - 0x1p63) ^ Long.MIN_VALUE : (long) d; }

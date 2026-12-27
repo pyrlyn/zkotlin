@@ -1,0 +1,24 @@
+{"age":4,"name":"rex"}
+{"type":"dog","name":"rex"}
+rex/1
+[{"type":"dog","name":"a","good":false},{"type":"Cat","age":2,"name":"tom","lives":3}]
+[a/1, tom/2]
+{"title":"t","main":{"type":"rect","w":1.0},"shapes":[{"type":"Square","a":2.0},{"type":"Unit1"}],"pet":{"type":"dog","name":"p"}}
+[Square(a=2.0), Unit1]
+9.0
+Serializer for subclass 'Fish' is not found in the polymorphic scope of 'Animal'.
+Check if class with serial name 'Fish' exists and serializer is registered in a corresponding SerializersModule.
+To be registered automatically, class 'Fish' has to be '@Serializable', and the base class 'Animal' has to be sealed and '@Serializable'.
+Serializer for subclass 'Dog' is not found in the polymorphic scope of 'Animal'.
+Check if class with serial name 'Dog' exists and serializer is registered in a corresponding SerializersModule.
+To be registered automatically, class 'Dog' has to be '@Serializable', and the base class 'Animal' has to be sealed and '@Serializable'.
+Serializer for subclass 'Fish' is not found in the polymorphic scope of 'Animal' at path: $
+Check if class with serial name 'Fish' exists and serializer is registered in a corresponding SerializersModule.
+To be registered automatically, class 'Fish' has to be '@Serializable', and the base class 'Animal' has to be sealed and '@Serializable'.
+Class discriminator was missing and no default serializers were registered in the polymorphic scope of 'Animal'.
+{"#":"Fish","name":"f"}{"#":"Cat","name":"c"}
+{"type":"Fish","name":"g"}
+{"repo":{"type":"Outer.In","name":"a"},"repos":{"k":{"type":"Outer.In","name":"b"}},"last":{"type":"Outer.In","name":"c"}}
+abcON
+{"repo":{"type":"Outer.In","name":"z"},"repos":{},"mode":"ON","last":null}
+{"type":"Outer.In","name":"p"}

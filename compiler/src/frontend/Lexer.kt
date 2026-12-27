@@ -6,15 +6,15 @@ open class CompileError(msg: String) : Exception(msg)
 /** Token kinds. */
 enum class K { ID, INT, CHAR, DBL, STR, OP, NL, EOF }
 
-/** A `${...}` or `$name` piece inside a string literal; parsed later as an expression. */
-class TemplateCode(val code: String, val line: Int)
+/** A `${...}` or `$name` piece inside a string literal; parsed later as an expression. [at] is the code's offset in the source. */
+class TemplateCode(val code: String, val line: Int, val at: Int)
 
-/** One token with its kind, text, line and, for literals, the parsed value. */
+/** One token with its kind, text, line and, for literals, the parsed value; [at] is the offset of a name in the source. */
 class Tok(
     val k: K, val s: String, val line: Int,
     val num: Long = 0, val isLong: Boolean = false, val unsigned: Boolean = false,
     val dbl: Double = 0.0, val flt: Boolean = false, val parts: List<Any> = emptyList(),
-    val minLongOnly: Boolean = false,
+    val minLongOnly: Boolean = false, val at: Int = -1,
 )
 
 private val OPS = listOf(
@@ -60,7 +60,7 @@ class Lexer(private val src: String, private var line: Int = 1) {
                 c.isLetter() || c == '_' -> {
                     val st = i
                     while (i < src.length && (src[i].isLetterOrDigit() || src[i] == '_')) i++
-                    out.add(Tok(K.ID, src.substring(st, i), line))
+                    out.add(Tok(K.ID, src.substring(st, i), line, at = st))
                 }
                 src.startsWith("\"\"\"", i) -> rawString()
                 c == '"' -> string()
@@ -306,7 +306,7 @@ class Lexer(private val src: String, private var line: Int = 1) {
                 c == '$' && i + 1 < src.length && src[i + 1] == '{' -> {
                     val j = templateEnd(i + 2)
                     if (sb.isNotEmpty()) { parts.add(sb.toString()); sb.clear() }
-                    parts.add(TemplateCode(src.substring(i + 2, j - 1), line))
+                    parts.add(TemplateCode(src.substring(i + 2, j - 1), line, i + 2))
                     // A raw string's template may span lines; an ordinary string's cannot hold a newline outside nested raw strings.
                     line += src.substring(i, j).count { it == '\n' }
                     i = j
@@ -314,7 +314,7 @@ class Lexer(private val src: String, private var line: Int = 1) {
                 c == '$' && nameTemplateEnd() > 0 -> {
                     val j = nameTemplateEnd()
                     if (sb.isNotEmpty()) { parts.add(sb.toString()); sb.clear() }
-                    parts.add(TemplateCode(src.substring(i + 1, j), line))
+                    parts.add(TemplateCode(src.substring(i + 1, j), line, i + 1))
                     i = j
                 }
                 else -> { if (c == '\n') line++; sb.append(c); i++ }
@@ -337,7 +337,7 @@ class Lexer(private val src: String, private var line: Int = 1) {
                 c == '$' && i + 1 < src.length && src[i + 1] == '{' -> {
                     val j = templateEnd(i + 2)
                     if (sb.isNotEmpty()) { parts.add(sb.toString()); sb.clear() }
-                    parts.add(TemplateCode(src.substring(i + 2, j - 1), line))
+                    parts.add(TemplateCode(src.substring(i + 2, j - 1), line, i + 2))
                     // A raw string's template may span lines; an ordinary string's cannot hold a newline outside nested raw strings.
                     line += src.substring(i, j).count { it == '\n' }
                     i = j
@@ -345,7 +345,7 @@ class Lexer(private val src: String, private var line: Int = 1) {
                 c == '$' && nameTemplateEnd() > 0 -> {
                     val j = nameTemplateEnd()
                     if (sb.isNotEmpty()) { parts.add(sb.toString()); sb.clear() }
-                    parts.add(TemplateCode(src.substring(i + 1, j), line))
+                    parts.add(TemplateCode(src.substring(i + 1, j), line, i + 1))
                     i = j
                 }
                 c == '\n' -> throw CompileError("line $line: newline in string")
