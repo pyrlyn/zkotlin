@@ -1,4 +1,4 @@
-min_version = "2026.12.8"
+min_version = "2026.12.15"
 
 [tools]
 # LLVM opt + matching clang for zkotlinc, found automatically (no activation needed): run `mise install`.
