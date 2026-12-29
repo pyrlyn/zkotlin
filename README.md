@@ -1,3 +1,6 @@
+> [!WARNING]
+> **In development.** This project has no stable release yet.
+
 <h1><picture><source media="(prefers-color-scheme: dark)" srcset="brand/logo-dark.svg"><img src="brand/logo.svg" width="32" height="32" alt="" align="absmiddle"></picture> ZKotlin</h1>
 
 ZKotlin compiler: a Kotlin -> LLVM native compiler (`zkotlinc`), written in Kotlin (Kotlin/Native),
