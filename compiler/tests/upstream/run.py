@@ -224,8 +224,14 @@ def run_one(path, nkc, timeout, cflags, src=None, config="epoch", leak=False, on
             cmd += ["--cflags", cflags]
         if leak:
             cmd += ["--leak-check"]
+        # Pass the language setting to the compiler without changing the source or process environment.
+        env = None
+        for features in re.findall(r"^//[ \t]*LANGUAGE:[ \t]*(.*)$", src, re.M):
+            for feature in features.split():
+                if feature in ("+CompanionBlocks", "-CompanionBlocks"):
+                    env = dict(os.environ, ZKOTLIN_COMPANION_BLOCKS="1" if feature[0] == "+" else "0")
         try:
-            c = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout, errors="replace")
+            c = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout, errors="replace", env=env)
         except subprocess.TimeoutExpired:
             return {"status": "TIMEOUT", "detail": "compile timeout"}
         err = (c.stderr + c.stdout).strip().replace(td, "<tmp>").replace(REPO, "<repo>")

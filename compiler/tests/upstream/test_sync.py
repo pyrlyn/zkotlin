@@ -294,6 +294,17 @@ class SyncTest(unittest.TestCase):
                 self.assertEqual(real("git", "rev-parse", "origin/" + sync.BRANCH), updated)
                 self.assertEqual(writes.count(("pr", "create")), 1)
 
+    def test_language_features_are_scoped_to_one_compile(self):
+        key = "ZKOTLIN_COMPANION_BLOCKS"
+        with patch.dict(R.os.environ, {key: "parent"}):
+            for features, expected in [("+CompanionBlocks +CompanionExtensions", "1"),
+                                       ("-CompanionBlocks", "0"), ("+Other", None)]:
+                source = f'// LANGUAGE: {features}\nfun box() = "OK"\n'
+                with patch.object(R.subprocess, "run", return_value=subprocess.CompletedProcess([], 1, "", "error")) as run:
+                    R.run_one("box.kt", "compiler", 1, None, src=source)
+                self.assertEqual((run.call_args.kwargs["env"] or {}).get(key), expected)
+                self.assertEqual(R.os.environ[key], "parent")
+
     def test_runner_errors_are_not_crashes(self):
         result = R.run_many([("key", str(self.kt), None)], "/missing/compiler", 1, 1, None)
         self.assertEqual(result["key"]["status"], "INFRA")
