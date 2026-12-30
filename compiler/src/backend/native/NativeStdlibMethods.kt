@@ -961,5 +961,5 @@ internal fun NativeBackend.charOp(op: BinOp, a: Val, b: Val): Val {
 internal fun NativeBackend.concat(a: Val, b: Val): Val {
     val sb = emitT("call ptr @rt_sb_new()")
     appendVal("rt_sb_", "ptr $sb, ", a); appendVal("rt_sb_", "ptr $sb, ", b)
-    return Val(emitT("call ptr @rt_sb_done(ptr $sb)"), Ty.Str, true)
+    return finishText(sb)
 }
