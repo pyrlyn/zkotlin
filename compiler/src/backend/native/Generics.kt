@@ -17,6 +17,8 @@ fun renameOverloads(p: Program): Program {
     if (groups.isEmpty()) return p
     val renamed = HashMap<FunD, FunD>()
     for ((n, fs) in groups) {
+        // External names denote a single ABI symbol. Renaming one would lose its binding and leave a bodyless function.
+        if (n in Externs.names) throw CompileError("external function '$n' cannot be overloaded")
         // Not generic with one signature: local functions of different blocks.
         if (fs.filter { it.typeParams.isNotEmpty() }.let { g -> g.map { signature(it) }.toSet().size < g.size }) throw CompileError("overloads that differ only in type parameter bounds are not supported: ${n.substringAfterLast('$')}")
         // Extensions are found by receiver and source name (NativeBackend.extFuns), so they need no entry in the map.
