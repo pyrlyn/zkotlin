@@ -1562,6 +1562,12 @@ class NativeBackend internal constructor(internal val prog: Program, internal va
             is AssignS -> {
                 (s.target as? NameE)?.let { returnValues[it.n] }?.let { vs -> vs.add(s.value to genArg(s.value).t); return }
                 (s.target as? MemberE)?.takeIf { it.safe }?.let { t ->
+                    if (t.groupedSafe && s.op != "=") {
+                        BinOp.ofOrNull(s.op.dropLast(1))?.let { OP_FUNS[it] }?.let { base ->
+                            val name = base + "Assign"
+                            nullableOperator(t, name, opCall(name, s.value))?.let { releaseIfOwned(it); return }
+                        }
+                    }
                     // `a?.b = x`: neither the value nor the assignment happens when `a` is null.
                     safe(t.recv) { r ->
                         withTemps(listOf(r)) { (x) -> genStmt(AssignS(MemberE(x, t.n, false, line = t.line), s.op, s.value, line = s.line)); Val("", Ty.Unit) }
@@ -1770,6 +1776,10 @@ class NativeBackend internal constructor(internal val prog: Program, internal va
             }
             is IndexE -> {
                 // `x[i] = v` on a type without built-in indexing: an `operator fun T.set` extension call.
+                if (target.recv.groupedSafe) {
+                    val call = CallE(NameE("set"), emptyList(), listOf(target.idx, value), null, line = target.line)
+                    nullableOperator(target.recv, "set", call)?.let { releaseIfOwned(it); return }
+                }
                 if (!builtinIndexable(target.recv, true)) {
                     releaseIfOwned(genExpr(CallE(MemberE(target.recv, "set", false, line = target.line), emptyList(), listOf(target.idx, value), null, line = target.line)))
                     return
@@ -1987,7 +1997,13 @@ class NativeBackend internal constructor(internal val prog: Program, internal va
                 val w16 = e.op.endsWith("s16") // Short variable: the new value wraps at 16 bits
                 val op = e.op.removePrefix("pre").removeSuffix("s16")
                 val mname = if (op == "++") "inc" else "dec"
-                onceRecv(e.target) { tg ->
+                val indexed = e.target as? IndexE
+                val operand = if (indexed != null && indexed.groupedSafe && indexed.recv is MemberE)
+                    IndexE(MemberE(indexed.recv.recv, indexed.recv.n, indexed.recv.safe, line = indexed.recv.line).also {
+                        it.groupedSafe = true
+                    }, indexed.idx, line = indexed.line)
+                else e.target
+                onceRecv(operand) { tg ->
                     // A reference read is borrowed from the variable/property; `assign` below releases that slot's
                     // value, which freed the old object while `x++` still returned it (use-after-free: `val old = c++`
                     // printed a reused object, and --leak-check aborted with "freed into the wrong region").
@@ -1999,6 +2015,7 @@ class NativeBackend internal constructor(internal val prog: Program, internal va
                     if (!custom && old.t.llvm == "ptr" && old.t !is Ty.NBox) fail("$op on ${old.t}")
                     // The getter runs once for the old value; prefix forms read the property again for the result.
                     withTemps(listOf(old)) { (x) ->
+                        x.groupedSafe = e.target.groupedSafe
                         val savedIv = incViaExt; incViaExt = custom
                         val nv = (if (custom) CallE(MemberE(x, mname, false, line = e.line), emptyList(), emptyList(), null)
                             else BinE(if (op == "++") BinOp.PLUS else BinOp.MINUS, x, IntL(1, false), line = e.line).let { b -> if (w16) CallE(MemberE(b, "toShort", false, line = e.line), emptyList(), emptyList(), null) else b }).also { it.line = e.line }
@@ -2045,6 +2062,7 @@ class NativeBackend internal constructor(internal val prog: Program, internal va
             is AsE -> genAs(e)
             is CallE -> genCall(e)
             is IndexE -> {
+                nullableOperator(e.recv, "get", opCall("get", e.idx))?.let { return it }
                 if (!builtinIndexable(e.recv, false)) return genExpr(CallE(MemberE(e.recv, "get", false, line = e.line), emptyList(), listOf(e.idx), null, line = e.line))
                 val r = genExpr(e.recv)
                 if (r.t is Ty.Cls || r.t is Ty.Iface) return method(r, "get", opCall("get", e.idx))
@@ -2987,7 +3005,31 @@ class NativeBackend internal constructor(internal val prog: Program, internal va
     internal fun pickOverload(n: String, e: CallE): String =
         chooseOverload(Overloads.map.getValue(n), e)?.name ?: fail("no overload of $n matches the arguments")
 
+    /** The completed safe expression is nullable even when its member has a non-null type. */
+    private fun nullableOperator(recv: E, name: String, call: CallE): Val? {
+        if (!recv.groupedSafe) {
+            // A nullable get extension keeps the outer operator nullable too.
+            if (recv !is IndexE || !recv.recv.groupedSafe) return null
+            val base = probeType(recv.recv) ?: return null
+            val gets = extFuns["get"].orEmpty().filter {
+                it.params[0].type.nullable && extMatches(base, it.params[0].type, it.typeParams)
+            }
+            if (gets.isEmpty()) return null
+            val get = CallE(NameE("get"), emptyList(), listOf(recv.recv, recv.idx), null, line = recv.line)
+            if (chooseExtension(gets, get).ret?.nullable != true) return null
+        }
+        val t = probeType(recv) ?: return null
+        val candidates = extFuns[name]?.filter {
+            it.params[0].type.nullable && extMatches(t, it.params[0].type, it.typeParams)
+        } ?: return null
+        if (candidates.isEmpty()) return null
+        return extensionCall(genExpr(recv), name, candidates, call)
+    }
+
     internal fun genCall(e: CallE): Val {
+        nullableOperator(e.callee, "invoke", e)?.let { return it }
+        val m = e.callee as? MemberE
+        if (m != null && !m.safe) nullableOperator(m.recv, m.n, e)?.let { return it }
         resultCall(e)?.let { return genBlockBody(it, true) }
         nonLocalCall(e)?.let { return genExpr(it) }
         val callee = e.callee
