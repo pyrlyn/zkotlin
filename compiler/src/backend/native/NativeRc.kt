@@ -20,7 +20,13 @@ internal fun NativeBackend.releaseFn(t: Ty): String? = when (t) {
     else -> null
 }
 
-internal fun NativeBackend.retain(v: String, t: Ty) = emit("call void @${when {
+// Managed Unit? is either null or the immortal global sentinel. Neither owns a heap count.
+internal fun NativeBackend.retain(v: String, t: Ty) {
+    if (compilationContext.clrObjects && t == Ty.NBox(Ty.UnitV)) return
+    retainCounted(v, t)
+}
+
+private fun NativeBackend.retainCounted(v: String, t: Ty) = emit("call void @${when {
     t is Ty.Cls && clrPreludeException(t.name) -> "rt_exc_retain"
     t.hasPrefixRc -> "rt_hdr_retain"
     t == Ty.Weak -> "rt_weak_retain"

@@ -29,15 +29,17 @@ internal fun targetPrelude(): String = "\n" + llvmTarget.header() +
     "declare ${llvmTarget.cSize} @llvm.coro.size.${llvmTarget.cSize}()\n" +
     LIBC_SIGS.entries.joinToString("") { (n, sig) -> "declare ${llvmTarget.cType(sig.first)} @$n(${sig.second.joinToString(", ") { llvmTarget.cType(it) }})\n" }
 
-internal val PRELUDE = """@rt_argc = global i32 0
+internal val PRELUDE: String get() = """@rt_argc = global i32 0
 @rt_argv = global ptr null
 ; `Unit?` non-null value: an object header with a huge refcount (retain/release never free it).
-@rt_unit_sentinel = internal global { i64, ptr } { i64 1125899906842624, ptr @vt.rt_unit }
+""" + (if (compilationContext.clrObjects) """
+@rt_unit_sentinel = internal global { i64, i64 } { i64 1125899906842624, i64 ${ClrObj.UNIT_ID} }
+""" else """@rt_unit_sentinel = internal global { i64, ptr } { i64 1125899906842624, ptr @vt.rt_unit }
 @vt.rt_unit = internal constant [1 x ptr] [ptr @rt_unit_rel]
 define internal void @rt_unit_rel(ptr %p) {
   ret void
 }
-@rt_exc = internal global ptr null
+""") + """@rt_exc = internal global ptr null
 declare token @llvm.coro.id(i32, ptr, ptr, ptr)
 declare ptr @llvm.coro.begin(token, ptr)
 declare i8 @llvm.coro.suspend(token, i1)

@@ -21,6 +21,8 @@ object ClrObj {
     const val OFF_ID = WORD_BYTES.toLong()
     /** First id handed to a user or prelude class. Exception records use 1..18. */
     const val ID_BASE = 64L
+    /** Immortal nullable Unit, outside both exception and class id ranges. */
+    const val UNIT_ID = ID_BASE - 1L
     const val PANIC_DISPATCH = "bad class dispatch"
     const val PANIC_RELEASE = "bad class release"
 }
