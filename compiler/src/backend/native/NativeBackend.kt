@@ -1814,6 +1814,21 @@ class NativeBackend internal constructor(internal val prog: Program, internal va
 
     internal fun genFor(s: ForS) {
         val it0 = s.iter
+        // The eager withIndex helper would snapshot a mutable builder. Construct the
+        // IndexedValue at the start of each iteration, including on paths to continue.
+        val indexed = (it0 as? CallE)?.callee as? MemberE
+        if (it0 is CallE && indexed?.n == "withIndex" && !indexed.safe && it0.args.isEmpty() && it0.lambda == null &&
+            probeType(indexed.recv) == Ty.SB) {
+            val l = s.line
+            val idx = "\$index${tmpN++}"
+            val ch = "\$char${tmpN++}"
+            val init = VarS(idx, true, null, IntL(0, false, line = l), line = l)
+            val args = listOf(PostIncE(NameE(idx, line = l), "++", line = l), NameE(ch, line = l))
+            val entry = VarS(s.name, false, null, CallE(NameE("IndexedValue", line = l), emptyList(), args, null, line = l), line = l)
+            val loop = ForS(ch, indexed.recv, Block(listOf(entry) + s.body.stmts), l).also { it.label = s.label }
+            genBlockBody(Block(listOf(init, loop)), false)
+            return
+        }
         // `for (x in C(0)..C(2))` with a user `rangeTo`: iterate over the object it returns.
         val it = if (it0 is BinE && it0.op == BinOp.RANGE && probeType(it0.l).let { t -> (t is Ty.Cls || t is Ty.Iface) && progKind(t) == null })
             CallE(MemberE(it0.l, "rangeTo", false, line = it0.line), emptyList(), listOf(it0.r), null, line = it0.line)
@@ -1907,10 +1922,11 @@ class NativeBackend internal constructor(internal val prog: Program, internal va
             startBlock(le)
             }
         } else {
-            val coll = genExpr(it).let { c -> if (c.t == Ty.SB) sbText(c).also { releaseIfOwned(c) } else c }
+            // Keep the original builder alive across mutations and reassignment in the body.
+            val coll = genExpr(it).let { c -> if (c.t == Ty.SB) consume(c) else c }
             if (progKind(coll.t) != null) { iterProg(coll, s); scopes.removeAt(scopes.size - 1); return }
             if (coll.t is Ty.MapTy) { mapFor(coll, coll.t, s, lc, lb, ls, le); scopes.removeAt(scopes.size - 1); return }
-            val elemT = when (val ct = coll.t) { is Ty.Arr -> ct.elem; Ty.Str -> Ty.Char; is Ty.ListTy -> ct.elem; else -> fail("cannot iterate over ${coll.t}") }
+            val elemT = when (val ct = coll.t) { is Ty.Arr -> ct.elem; Ty.Str, Ty.SB -> Ty.Char; is Ty.ListTy -> ct.elem; else -> fail("cannot iterate over ${coll.t}") }
             val arr = coll.t as? Ty.Arr
             // An owned collection (`for (x in listOf(1))`) is also held by the loop's scope: a return or throw out
             // of the body releases it (kt66017); the normal exit releases it below.
@@ -1923,10 +1939,18 @@ class NativeBackend internal constructor(internal val prog: Program, internal va
             val len = if (arr != null) emitT("load i64, ptr ${coll.v}${tbLen()}") else if (coll.t == Ty.Str) libcCall("strlen", listOf(coll.v)) else ""
             startBlock(lc)
             val i = emitT("load i64, ptr $idx")
-            val n = if (len != "") len else emitT("call i64 @rt_list_size(ptr ${coll.v})")
+            val n = when {
+                len != "" -> len
+                coll.t == Ty.SB -> emitT("call i64 @rt_sb_len(ptr ${coll.v})")
+                else -> emitT("call i64 @rt_list_size(ptr ${coll.v})")
+            }
             condBr(emitT("icmp slt i64 $i, $n"), lb, le)
             startBlock(lb)
             val e = if (arr != null) emitT("load ${elemT.llvm}, ptr ${emitT("getelementptr ${elemT.llvm}, ptr $data, i64 $i")}${tbElem(elemT.llvm)}")
+            else if (coll.t == Ty.SB) {
+                val text = sbText(coll)
+                strChar(emitT("getelementptr i8, ptr ${text.v}, i64 $i")).also { releaseIfOwned(text) }
+            }
             else if (coll.t == Ty.Str) strChar(emitT("getelementptr i8, ptr ${coll.v}, i64 $i"))
             else fromSlot(emitT("call i64 @rt_list_get(ptr ${coll.v}, i64 $i)"), elemT)
             emit("store ${elemT.llvm} $e, ptr ${v.slot}")
