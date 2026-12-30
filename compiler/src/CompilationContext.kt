@@ -30,6 +30,8 @@ class CompilationContext {
     val recvLocalClasses = HashMap<String, String>()
     val implicitLocalClasses = HashSet<String>()
     val recvCapTypes = HashMap<String, TypeRef>()
+    /** Kotlin/Native names for cast diagnostics, independent of lifted symbols. */
+    val localClassNames = HashMap<String, String>()
     val liftedLocals = HashSet<String>()
     val nestedClasses = HashMap<String, String>()
     /** Names that [uniqueNestedNames] gave to nested classes -> the names that the program wrote. */
