@@ -1277,7 +1277,12 @@ class NativeBackend internal constructor(internal val prog: Program, internal va
             val zero = if (t.llvm == "ptr") "null" else if (compilationContext.clrObjects) clrZero(t.llvm) else "zeroinitializer"
             f.append("  %f$i = getelementptr ${ci.llType}, ptr %this, i32 0, i32 ${i + 2}\n  store ${t.llvm} $zero, ptr %f$i\n")
         }
+        // A reentrant object getter must see the zero-initialized instance. Borrow the constructor's
+        // reference only during init. The caller transfers ownership into the slot on success.
+        val objectSlot = globalVars["\$o\$${ci.name}"]?.slot
+        if (objectSlot != null) f.append("  store ptr %this, ptr $objectSlot\n")
         f.append("  call void @init.${ci.name}(ptr %this${if (ps.isEmpty()) "" else ", " + ps.joinToString(", ")})\n")
+        if (objectSlot != null) f.append("  store ptr null, ptr $objectSlot\n")
         if (excMode) f.append("  %ex = load ptr, ptr @rt_exc\n  %bad = icmp ne ptr %ex, null\n  br i1 %bad, label %drop, label %ok, !prof !1\n" +
             "drop:\n  call void ${releaseFn(Ty.Cls(ci.name))}(ptr %this)\n  ret ptr null\nok:\n")
         f.append("  ret ptr %this\n}\n\n")
