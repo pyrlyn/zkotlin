@@ -590,7 +590,7 @@ class NativeBackend internal constructor(internal val prog: Program, internal va
 
     /**
      * A class is cyclic if it lies on a cycle of class/interface-typed fields that contains at least one
-     * `var` field (with `val` fields only, a cycle cannot be built). Other classes never enter the collector.
+     * mutable link or a back-reference created during construction.
      */
     internal fun computeCyclic() {
         fun targets(t: Ty): List<String> = when (t) {
@@ -601,6 +601,15 @@ class NativeBackend internal constructor(internal val prog: Program, internal va
             is Ty.MapTy -> if (tracedList(t)) targets(t.v) else emptyList()
             else -> emptyList()
         }
+        // A val can point back to its owner from the start, including in a base constructor.
+        // Only inspect the result of the initializer, not arbitrary reads of this in its condition.
+        fun storesSelf(e: E?): Boolean = when (e) {
+            is NameE -> e.n == "this"
+            is IfE -> storesSelf((e.th.stmts.lastOrNull() as? ExprS)?.e) ||
+                storesSelf((e.el?.stmts?.lastOrNull() as? ExprS)?.e)
+            is AsE -> storesSelf(e.e)
+            else -> false
+        }
         val edges = HashMap<String, List<Triple<String, Boolean, String>>>()
         for (c in prog.classes) {
             val ci = classes.getValue(c.name)
@@ -609,7 +618,7 @@ class NativeBackend internal constructor(internal val prog: Program, internal va
             // class instance made in its outer's constructor (`val x = Inner()`) points back at it through `outer$` (a local class through its captured `this`), and a delegate (`by this`) through its `$dg$` field.
             val closure = c.name.startsWith("\$Lam")
             edges[c.name] = generateSequence(c) { x -> x.superClass?.let { classDecls[it] } }.toList()
-                .flatMap { x -> x.fields }.flatMap { f -> val ft = ci.fields[ci.index(f.name)].second; targets(ft).map { Triple(it, f.isVar || closure || f.name == "outer$" || f.name == "\$cap\$$OUTER_SELF" || f.name.startsWith("\$dg\$") || ft is Ty.ListTy || ft is Ty.MapTy, f.name) } }
+                .flatMap { x -> x.fields }.flatMap { f -> val ft = ci.fields[ci.index(f.name)].second; targets(ft).map { Triple(it, f.isVar || (arcMode && it == c.name && storesSelf(f.init)) || closure || f.name == "outer$" || f.name == "\$cap\$$OUTER_SELF" || f.name.startsWith("\$dg\$") || ft is Ty.ListTy || ft is Ty.MapTy, f.name) } }
         }
         fun reach(from: String): Set<String> {
             val seen = HashSet<String>(); val work = ArrayList<String>(); work.add(from)

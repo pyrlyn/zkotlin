@@ -1,0 +1,2 @@
+leak-check: class Child live=1
+leak-check: object live=1
