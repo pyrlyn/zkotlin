@@ -1030,8 +1030,10 @@ class HashMap__<K, V>() {
     val entries: ArrayList<MapNode__<K, V>> get() { val r = ArrayList<MapNode__<K, V>>(); for (n in nodes) if (n != null) r.add(n); return r }
     val keys: ArrayList<K> get() { val r = ArrayList<K>(); for (n in nodes) if (n != null) r.add(n.key); return r }
     val values: ArrayList<V> get() { val r = ArrayList<V>(); for (n in nodes) if (n != null) r.add(n.value); return r }
+    // After specialization a value-class hash reads its payload. A null key has no payload.
+    fun keyHash(key: K): Int = if (key == null) 0 else key.hashCode()
     fun find(key: K): Int {
-        val h = key.hashCode()
+        val h = keyHash(key)
         var i = heads[(h xor (h ushr 16)) and (heads.size - 1)]
         while (i != 0) {
             val n = nodes[i - 1]
@@ -1055,7 +1057,7 @@ class HashMap__<K, V>() {
         val i = find(key)
         if (i >= 0) { val n = nodes[i]!!; val old = n.value; n.value = value; return old }
         if (nodes.size == heads.size) rebuild(if (count * 2 > heads.size) heads.size * 2 else heads.size)
-        link(MapNode__<K, V>(key, value, key.hashCode())); count++
+        link(MapNode__<K, V>(key, value, keyHash(key))); count++
         return null
     }
     fun remove(key: K): V? {
