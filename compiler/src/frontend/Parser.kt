@@ -1825,6 +1825,7 @@ class Parser(toks: List<Tok>) {
         fun lift(f0: FunD, owner: ClassD?, newMethods: MutableList<FunD>): FunD {
             var f = recvClasses(OuterMembers(classes, ifaces, { ifaceSupers[it].orEmpty() }, innerOf, { companionOf[it]?.first }, funs).rewrite(f0, owner))
             val tps = owner?.typeParams.orEmpty() + f0.typeParams
+            var anonymousIndex = 0
             while (true) {
                 val decls = ArrayList<Any>()
                 Subst(emptyMap(), srw = { x -> if (x is LocalDeclS) decls.add(x.d); null }).fn(f)
@@ -1972,6 +1973,8 @@ class Parser(toks: List<Tok>) {
                         }
                         val n = if (d is ClassD) d.name else (d as InterfaceD).name
                         val nn = fresh(n)
+                        val suffix = if (n.startsWith("\$anon")) (++anonymousIndex).toString() else n
+                        compilationContext.localClassNames[nn] = "${f0.name}\$$suffix"
                         // A local class of a generic function that mentions its type parameters becomes generic over
                         // them; constructions pass them as type arguments (substituted when the function is monomorphized).
                         if (d is ClassD && tps.isNotEmpty() && d.typeParams.isEmpty() && d.enumEntries == null) {
