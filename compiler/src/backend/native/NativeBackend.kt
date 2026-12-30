@@ -2991,6 +2991,16 @@ class NativeBackend internal constructor(internal val prog: Program, internal va
         resultCall(e)?.let { return genBlockBody(it, true) }
         nonLocalCall(e)?.let { return genExpr(it) }
         val callee = e.callee
+        val cast = (if (callee is MemberE) callee.recv else callee) as? AsE
+        if (cast != null && !cast.safe && cast.e is NameE && e.args.isNotEmpty()) {
+            // Evaluate the receiver before resolving argument overloads. The cast
+            // narrows stable references in the arguments, never the reverse.
+            return withTemps(listOf(genExpr(cast))) { (r) ->
+                applyCasts(smartCasts(IsE(cast.e, cast.type, false, line = cast.line), true))
+                val target = if (callee is MemberE) MemberE(r, callee.n, callee.safe, line = callee.line) else r
+                genCall(CallE(target, e.typeArgs, e.args, e.lambda, line = e.line).also { it.infix = e.infix })
+            }
+        }
         if (callee is MemberE && !callee.safe && callee.recv is NameE && (callee.recv).n == "super") return superCall(callee.n, e)
         val qn = flatten(callee)
         // `String.format(f, args)` is `f.format(args)`.
