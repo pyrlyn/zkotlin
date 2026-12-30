@@ -934,15 +934,35 @@ class Parser(toks: List<Tok>) {
                 classes[i] = ClassD(c.name, c.fields, c.supers, supers.classMethods(c), c.line, c.ctorParams, c.inits, c.superArgs, c.typeParams, c.enumEntries, c.isValue, c.superTypeArgs)
             }
         }
+        // Only interfaces declaring a concrete member participate in class initialization.
+        // Keep the direct edges and declarations before inherited defaults are flattened.
+        val direct = classes.associateBy { it.name }
+        val defaults = ifaceDefaults.filterValues { it.isNotEmpty() }.keys
+        fun prerequisites(name: String): List<String> {
+            if (!compilationContext.companionBlocks) return emptyList()
+            val visited = hashSetOf(name)
+            val result = ArrayList<String>()
+            fun visit(n: String) {
+                if (!visited.add(n)) return
+                val c = direct[n]
+                if (c != null) c.supers.forEach(::visit) else ifaceSupers[n].orEmpty().forEach(::visit)
+                if (c != null || n in defaults) companionOf[n]?.first?.let { result.add(it) }
+            }
+            direct[name]?.supers?.forEach(::visit)
+            return result
+        }
+        fun trigger(n: String, line: Int) =
+            ExprS(CallE(NameE("\$init\$$n", line = line), emptyList(), emptyList(), null, line = line), line = line)
         flattenIfaces(classes, ifaces)
         separateOverriddenProperties(classes) { ifaceDefaults[it].orEmpty() }
         implementIfaceProps(classes, ifaces)
         // Creating an instance of a class initializes its companion object first.
         for (i in classes.indices) {
             val c = classes[i]
-            val comp = companionOf[c.name]?.first ?: continue
-            if (c.enumEntries != null) continue // Its companion comes after the entries (enumGlobals), which it may use.
-            val trigger = Block(listOf(ExprS(CallE(NameE("\$init\$$comp", line = c.line), emptyList(), emptyList(), null, line = c.line), line = c.line)))
+            if (c.enumEntries != null) continue // Its companion comes after the entries.
+            val deps = companionOf[c.name]?.let { listOf(it.first) } ?: prerequisites(c.name)
+            if (deps.isEmpty()) continue
+            val trigger = Block(deps.map { trigger(it, c.line) })
             classes[i] = ClassD(c.name, c.fields, c.supers, c.methods, c.line, c.ctorParams, listOf<Any>(trigger) + c.inits, c.superArgs, c.typeParams, c.enumEntries, c.isValue, c.superTypeArgs)
         }
         inlineConsts(funs, classes, globals)
@@ -952,7 +972,10 @@ class Parser(toks: List<Tok>) {
         val objGlobals = objects.flatMap { n -> listOf(VarS("\$o\$$n", true, TypeRef(n, emptyList(), true), NullL()), VarS("\$i\$$n", true, TypeRef("Boolean", emptyList(), false), BoolL(false))) }
         for (n in objects) {
             val slot = NameE("\$o\$$n"); val flag = NameE("\$i\$$n")
-            val init = IfE(UnE(UnOp.NOT, flag), Block(listOf(AssignS(flag, "=", BoolL(true)), AssignS(slot, "=", CallE(NameE(n), emptyList(), emptyList(), null)))), null)
+            val owner = companionOf.entries.firstOrNull { it.value.first == n }?.key
+            val before = owner?.let { prerequisites(it) }.orEmpty().map { trigger(it, 0) }
+            val create = AssignS(slot, "=", CallE(NameE(n), emptyList(), emptyList(), null))
+            val init = IfE(UnE(UnOp.NOT, flag), Block(listOf(AssignS(flag, "=", BoolL(true))) + before + create), null)
             funs.add(FunD("\$init\$$n", emptyList(), TypeRef("Unit", emptyList(), false), Block(listOf(ExprS(init))), null, 0))
             funs.add(FunD("\$get\$$n", emptyList(), TypeRef(n, emptyList(), false), Block(listOf(ExprS(CallE(NameE("\$init\$$n"), emptyList(), emptyList(), null)), RetS(slot))), null, 0))
         }
