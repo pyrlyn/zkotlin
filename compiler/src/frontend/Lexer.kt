@@ -203,7 +203,7 @@ class Lexer(private val src: String, private var line: Int = 1) {
                 val hex = if (i + 4 <= src.length) src.substring(i, i + 4) else ""
                 if (hex.length != 4 || hex.any { it !in "0123456789abcdefABCDEF" }) throw CompileError("line $line: bad unicode escape \\u$hex")
                 i += 4
-                hex.toInt(16).toChar()
+                hex.toInt(16).toChar().also { if (it.isSurrogate()) compilationContext.surrogateEscapes = true }
             }
             else -> throw CompileError("line $line: unknown escape \\$e")
         }
