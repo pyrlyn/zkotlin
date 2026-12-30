@@ -2894,7 +2894,8 @@ class NativeBackend internal constructor(internal val prog: Program, internal va
         val lc = label("safe.call"); val le = label("safe.end")
         condBr(emitT("icmp eq ptr ${r.v}, null"), le, lc)
         startBlock(lc)
-        val v0 = f(if (r.t is Ty.NBox) unbox(Val(r.v, r.t, false), r.t.inner) else r)
+        // Unboxing consumes an owned temporary. A local or field receiver remains borrowed.
+        val v0 = f(if (r.t is Ty.NBox) unbox(r, r.t.inner) else r)
         // A primitive result is boxed: `a?.x` has type `Int?`.
         // A Unit result (`c?.method()`, type `Unit?`): a non-null static sentinel, never released.
         val unitR = v0.t == Ty.Unit || v0.t == Ty.UnitV
