@@ -83,6 +83,7 @@ measurements in this record.
 | epoch main | 4,292 | 1,422 | 58 | 2 | 0 | 5,882 | 2,988 | 0 | 0 |
 | epoch verification | 4,307 | 1,420 | 47 | 0 | 0 | 5,882 | 2,988 | 0 | 0 |
 | JS main | 4,765 | 1,787 | 86 | 4 | 0 | 4,757 | 3,245 | 0 | 0 |
+| Wasm main | 4,301 | 1,450 | 56 | 9 | 0 | 6,001 | 2,827 | 0 | 0 |
 
 The paired epoch results contain exactly 15 changed verdicts. Eleven
 miscompiles, two compiler crashes and two unsupported tests became passes.
@@ -91,7 +92,7 @@ The two additional gains were boolean literal tests 2.2 and 2.23. Each
 changed from UNSUPPORTED to PASS on the standalone #348 build in every mode.
 
 The JS main row covers the whole selection, including JS translator cases.
-There is no native leak instrumentation on JS. Full before/after results for the
+JS and Wasm have no native leak instrumentation. Full before/after results for the
 other nine configurations remain open. The figures below cover the matched sample only.
 
 The first verification run exposed a lost pass in
@@ -134,6 +135,24 @@ outside the four-diff verification build. Retesting the 90 JS miscompiles and
 crashes with #349 alone left 86 miscompiles and the two crashes covered by
 #345 and #348. Only the two module cases changed. Its negative test checks exit 1.
 Three linked FFI programs and four overload goldens also passed with leak checks.
+
+### Wasm imports and ARC behavior
+
+Seven Wasm failures reached wasm-ld with undefined external symbols after the
+frontend dropped `@JsFun`. The other two were the invalid LLVM cases covered
+by #345 and #348. In an independent [#351](https://github.com/pyrlyn/zkotlin/pull/351)
+build at `cc66938b210a2097f99fe52b9114e385ee2554a8`, all seven imports are
+diagnosed as UNSUPPORTED before linking. Of 111 selected cases the remaining
+104 kept their verdicts. The selection was the union of Wasm compiler failures,
+miscompiles and eligible boxWasmJsInterop paths. This change does not provide
+a JavaScript host for WASI.
+
+In the partial ARC upstream run, the first 17 leak reports replayed on the
+four-diff verification build. All 17 had a compile-time reference-cycle
+warning on main. Examples include `World.items` retaining an inner Item and
+`Example2.obj` retaining its peer. They remain LEAK in the upstream counts.
+They are separate from the intentional cycle fixtures in the ARC runtime
+suite. Later upstream reports still need investigation.
 
 ## Remaining epoch failures
 
@@ -204,7 +223,13 @@ mise exec -- python3 "$u/import.py" --mode epoch --no-fetch --nkc "$VERIFY" --jo
     --leak-check --timeout 120 --results compiler/build/full-revised
 mise exec -- python3 "$u/import.py" --mode js --no-fetch --nkc "$MAIN" --jobs 1 \
     --timeout 120 --results compiler/build/full-before
+mise exec -- python3 "$u/import.py" --mode wasm --no-fetch --nkc "$MAIN" --jobs 1 \
+    --timeout 120 --results compiler/build/full-before
 ```
+
+For JS and Wasm the local runs resumed from completed main attempts. The
+continuation rechecked target eligibility and replayed the changed directive and
+reference-output cases. The commands above reproduce the runs from scratch.
 
 Reproduce the matched selection with the same single-test runner. The initial
 sample includes the two stdout checks even though both now pass. The local
@@ -274,8 +299,8 @@ python3 scripts/test_docs.py
 - Main's `compiler/test.sh` exited zero and printed ALL PASSED. There were
   16 benchmark checksum comparisons each on native and JVM. Its 15 explicit
   skips were two C-only region checks on Zig, two deferred-RC epoch unit
-  configurations and 11 cycle checks in rc. Separate full gates for all PR
-  heads remain unverified. The intermediate #345 binary failed the new overload
+  configurations and 11 cycle checks in rc. The separate #346 compiler/test.sh
+  also exited zero. Other PR heads still need complete regression results. The intermediate #345 binary failed the new overload
   regression in the ARC sweep. The revised binary passed that case with ARC,
   including a clean leak report.
 - C runtime completed 3,228,722 checks. Java runtime passed. FFI comparison passed
