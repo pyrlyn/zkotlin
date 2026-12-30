@@ -44,9 +44,9 @@ jobs:
           distribution: temurin
           java-version: "21"
       - name: Kotlin/Native toolchain
-        run: |
+        run: |-
           mkdir -p ~/.konan
-          curl -fsSL "https://github.com/JetBrains/kotlin/releases/download/v${KN_VERSION}/kotlin-native-prebuilt-linux-x86_64-${KN_VERSION}.tar.gz" | tar xz -C ~/.konan
+          curl --proto '=https' --proto-redir '=https' --tlsv1.2 -fsSL --retry 3 "https://github.com/JetBrains/kotlin/releases/download/v${KN_VERSION}/kotlin-native-prebuilt-linux-x86_64-${KN_VERSION}.tar.gz" | tar xz -C ~/.konan
       - name: Build compiler
         run: ZKOTLIN_KN_FLAGS=-opt compiler/build.sh
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -191,9 +191,9 @@ jobs:
           name: compiler
           path: compiler/build
       - name: Kotlin/Native toolchain
-        run: |
+        run: |-
           mkdir -p ~/.konan
-          curl -fsSL "https://github.com/JetBrains/kotlin/releases/download/v${KN_VERSION}/kotlin-native-prebuilt-linux-x86_64-${KN_VERSION}.tar.gz" | tar xz -C ~/.konan
+          curl --proto '=https' --proto-redir '=https' --tlsv1.2 -fsSL --retry 3 "https://github.com/JetBrains/kotlin/releases/download/v${KN_VERSION}/kotlin-native-prebuilt-linux-x86_64-${KN_VERSION}.tar.gz" | tar xz -C ~/.konan
       - run: chmod +x compiler/build/zkotlinc.kexe
       - name: compiler/test.sh
         env:

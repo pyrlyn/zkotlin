@@ -10,6 +10,13 @@ _checkoutSync: {
 
 // Use the compiler workflow's tool versions, including its matched LLVM pair.
 _linuxSteps: workflows.compiler.jobs.linux.steps
+_syncKonan: {
+	name: "Kotlin/Native toolchain"
+	run: """
+		mkdir -p ~/.konan
+		curl --proto '=https' --proto-redir '=https' --tlsv1.2 -fsSL --retry 3 "https://github.com/JetBrains/kotlin/releases/download/v${KN_VERSION}/kotlin-native-prebuilt-linux-x86_64-${KN_VERSION}.tar.gz" | tar xz -C ~/.konan
+		"""
+}
 _syncTools: [_checkoutSync, _linuxSteps[1], _linuxSteps[2], _linuxSteps[3], _linuxSteps[5], {
 	uses: shared.#Actions.downloadArtifact.ref
 	with: {name: "compiler", path: "compiler/build"}
@@ -46,7 +53,7 @@ workflows: upstream: {
 			if:        "needs.check.outputs.commit != ''"
 			"runs-on": "ubuntu-26.04"
 			env: KN_VERSION: "2.4.21"
-			steps: [_checkoutSync, _linuxSteps[2], _linuxSteps[6], _linuxSteps[8], {
+			steps: [_checkoutSync, _linuxSteps[2], _syncKonan, _linuxSteps[8], {
 				uses: shared.#Actions.uploadArtifact.ref
 				with: {
 					name:                "compiler"
@@ -114,7 +121,7 @@ workflows: upstream: {
 			"runs-on":         "ubuntu-26.04"
 			"timeout-minutes": 180
 			env: KN_VERSION: "2.4.21"
-			steps: list.Concat([_syncTools, [_linuxSteps[6], {
+			steps: list.Concat([_syncTools, [_syncKonan, {
 				run: "chmod +x compiler/build/zkotlinc.kexe"
 			}, _linuxSteps[9], _linuxSteps[10], _linuxSteps[11], {
 				run: "compiler/tests/runtime/run.sh"
