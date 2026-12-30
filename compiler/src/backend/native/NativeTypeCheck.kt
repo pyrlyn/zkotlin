@@ -37,7 +37,8 @@ internal fun NativeBackend.isCheck(v: Val, t0: TypeRef): String {
     val nonNull = if (t.nullable) "true" else emitT("icmp ne ptr ${v.v}, null")
     if (t.name == "Any") return nonNull
     if (target != null && statically(v.t, target)) return nonNull
-    if (!(v.t is Ty.Cls || v.t is Ty.Iface)) return if (target == v.t) nonNull else "false"
+    // Even when the non-null representations are disjoint, null belongs to every nullable type.
+    if (!(v.t is Ty.Cls || v.t is Ty.Iface)) return if (t.nullable) emitT("icmp eq ptr ${v.v}, null") else "false"
     // The object over a library collection ([toIterable]) does not tell which one it is.
     if (iterableElem(v.t) != null && (target == null || target is Ty.ListTy || copiesToList(target))) fail("type check of an Iterable against ${t.name} is not supported")
     if (isAny(v.t) && target is Ty.Iface && target.name.substringBefore('$') == "Comparable") fail("Any as Comparable is not supported")
@@ -52,7 +53,7 @@ internal fun NativeBackend.isCheck(v: Val, t0: TypeRef): String {
         else -> fail("unknown type ${t.name}")
     } else null
     val subs = if (special != null) special else if (boxed != null) listOf("AnyBox$boxed") else {
-        val name = (target as? Ty.Cls)?.name ?: (target as? Ty.Iface)?.name ?: if (star) t.name else return "false"
+        val name = (target as? Ty.Cls)?.name ?: (target as? Ty.Iface)?.name ?: if (star) t.name else return if (t.nullable) emitT("icmp eq ptr ${v.v}, null") else "false"
         instanceClasses(name, star)
     }
     if (subs.isEmpty()) return if (t.nullable) emitT("icmp eq ptr ${v.v}, null") else "false"
