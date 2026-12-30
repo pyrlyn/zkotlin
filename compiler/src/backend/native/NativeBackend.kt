@@ -1921,11 +1921,27 @@ class NativeBackend internal constructor(internal val prog: Program, internal va
             val v = declare(s.name, elemT, false, false)
             val data = if (arr != null) emitT("getelementptr i8, ptr ${coll.v}, i64 8") else ""
             val len = if (arr != null) emitT("load i64, ptr ${coll.v}${tbLen()}") else if (coll.t == Ty.Str) libcCall("strlen", listOf(coll.v)) else ""
+            val initialSize = if (coll.t is Ty.ListTy) emitT("call i64 @rt_list_size(ptr ${coll.v})") else null
             startBlock(lc)
             val i = emitT("load i64, ptr $idx")
             val n = if (len != "") len else emitT("call i64 @rt_list_size(ptr ${coll.v})")
             condBr(emitT("icmp slt i64 $i, $n"), lb, le)
             startBlock(lb)
+            // Check for a structural size change when next() would be called. Merely
+            // replacing an element does not invalidate a list iterator.
+            if (initialSize != null) {
+                val next = label("for.next")
+                val changed = label("for.modified")
+                condBr(emitT("icmp ne i64 $n, $initialSize"), changed, next)
+                startBlock(changed)
+                if (excMode) throwNew("ConcurrentModificationException", Val("null", Ty.Str))
+                else {
+                    emit("call void @rt_panic(ptr ${cstr("ConcurrentModificationException")})")
+                    emit("unreachable")
+                    term = true
+                }
+                startBlock(next)
+            }
             val e = if (arr != null) emitT("load ${elemT.llvm}, ptr ${emitT("getelementptr ${elemT.llvm}, ptr $data, i64 $i")}${tbElem(elemT.llvm)}")
             else if (coll.t == Ty.Str) strChar(emitT("getelementptr i8, ptr ${coll.v}, i64 $i"))
             else fromSlot(emitT("call i64 @rt_list_get(ptr ${coll.v}, i64 $i)"), elemT)
