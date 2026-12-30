@@ -112,7 +112,7 @@ private fun NativeBackend.probeBlock(b: Block, casts: List<Pair<String, TypeRef>
 internal fun NativeBackend.tailOf(b: Block?): E? = (b?.stmts?.lastOrNull() as? ExprS)?.e
 
 /** Wraps [v] in a suspend lambda forwarding its arguments (the value is held in a scope local). */
-internal fun NativeBackend.suspendConvert(v: Val, t: Ty.Iface): Val = wrapFunction(v, t, fnSig(v.t)!!, true)
+internal fun NativeBackend.suspendConvert(v: Val, t: Ty.Iface): Val = convertFunction(v, t, fnSig(v.t)!!)
 
 /** The function value [v] as one of the type [t] with the signature [sig]; null stays null. */
 internal fun NativeBackend.convertFunction(v: Val, t: Ty.Iface, sig: FunSig): Val = withTemps(listOf(v)) { (x) ->
