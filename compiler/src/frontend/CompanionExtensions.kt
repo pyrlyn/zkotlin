@@ -4,8 +4,8 @@ package zkotlin
 
 /**
  * Companion extensions (`companion fun C.f() = ...`, `companion val C.x = ...`, `+CompanionExtensions`) on a top-level
- * class C of this file: the declaration (without `companion` and `C.`) is moved into C's companion object, which is
- * created when C has none. Declarations this rewrite does not recognize are left in place (and refused by the parser).
+ * class C of this file use a separate holder if C already has a companion. Reading an extension must not
+ * initialize the receiver's companion unless its members are actually used. Declarations this rewrite does not recognize are left in place (and refused by the parser).
  */
 internal fun companionExtensions(ts: List<Tok>): List<Tok> {
     if (ts.none { isIdTok(it, "companion") }) return ts
@@ -88,7 +88,12 @@ internal fun companionExtensions(ts: List<Tok>): List<Tok> {
                     b++
                 }
                 if (bd != 0) { i++; continue }
-                if (compOpen >= 0) inserts[compOpen + 1] = listOf(tk(K.NL, "\n")) + decls
+                if (compOpen >= 0) {
+                    inserts[b + 1] = listOf(
+                        tk(K.NL, "\n"), tk(K.ID, "class"), tk(K.ID, "$cls\$extensions"), tk(K.OP, "{"),
+                        tk(K.ID, "companion"), tk(K.ID, "object"), tk(K.OP, "{"), tk(K.NL, "\n")
+                    ) + decls + listOf(tk(K.OP, "}"), tk(K.OP, "}"), tk(K.NL, "\n"))
+                }
                 else inserts[b] = listOf(tk(K.NL, "\n"), tk(K.ID, "companion"), tk(K.ID, "object"), tk(K.OP, "{"), tk(K.NL, "\n")) + decls + listOf(tk(K.OP, "}"), tk(K.NL, "\n"))
             }
             done.add(cls)
