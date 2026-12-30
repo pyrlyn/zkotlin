@@ -746,6 +746,12 @@ class NativeBackend internal constructor(internal val prog: Program, internal va
         val f = StringBuilder("define internal void @reld.$name(ptr %p) {\nentry:\n")
         f.append("  %isnull = icmp eq ptr %p, null\n  br i1 %isnull, label %done, label %go\n")
         f.append("go:\n  %idp = getelementptr i8, ptr %p, i64 ${ClrObj.OFF_ID}\n  %id = load i64, ptr %idp\n")
+        // A non-null Unit? is immortal. Its native no-op release slot has no
+        // managed function pointer. Keep the unknown-class trap for every other id.
+        if (name == "Any") {
+            f.append("  %unit = icmp eq i64 %id, ${ClrObj.UNIT_ID}\n")
+            f.append("  br i1 %unit, label %done, label %classes\nclasses:\n")
+        }
         targets.sorted().forEachIndexed { i, cn ->
             f.append("  %c$i = icmp eq i64 %id, ${clrObjectId(cn)}\n  br i1 %c$i, label %is$i, label %not$i\nis$i:\n  call void @rel.$cn(ptr %p)\n  br label %done\nnot$i:\n")
         }

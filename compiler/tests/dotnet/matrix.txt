@@ -1,6 +1,7 @@
 # CLR compatibility verdicts. The host prefix is printed by matrix.py.
 # Upstream files are not modified. A box test receives main only on a temporary copy.
 PASS scalar
+PASS unit
 PASS signed
 PASS cfg
 PASS numeric
