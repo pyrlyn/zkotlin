@@ -38,6 +38,14 @@ internal fun NativeBackend.isCheck(v: Val, t0: TypeRef): String {
     if (t.name == "Any") return nonNull
     if (target != null && statically(v.t, target)) return nonNull
     if (!(v.t is Ty.Cls || v.t is Ty.Iface)) return if (target == v.t) nonNull else "false"
+    // Function arguments are contravariant. A parameter of Nothing can never be
+    // supplied, so its slot accepts any parameter type, even a function type.
+    val actual = fnSig(v.t)
+    val expected = target?.let { fnSig(it) }
+    if (actual != null && expected != null && actual.suspend == expected.suspend &&
+        actual.params.size == expected.params.size && (actual.ret == Ty.Nothing || statically(actual.ret, expected.ret)) &&
+        expected.params.indices.all { i -> expected.params[i] == Ty.Nothing || statically(expected.params[i], actual.params[i]) })
+        return nonNull
     // The object over a library collection ([toIterable]) does not tell which one it is.
     if (iterableElem(v.t) != null && (target == null || target is Ty.ListTy || copiesToList(target))) fail("type check of an Iterable against ${t.name} is not supported")
     if (isAny(v.t) && target is Ty.Iface && target.name.substringBefore('$') == "Comparable") fail("Any as Comparable is not supported")
