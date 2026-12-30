@@ -5715,8 +5715,13 @@ class NativeBackend internal constructor(internal val prog: Program, internal va
         // If the right side throws, an owned left one gets released on the way out.
         val holder = if (excMode && a.owned && a.t.isRef && !isQuiet(e.r)) { scopes.add(Scope()); declare("\$tmp${tmpN++}", a.t, false, true) } else null
         if (holder != null) emit("store ptr ${a.v}, ptr ${holder.slot}")
-        // `p == Pair(null, null)`: the new pair takes the type arguments of `p`, or its class would be another one.
-        val b = if ((e.op == BinOp.EQ || e.op == BinOp.NE) && isPairCall(e.r)) withExpected(e.r, a.t) { genExpr(e.r) } else genExpr(e.r)
+        // A null argument cannot determine which specialization of a value class to
+        // compare. Infer it from the matching left operand as for Pair(null, null).
+        val ctor = (e.r as? CallE)?.takeIf { it.typeArgs.isEmpty() && it.args.any { x -> x is NullL } }
+        val valueCtor = (ctor?.callee as? NameE)?.n?.let { name ->
+            genericClasses[name]?.isValue == true && instOrigin[(a.t as? Ty.Cls)?.name]?.first == name
+        } == true
+        val b = if ((e.op == BinOp.EQ || e.op == BinOp.NE) && (isPairCall(e.r) || valueCtor)) withExpected(e.r, a.t) { genExpr(e.r) } else genExpr(e.r)
         if (holder != null) { emit("store ptr null, ptr ${holder.slot}"); releaseScope(scopes.last()); scopes.removeAt(scopes.size - 1) }
         val nullableEq = (e.op == BinOp.EQ || e.op == BinOp.NE) && (a.t is Ty.NBox || b.t is Ty.NBox)
         if (!nullableEq && (a.t == Ty.Char || b.t == Ty.Char || a.t == Ty.NBox(Ty.Char))) {
