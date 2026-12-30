@@ -26,6 +26,7 @@ class CompilationContext {
     /** Body of a receiver lambda and the class of its receiver -> the body that finds the members of that class in it. */
     val ownReceiverNames = HashMap<Pair<Block, String>, Block>()
     val typeParamBounds = HashMap<String, TypeRef>()
+    val reifiedTypeParams = HashSet<String>()
     val unboundedTypeParams = HashSet<String>()
     val recvLocalClasses = HashMap<String, String>()
     val implicitLocalClasses = HashSet<String>()

@@ -1427,7 +1427,7 @@ class NativeBackend internal constructor(internal val prog: Program, internal va
             }
             // `x as T` and `x!!` narrow `x` for the rest of the block, also as the value of a variable.
             if (!term) when (val e = (s as? ExprS)?.e ?: (s as? VarS)?.init) {
-                is AsE -> if (!e.safe) applyCasts(smartCasts(IsE(e.e, e.type, false).also { it.line = s.line }, true))
+                is AsE -> if (!e.safe && !erasedLocalCast(e)) applyCasts(smartCasts(IsE(e.e, e.type, false).also { it.line = s.line }, true))
                 is UnE -> if (e.op == UnOp.NOT_NULL) applyCasts(smartCasts(BinE(BinOp.NE, e.e, NullL()).also { it.line = s.line }, true))
                 else -> {}
             }
@@ -1540,6 +1540,12 @@ class NativeBackend internal constructor(internal val prog: Program, internal va
         emit("store ${v.t.llvm} ${v.v}, ptr ${l.slot}")
     }
 
+    private fun erasedLocalCast(e: AsE): Boolean {
+        val key = "$instLine:${e.type.name}"
+        return e.type.name in tenv && key in TypeParamBounds.unbounded &&
+            key !in compilationContext.reifiedTypeParams && probeType(e.e)?.let { isAny(it) } == true
+    }
+
     internal fun genStmt(s: S) {
         line = s.line
         when (s) {
@@ -1549,7 +1555,15 @@ class NativeBackend internal constructor(internal val prog: Program, internal va
                     emit("store ${t.llvm} zeroinitializer, ptr ${declare(s.name, t, true, true).slot}")
                     return
                 }
-                val v0 = usedValue(if (s.type != null) argFor(s.init, resolve(s.type), true) else genArg(s.init))
+                // An unchecked cast to an unbounded type parameter only checks Any?.
+                // Keep the erased representation in an inferred local until a typed use.
+                val init = s.init
+                val erased = s.type == null && init is AsE && erasedLocalCast(init)
+                val v0 = usedValue(when {
+                    s.type != null -> argFor(init, resolve(s.type), true)
+                    erased -> genArg(init.e)
+                    else -> genArg(init)
+                })
                 if (v0.t == Ty.Nothing) return
                 // `val r = unitCall()`: a Unit local holds the `Unit$V` value.
                 val t = (s.type?.let { resolve(it) } ?: v0.t).let { if (it == Ty.Unit) Ty.UnitV else it }
