@@ -1822,6 +1822,53 @@ class Parser(toks: List<Tok>) {
             return FunD(g.name, g.params, g.ret, g.body, g.exprBody, g.line, f.typeParams, f.recv, isSuspend = g.isSuspend)
         }
         fun selfType(c: ClassD) = TypeRef(c.name, c.typeParams.map { TypeRef(it, emptyList(), false) }, false)
+        // Lifting uses a single map per function. Give shadowed declarations distinct keys
+        // while their lexical blocks and the order in which they become visible still exist.
+        fun scopeLocals(f: FunD, repeated: Set<String>): FunD {
+            var visible = emptyMap<String, String>()
+            val scoped = object : Subst(emptyMap()) {
+                override val rw: (E) -> E? = { x ->
+                    when {
+                        x is NameE -> visible[x.n]?.let { NameE(it, line = x.line) }
+                        x is UnE && x.op == UnOp.REF && x.e is NullL ->
+                            visible[x.ref]?.let { UnE(UnOp.REF, x.e, it, line = x.line) }
+                        else -> null
+                    }
+                }
+                override fun fn(f: FunD): FunD {
+                    val outer = visible
+                    visible = visible - f.params.map { it.name }.toSet()
+                    return super.fn(f).also { visible = outer }
+                }
+                override fun block(b: Block, declared: String?): Block {
+                    val outer = visible
+                    visible = visible - b.params.toSet() - listOfNotNull(declared).toSet()
+                    val here = HashSet<String>()
+                    val stmts = b.stmts.map { st ->
+                        val d = (st as? LocalDeclS)?.d
+                        when {
+                            d is FunD -> {
+                                if (d.name in repeated) {
+                                    if (d.recv != null || !here.add(d.name))
+                                        throw CompileError("line ${d.line}: overloaded local function '${d.name}' is not supported")
+                                    visible = visible + (d.name to "${d.name}\$scope${localN++}")
+                                }
+                                LocalDeclS(copyFun(fn(d), d, visible[d.name] ?: d.name), line = st.line)
+                            }
+                            d is ClassD -> {
+                                val around = visible
+                                visible = visible - ownNames(d)
+                                LocalDeclS(copyClass(this, d, d.name), line = st.line).also { visible = around }
+                            }
+                            else -> s(st).also { if (st is VarS) visible = visible - st.name }
+                        }
+                    }
+                    visible = outer
+                    return Block(stmts, b.params, b.paramTypes)
+                }
+            }
+            return copyFun(scoped.fn(f), f)
+        }
         fun lift(f0: FunD, owner: ClassD?, newMethods: MutableList<FunD>): FunD {
             var f = recvClasses(OuterMembers(classes, ifaces, { ifaceSupers[it].orEmpty() }, innerOf, { companionOf[it]?.first }, funs).rewrite(f0, owner))
             val tps = owner?.typeParams.orEmpty() + f0.typeParams
@@ -1829,6 +1876,12 @@ class Parser(toks: List<Tok>) {
                 val decls = ArrayList<Any>()
                 Subst(emptyMap(), srw = { x -> if (x is LocalDeclS) decls.add(x.d); null }).fn(f)
                 if (decls.isEmpty()) return f
+                val seen = HashSet<String>()
+                val repeated = decls.filterIsInstance<FunD>().map { it.name }.filterNot { seen.add(it) }.toSet()
+                if (repeated.isNotEmpty()) {
+                    f = scopeLocals(f, repeated)
+                    continue
+                }
                 val outer = if (owner != null) localsOf(f) + OUTER_SELF else localsOf(f)
                 val vals = valNames(f)
                 val assigned = assignedNames(f) - vals
