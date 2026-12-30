@@ -45,6 +45,10 @@ private fun NativeBackend.fitScore(f: FunD, p: Param, a: E): Int? {
         at is Ty.Cls && (pt is Ty.Cls || pt is Ty.Iface) && classes[at.name]?.let { ci -> pt.toString() in ci.ancestors || pt.toString() in ci.supers } == true -> 2
         at is Ty.Iface && pt is Ty.Iface && fits(at, pt) -> 2
         pt is Ty.NBox && pt.inner == at -> 2
+        // Collection<String> fits Collection<Any?> or Iterable<Any?> more
+        // specifically than Any, but an exact element match still wins.
+        at is Ty.ListTy && pr.name in setOf("Collection", "Iterable", "List") &&
+            ((pt as? Ty.ListTy)?.elem ?: iterableElem(pt))?.let { isAny(it) || elemUpcast(at.elem, it) } == true -> 2
         at.isNum && pt.isNum -> 0
         // The element type of a list expression may still depend on the parameter it is passed to.
         at is Ty.ListTy && pt is Ty.ListTy || at is Ty.MapTy && pt is Ty.MapTy || p.vararg && a is UnE && at is Ty.Arr -> 0
