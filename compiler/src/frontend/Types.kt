@@ -29,7 +29,8 @@ sealed class Ty {
     data class Cls(val name: String) : Ty() { override fun toString() = name }
     /** Nullable primitive (`Int?`, `Double?`, ...): null or a pointer to an `AnyBox<inner>` (reference counted). */
     data class NBox(val inner: Ty) : Ty() { override fun toString() = "$inner?" }
-    data class ListTy(val elem: Ty) : Ty() { override fun toString() = "ArrayList<$elem>" }
+    // An unchecked Array<T?> as Array<T> keeps its original boxed storage.
+    data class ListTy(val elem: Ty, val unboxReads: Boolean = false) : Ty() { override fun toString() = "ArrayList<$elem>" }
 }
 
 val Ty.llvm: String get() = when (this) {
