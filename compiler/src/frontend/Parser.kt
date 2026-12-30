@@ -1848,9 +1848,9 @@ class Parser(toks: List<Tok>) {
                         val d = (st as? LocalDeclS)?.d
                         when {
                             d is FunD -> {
-                                if (d.name in repeated) {
-                                    if (d.recv != null || !here.add(d.name))
-                                        throw CompileError("line ${d.line}: overloaded local function '${d.name}' is not supported")
+                                if (d.name in repeated && here.add(d.name)) {
+                                    if (d.recv != null)
+                                        throw CompileError("line ${d.line}: shadowed local extension '${d.name}' is not supported")
                                     visible = visible + (d.name to "${d.name}\$scope${localN++}")
                                 }
                                 LocalDeclS(copyFun(fn(d), d, visible[d.name] ?: d.name), line = st.line)
@@ -1877,10 +1877,21 @@ class Parser(toks: List<Tok>) {
                 Subst(emptyMap(), srw = { x -> if (x is LocalDeclS) decls.add(x.d); null }).fn(f)
                 if (decls.isEmpty()) return f
                 val seen = HashSet<String>()
-                val repeated = decls.filterIsInstance<FunD>().map { it.name }.filterNot { seen.add(it) }.toSet()
-                if (repeated.isNotEmpty()) {
-                    f = scopeLocals(f, repeated)
-                    continue
+                if (decls.any { it is FunD && !seen.add(it.name) }) {
+                    // Overloads in one block share a binding. Only separate blocks need distinct names.
+                    seen.clear()
+                    val shadowed = HashSet<String>()
+                    object : Subst(emptyMap()) {
+                        override fun block(b: Block, declared: String?): Block {
+                            val names = b.stmts.mapNotNull { ((it as? LocalDeclS)?.d as? FunD)?.name }.toSet()
+                            for (name in names) if (!seen.add(name)) shadowed.add(name)
+                            return super.block(b, declared)
+                        }
+                    }.fn(f)
+                    if (shadowed.isNotEmpty()) {
+                        f = scopeLocals(f, shadowed)
+                        continue
+                    }
                 }
                 val outer = if (owner != null) localsOf(f) + OUTER_SELF else localsOf(f)
                 val vals = valNames(f)
