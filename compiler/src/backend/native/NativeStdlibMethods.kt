@@ -364,7 +364,7 @@ private fun NativeBackend.hashOrZero(v: Val, e: CallE): String {
 }
 
 /** The call [e] of the best one of the extensions [fs] named [n] on receiver [r]. */
-private fun NativeBackend.extensionCall(r: Val, n: String, fs: List<FunD>, e: CallE): Val = withTemps(listOf(r)) { (x) ->
+internal fun NativeBackend.extensionCall(r: Val, n: String, fs: List<FunD>, e: CallE): Val = withTemps(listOf(r)) { (x) ->
     val f = chooseExtension(fs, CallE(NameE(n), e.typeArgs, listOf(x) + e.args, e.lambda, line = line))
     genNamedCall(f.name, CallE(NameE(f.name), e.typeArgs, listOf(x) + e.args, e.lambda, line = line))
 }
