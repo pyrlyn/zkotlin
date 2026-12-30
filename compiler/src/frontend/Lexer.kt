@@ -14,7 +14,7 @@ class Tok(
     val k: K, val s: String, val line: Int,
     val num: Long = 0, val isLong: Boolean = false, val unsigned: Boolean = false,
     val dbl: Double = 0.0, val flt: Boolean = false, val parts: List<Any> = emptyList(),
-    val minLongOnly: Boolean = false, val at: Int = -1,
+    val minLongOnly: Boolean = false, val at: Int = -1, val quoted: Boolean = false,
 )
 
 private val OPS = listOf(
@@ -54,7 +54,7 @@ class Lexer(private val src: String, private var line: Int = 1) {
                     // `_` alone is a placeholder (skipped destructuring entry, unused parameter); `` `_` `` is a real name.
                     val name = if (raw == "_") "_x5f_"
                         else raw.map { ch -> if (ch.isLetterOrDigit() || ch == '_' || ch == '$') ch.toString() else "_x${ch.code.toString(16)}_" }.joinToString("")
-                    out.add(Tok(K.ID, if (name[0].isDigit()) "_$name" else name, line))
+                    out.add(Tok(K.ID, if (name[0].isDigit()) "_$name" else name, line, quoted = true))
                     i = e + 1
                 }
                 c.isLetter() || c == '_' -> {
