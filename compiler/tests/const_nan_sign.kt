@@ -1,6 +1,8 @@
-const val positive = 0.0 / 0.0
-const val negative = -(0.0 / 0.0)
-const val single = -(0.0f / 0.0f)
+const val zero = 0.0
+const val zeroSingle = 0.0f
+const val positive = zero / 0.0
+const val negative = -(zero / 0.0)
+const val single = -(zeroSingle / 0.0f)
 
 fun main() {
     println(negative.toRawBits() == positive.toRawBits())
