@@ -6,5 +6,6 @@ fun main() {
     println(same<Double?>(null, null))
     println(same<Double?>(null, Double.NaN))
     val n: Double? = Double.NaN
-    println(n == n)
+    val m = n
+    println(n == m)
 }
