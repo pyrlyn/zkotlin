@@ -7,6 +7,7 @@ package zkotlin
  * The compiler pipeline is single-threaded; concurrent callers must serialize compileToIr calls.
  */
 class CompilationContext {
+    var companionBlocks = true
     val constFields = HashSet<String>()
     val refTypeArgs = HashMap<NameE, List<TypeRef>>()
     val externs = HashSet<String>()

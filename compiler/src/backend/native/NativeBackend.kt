@@ -1229,6 +1229,13 @@ class NativeBackend internal constructor(internal val prog: Program, internal va
             emit("store ${t.llvm} %a.${p.name}, ptr ${l.slot}")
             if (p.ctx) scopes.last().vars["\$ctx\$p${tmpN++}"] = l
         }
+        // The parser prepends a synthetic block of companion triggers. Even legacy
+        // Native initializes a derived companion before entering the base constructor.
+        val first = c.inits.firstOrNull() as? Block
+        val trigger = first?.takeIf { b -> b.stmts.isNotEmpty() && b.stmts.all { stmt ->
+            (((stmt as? ExprS)?.e as? CallE)?.callee as? NameE)?.n?.startsWith("\$init\$") == true
+        } }
+        if (trigger != null) genBlockBody(trigger, false)
         c.superClass?.let { s ->
             val bd = classDecls.getValue(s)
             val given = c.superArgs!!
@@ -1253,6 +1260,7 @@ class NativeBackend internal constructor(internal val prog: Program, internal va
         }
         for (f in c.fields) if (f.init == null) store(f.name, genArg(NameE(f.name, line = c.line)))
         for (x in c.inits) {
+            if (x === trigger) continue
             if (x is FieldD) {
                 val ft = ci.fields[ci.index(x.name)].second
                 // Like Kotlin/JVM and Kotlin/Native: an initializer that sets the default value is dropped (the
