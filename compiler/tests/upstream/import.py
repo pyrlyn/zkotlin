@@ -223,15 +223,32 @@ def selection(cache, blobs):
     return items, files
 
 
-def write_excludes(stage, blobs, files):
+def excludes(folder, blobs, files):
+    """The new lines of each exclude-<backend>.txt."""
+    generated = set().union(*files.values())
     for b in files:
-        path = stage / f"exclude-{b}.txt"
-        lines = path.read_text().partition(GENERATED)[0].splitlines()
-        generated = set().union(*files.values())
+        lines = Path(folder, f"exclude-{b}.txt").read_text().partition(GENERATED)[0].splitlines()
         header = [line for line in lines if not line.strip() or line.startswith("#") or
                   (line.endswith("/") and any(k.startswith(line) for k in blobs)) or
                   (line in blobs and line not in generated)]
-        path.write_text("\n".join(header + [GENERATED] + sorted(files[b])) + "\n")
+        yield b, header + [GENERATED] + sorted(files[b])
+
+
+def write_excludes(stage, blobs, files):
+    for b, lines in list(excludes(stage, blobs, files)):
+        (stage / f"exclude-{b}.txt").write_text("\n".join(lines) + "\n")
+
+
+def exclusion_changes(blobs, files):
+    """Named in the PR: a reviewer must not have to find a new exclusion in the diff."""
+    def entries(lines):
+        return {line for line in lines if line.strip() and not line.startswith("#")}
+    rows = ["Exclusion lists", ""]
+    for b, lines in excludes(HERE, blobs, files):
+        old, new = entries(Path(HERE, f"exclude-{b}.txt").read_text().splitlines()), entries(lines)
+        rows.append(f"- {b}: {len(new - old)} added, {len(old - new)} removed")
+        rows += [f"  - {what} `{e}`" for what, es in (("added", new - old), ("removed", old - new)) for e in sorted(es)]
+    return rows
 
 
 def source(path):
@@ -507,7 +524,8 @@ def main():
                      f"Compiler {os.environ.get('GITHUB_SHA', 'local build')}, Linux x64", "",
                      ", ".join(f"{k} {v}" for k, v in counts.items()), "", *rows, "",
                      "Native epoch comparison with the committed manifest", "",
-                     *[f"- {g} {len(entries)}" for g, entries in groups.items()]]
+                     *[f"- {g} {len(entries)}" for g, entries in groups.items()], "",
+                     *exclusion_changes(blobs, files)]
             Path(a.summary).write_text("\n".join(lines) + "\n")
         else:
             Path(a.summary).write_text(summary(old["commit"], commit, old["counts"], totals, groups))

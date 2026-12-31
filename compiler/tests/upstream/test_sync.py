@@ -192,6 +192,7 @@ class SyncTest(unittest.TestCase):
 
     def test_publish_matrix_without_running_fixtures(self):
         self.kt.write_bytes(b'fun box() = "OK"\n')
+        (self.root / "jvm.kt").write_text("// TARGET_BACKEND: JVM\nfun box() = \"OK\"")
         sha = self.commit()
         summary = self.base / "summary.md"
         for label, commit in (("before", self.sha), ("after", sha)):
@@ -199,11 +200,14 @@ class SyncTest(unittest.TestCase):
             for mode in R.MODES:
                 data = dict(compiler="test", commit=commit, binary="a" * 64, mode=mode,
                             leak=mode in (*R.GC, "arc"), tests={"box/box/first.kt": dict(status="PASS", detail="box")})
+                if label == "after":
+                    data["tests"]["box/box/jvm.kt"] = dict(status="SKIPPED_TARGET", detail="JVM")
                 (self.base / label / (mode + ".json")).write_text(json.dumps(data))
         with patch.dict(sync.os.environ, GITHUB_SHA="test"), patch.object(R, "run_many", side_effect=AssertionError):
             self.assertEqual(self.invoke(sha, "--from-results", str(self.base), "--summary", str(summary)), 0)
         self.assertIn("changed 1", summary.read_text())
         self.assertIn("| dotnet | after | 1 |", summary.read_text())
+        self.assertIn("Exclusion lists\n\n- jvm: 1 added, 0 removed\n  - added `" + I.SOURCES[0][0] + "/jvm.kt`\n", summary.read_text())
         self.assertIn("| arc | before | 1 |", (self.here / "report.md").read_text())
         self.assertEqual((self.here / "box/box/first.kt").read_bytes(), self.kt.read_bytes())
 
@@ -293,6 +297,19 @@ class SyncTest(unittest.TestCase):
                 sync.push()
                 self.assertEqual(real("git", "rev-parse", "origin/" + sync.BRANCH), updated)
                 self.assertEqual(writes.count(("pr", "create")), 1)
+                # The PR is merged with a merge commit and its branch is kept.
+                prs.clear()
+                real("git", "reset", "-q", "--hard", base)
+                real("git", "-c", "user.name=Test", "-c", "user.email=test@example.org", "merge", "-q", "--no-ff", "-m", "merge", updated)
+                merged = real("git", "rev-parse", "HEAD")
+                real("git", "push", "-q", "origin", "main")
+            with patch.dict(sync.os.environ, GITHUB_SHA=merged, GITHUB_REPOSITORY="org/test", GITHUB_RUN_ID="2"):
+                sync.push()
+                self.assertEqual(writes.count(("pr", "create")), 1)
+                (root / "manifest.json").write_text(json.dumps({"commit": "b" * 40}))
+                sync.push()
+                self.assertEqual(writes.count(("pr", "create")), 2)
+                self.assertEqual(real("git", "rev-parse", "origin/" + sync.BRANCH + "^"), merged)
 
     def test_language_features_are_scoped_to_one_compile(self):
         key = "ZKOTLIN_COMPANION_BLOCKS"

@@ -80,10 +80,14 @@ def push():
         if tip != remote[0]:
             raise ValueError("sync branch moved")
         base = output("git", "merge-base", main, tip)
-        if output("git", "diff", "--name-only", base, main, "--", ROOT):
-            raise ValueError("main changed the sync files, maintainer review needed")
-        log = output("git", "log", "--format=%ae%x09%s", f"{main}..{tip}")
-        commits = [line.split("\t", 1) for line in log.splitlines()]
+        if base == tip and not pr:
+            # The last PR was merged and its branch kept: start again from main, which is a fast-forward.
+            remote = []
+        elif output("git", "diff", "--name-only", base, main, "--", ROOT):
+            raise ValueError(f"main changed the sync files, maintainer review needed (delete {BRANCH} if its PR was squashed)")
+        else:
+            log = output("git", "log", "--format=%ae%x09%s", f"{main}..{tip}")
+            commits = [line.split("\t", 1) for line in log.splitlines()]
     previous = parent(main, remote[0] if remote else None, pr, commits)
     # Keep the existing branch's tree outside the generated paths. Never execute its files.
     if remote:
