@@ -4135,7 +4135,18 @@ class NativeBackend internal constructor(internal val prog: Program, internal va
             val saved = tenv; tenv = bound
             val sig = try {
                 val ps = f.params.map { resolve(it.type) }
-                FunSig(f.name, ps, f.ret?.let { resolveRet(it) } ?: if (f.exprBody != null) probeGenericRet(f, sym, ps, cls) else Ty.Unit, f.isSuspend)
+                // An unchecked null returned as an unbounded T must survive until a consumer
+                // requires a primitive. A primitive return ABI would unbox it inside the callee.
+                val ret = f.ret?.let { r ->
+                    val t = resolveRet(r)
+                    val cast = (f.exprBody ?: (f.body?.stmts?.lastOrNull() as? RetS)?.e) as? AsE
+                    if (cast?.e is NullL && cast.type.name == r.name && "${f.line}:${r.name}" in TypeParamBounds.unbounded &&
+                        t.llvm != "ptr" && boxName(t) != null) {
+                        if (!canBox(t)) throw NeedAny()
+                        Ty.NBox(t)
+                    } else t
+                } ?: if (f.exprBody != null) probeGenericRet(f, sym, ps, cls) else Ty.Unit
+                FunSig(f.name, ps, ret, f.isSuspend)
             } finally { tenv = saved }
             if (cls != null) instCls[sym] = cls
             Triple(f, bound, sig).also { instances[sym] = it; pending.add(sym) }
