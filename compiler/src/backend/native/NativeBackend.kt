@@ -125,6 +125,8 @@ class NativeBackend internal constructor(internal val prog: Program, internal va
         if (t.name.endsWith("?")) return resolve(TypeRef(t.name.dropLast(1), t.args, true))
         // Outside return positions a Unit type holds a value (`fun f(u: Unit)`, `Result<Unit>.value`).
         val r = resolve0(t).let { if ((it == Ty.Unit || it == Ty.UnitV) && !retPos) Ty.UnitV else if (it == Ty.UnitV) Ty.Unit else it }
+        // A nullable Unit uses the same pointer representation as a safe call returning Unit.
+        if (t.nullable && (r == Ty.Unit || r == Ty.UnitV)) return Ty.NBox(Ty.UnitV)
         // Inside generic instances `T?` stays `T` (substituted nullability is not tracked); AnyBox must exist.
         // A nullable type parameter bound to a primitive (`T?`, T = Int) is a boxed nullable primitive.
         if (t.nullable && t.args.isEmpty() && t.name in tenv && r !is Ty.NBox && r != Ty.Str && boxName(r) != null && "AnyBox${boxName(r)}" in classDecls) return Ty.NBox(r)
@@ -320,6 +322,7 @@ class NativeBackend internal constructor(internal val prog: Program, internal va
         if ((t is Ty.ListTy || t is Ty.MapTy) && jsonElements(v.t) != null) return coerce(jsonCollection(v)!!, t)
         // Into code that drops nullability (generic instances): a checked unbox, like `!!`.
         if (v.t is Ty.NBox && t !is Ty.NBox && t.llvm != "ptr" && t != Ty.Unit) return coerce(genNonNull(v), t)
+        if (t == Ty.NBox(Ty.UnitV) && (v.t == Ty.Unit || v.t == Ty.UnitV)) return Val("@rt_unit_sentinel", t)
         if (t is Ty.NBox && v.v != "null") {
             if (v.t is Ty.NBox) fail("type mismatch: expected $t, found ${v.t}")
             val p = coerce(v, t.inner)
