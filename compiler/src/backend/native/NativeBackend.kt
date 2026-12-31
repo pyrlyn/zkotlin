@@ -5160,7 +5160,10 @@ class NativeBackend internal constructor(internal val prog: Program, internal va
             }
             funDecls[n]?.let { f ->
                 if (f.typeParams.isNotEmpty()) return expected() ?: fail("reference to generic function $n is not supported")
-                return lam(f.params.map { it.type }) { xs -> CallE(NameE(n, line = line), emptyList(), xs, null, line = line) }
+                // A callable reference retains the declared Nothing result even though a
+                // standalone lambda whose body never completes normally defaults to Unit.
+                val result = sigs[n]?.ret?.takeIf { it == Ty.Nothing }
+                return lam(f.params.map { it.type }, result) { xs -> CallE(NameE(n, line = line), emptyList(), xs, null, line = line) }
             }
             classDecls[n]?.takeIf { it.typeParams.isEmpty() && it.enumEntries == null }?.let { c ->
                 return lam(c.ctorParams.map { it.type }) { xs -> CallE(NameE(n, line = line), emptyList(), xs, null, line = line) }
