@@ -89,7 +89,10 @@ class NativeBackend internal constructor(internal val prog: Program, internal va
      * The byte of a string at [p] as a Char. A byte above 127 is a part of a character and becomes 0xDC00 + byte, a lone surrogate that the
      * runtime writes back as that byte: text that is taken apart into chars and put together again stays the same.
      */
-    internal fun strChar(p: String): String = emitT("and i32 ${emitT("sext i8 ${emitT("load i8, ptr $p")} to i32")}, 56575")
+    internal fun strChar(p: String): String = byteChar(emitT("sext i8 ${emitT("load i8, ptr $p")} to i32"))
+
+    /** [strChar] of a byte that is already loaded and sign extended. */
+    private fun byteChar(b: String): String = emitT("and i32 $b, 56575")
 
     /** `c.code`: the byte itself for a byte of a character ([strChar]). A constant stands for the character that is written. */
     internal fun charCode(c: Val): Val {
@@ -2050,10 +2053,7 @@ class NativeBackend internal constructor(internal val prog: Program, internal va
                 startBlock(next)
             }
             val e = if (arr != null) emitT("load ${elemT.llvm}, ptr ${emitT("getelementptr ${elemT.llvm}, ptr $data, i64 $i")}${tbElem(elemT.llvm)}")
-            else if (coll.t == Ty.SB) {
-                val text = sbText(coll)
-                strChar(emitT("getelementptr i8, ptr ${text.v}, i64 $i")).also { releaseIfOwned(text) }
-            }
+            else if (coll.t == Ty.SB) byteChar(emitT("call i32 @rt_sb_byte(ptr ${coll.v}, i64 $i)"))
             else if (coll.t == Ty.Str) strChar(emitT("getelementptr i8, ptr ${coll.v}, i64 $i"))
             else {
                 val slot = emitT("call i64 @rt_list_get(ptr ${coll.v}, i64 $i)")

@@ -353,6 +353,8 @@ void rt_str_release(char *p) {
     if (--*h == 0) { LK(LK_STR, -1); free(h); }
 }
 int64_t rt_sb_len(SB *s) { return (int64_t)s->len; }
+/* Sign extended, like the load of a string's byte. The caller has checked `i`: a loop must not copy the text to read a character. */
+int32_t rt_sb_byte(SB *s, int64_t i) { return (signed char)s->buf[i]; }
 /* StringBuilder.setLength: truncates, or pads with '\0' (Kotlin pads with \u0000). */
 void rt_sb_set_length(SB *s, int64_t n) {
 #ifdef RT_JS
