@@ -191,6 +191,10 @@ internal fun NativeBackend.genAs(cast: AsE): Val {
         val array = if (e.safe || e.type.nullable) v else genNonNull(v)
         return coerce(array, target)
     }
+    if (e.type.name == "Array" && v.t is Ty.ListTy && target is Ty.ListTy && v.t.elem == Ty.NBox(target.elem)) {
+        val array = if (e.safe || e.type.nullable) v else genNonNull(v)
+        return Val(array.v, Ty.ListTy(v.t.elem, unboxReads = true), array.owned)
+    }
     // `xs as Array<Any?>` with `xs: Array<Int>` (an unchecked erasing cast that Kotlin code relies on): list
     // elements are stored in their own representation (an Int unboxed, an Any? boxed), so the list cannot be
     // reinterpreted and the runtime check would always fail. Other list casts keep that check, which only fails

@@ -1618,7 +1618,12 @@ class NativeBackend internal constructor(internal val prog: Program, internal va
                 })
                 if (v0.t == Ty.Nothing) return
                 // `val r = unitCall()`: a Unit local holds the `Unit$V` value.
-                val t = (s.type?.let { resolve(it) } ?: v0.t).let { if (it == Ty.Unit) Ty.UnitV else it }
+                val declared = s.type?.let { resolve(it) } ?: v0.t
+                val t = when {
+                    declared == Ty.Unit -> Ty.UnitV
+                    declared is Ty.ListTy && v0.t is Ty.ListTy && v0.t.unboxReads && v0.t.elem == Ty.NBox(declared.elem) -> v0.t
+                    else -> declared
+                }
                 var v = coerce(v0, t)
                 if (t.isRef) v = consume(v)
                 val l = declare(s.name, t, s.isVar, true)
@@ -2002,7 +2007,8 @@ class NativeBackend internal constructor(internal val prog: Program, internal va
             val coll = genExpr(it).let { c -> if (c.t == Ty.SB) consume(c) else c }
             if (progKind(coll.t) != null) { iterProg(coll, s); scopes.removeAt(scopes.size - 1); return }
             if (coll.t is Ty.MapTy) { mapFor(coll, coll.t, s, lc, lb, ls, le); scopes.removeAt(scopes.size - 1); return }
-            val elemT = when (val ct = coll.t) { is Ty.Arr -> ct.elem; Ty.Str, Ty.SB -> Ty.Char; is Ty.ListTy -> ct.elem; else -> fail("cannot iterate over ${coll.t}") }
+            val view = (coll.t as? Ty.ListTy)?.takeIf { it.unboxReads }?.elem as? Ty.NBox
+            val elemT = when (val ct = coll.t) { is Ty.Arr -> ct.elem; Ty.Str, Ty.SB -> Ty.Char; is Ty.ListTy -> view?.inner ?: ct.elem; else -> fail("cannot iterate over ${coll.t}") }
             val arr = coll.t as? Ty.Arr
             // An owned collection (`for (x in listOf(1))`) is also held by the loop's scope: a return or throw out
             // of the body releases it (kt66017); the normal exit releases it below.
@@ -2044,7 +2050,10 @@ class NativeBackend internal constructor(internal val prog: Program, internal va
                 strChar(emitT("getelementptr i8, ptr ${text.v}, i64 $i")).also { releaseIfOwned(text) }
             }
             else if (coll.t == Ty.Str) strChar(emitT("getelementptr i8, ptr ${coll.v}, i64 $i"))
-            else fromSlot(emitT("call i64 @rt_list_get(ptr ${coll.v}, i64 $i)"), elemT)
+            else {
+                val slot = emitT("call i64 @rt_list_get(ptr ${coll.v}, i64 $i)")
+                if (view == null) fromSlot(slot, elemT) else genNonNull(Val(fromSlot(slot, view), view)).v
+            }
             emit("store ${elemT.llvm} $e, ptr ${v.slot}")
             pushLoop(Triple(ls, le, scopes.size))
             genBlockBody(s.body, false)
@@ -2176,7 +2185,11 @@ class NativeBackend internal constructor(internal val prog: Program, internal va
                     is Ty.Arr -> Val(emitT("load ${rt.elem.llvm}, ptr ${elemPtr(r, i)}${tbElem(rt.elem.llvm)}"), rt.elem)
                     is Ty.MapTy -> mapGet(r, rt, mapKey(i0, rt), e === nonNullGet).also { releaseIfOwned(i0) }
                     Ty.Str -> { strIndex(r, i); Val(strChar(emitT("getelementptr i8, ptr ${r.v}, i64 ${i.v}")), Ty.Char) }
-                    is Ty.ListTy -> { listIdx(r, i); Val(fromSlot(emitT("call i64 @rt_list_get(ptr ${r.v}, i64 ${i.v})"), rt.elem), rt.elem) }
+                    is Ty.ListTy -> {
+                        listIdx(r, i)
+                        val item = Val(fromSlot(emitT("call i64 @rt_list_get(ptr ${r.v}, i64 ${i.v})"), rt.elem), rt.elem)
+                        if (rt.unboxReads) withPendingTemp(r) { genNonNull(item) } else item
+                    }
                     Ty.Args -> indexArgv(i)
                     else -> fail("cannot index ${r.t}")
                 }
