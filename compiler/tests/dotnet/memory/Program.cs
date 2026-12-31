@@ -212,6 +212,8 @@ m.BuilderString(builder, literal);
 m.BuilderInt(builder, -42);
 m.BuilderBool(builder, 1);
 Check(m.BuilderLength(builder) == 14, "builder byte length");
+Check(m.BuilderByte(builder, 0) == m.ReadI8(literal) && m.BuilderByte(builder, 13) == 'e', "builder byte read");
+Throws<IndexOutOfRangeException>(() => m.BuilderByte(builder, 14), "builder byte bound");
 m.BuilderSetLength(builder, 1);
 m.BuilderSetLength(builder, 4);
 long padded = m.BuilderToString(builder);

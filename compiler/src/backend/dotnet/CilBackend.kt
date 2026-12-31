@@ -903,6 +903,7 @@ class CilBackend(private val ir: String, private val exports: Set<String>? = nul
                 "rt_sb_bool" -> runtime(i, "memsbbool", VoidT, PtrT, IntT(1))
                 "rt_sb_char" -> runtime(i, "memsbchar", VoidT, PtrT, IntT(32))
                 "rt_sb_len" -> runtime(i, "memsblen", IntT(64), PtrT)
+                "rt_sb_byte" -> runtime(i, "memsbbyte", IntT(32), PtrT, IntT(64))
                 "rt_sb_set_length" -> runtime(i, "memsbsetlen", VoidT, PtrT, IntT(64))
                 "rt_sb_tostring" -> runtime(i, "memsbtostr", PtrT, PtrT)
                 "rt_sb_done" -> runtime(i, "memsbdone", PtrT, PtrT)
