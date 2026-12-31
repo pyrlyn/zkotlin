@@ -175,6 +175,13 @@ internal fun NativeBackend.genAs(cast: AsE): Val {
     // Instances of one generic class with different type arguments are distinct monomorphized classes.
     if (v.t is Ty.Cls && target is Ty.Cls && v.t != target && '$' in v.t.name && v.t.name.substringBefore('$') == target.name.substringBefore('$'))
         fail("unchecked cast between instances of generic class ${e.type.name} is not supported")
+    // Widening an object array preserves its pointer slots and its identity. The
+    // runtime check for a concrete class cannot inspect the list backing an Array.
+    if (e.type.name == "Array" && v.t is Ty.ListTy && target is Ty.ListTy &&
+        v.t.elem is Ty.Cls && statically(v.t.elem, target.elem)) {
+        val array = if (e.safe || e.type.nullable) v else genNonNull(v)
+        return coerce(array, target)
+    }
     // `xs as Array<Any?>` with `xs: Array<Int>` (an unchecked erasing cast that Kotlin code relies on): list
     // elements are stored in their own representation (an Int unboxed, an Any? boxed), so the list cannot be
     // reinterpreted and the runtime check would always fail. Other list casts keep that check, which only fails
