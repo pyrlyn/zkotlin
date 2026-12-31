@@ -877,6 +877,8 @@ class Parser(toks: List<Tok>) {
                 }
                 tk.k == K.ID && tk.s == "data" && t[p + 1].k == K.ID && t[p + 1].s == "class" -> { p++; classes.add(dataClass(classDecl())) }
                 tk.k == K.ID && tk.s in setOf("private", "internal", "public", "inline", "data", "operator", "infix", "tailrec", "const", "open", "final", "abstract", "sealed", "suspend") -> {
+                    if (tk.s == "const" && isIdTok(t[p + 1], "val") && t[p + 2].k == K.ID)
+                        ConstFields.names.add(t[p + 2].s)
                     publicDecl = visible && tk.s != "private" && tk.s != "internal"
                     p++
                 }

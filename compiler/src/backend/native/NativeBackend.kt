@@ -1039,6 +1039,12 @@ class NativeBackend internal constructor(internal val prog: Program, internal va
             val t = g.type?.let { resolve(it) } ?: v0.t
             if (t == Ty.Unit || t == Ty.Args) fail("cannot store $t in top-level property '${g.name}'")
             var v = coerce(v0, t)
+            // Constants have canonical NaN bits even after negation. Keep the raw
+            // bits of ordinary floating point expressions, including signed zero.
+            if (t.isFp && g.name in ConstFields.names) {
+                val nan = emitT("fcmp uno ${t.llvm} ${v.v}, ${v.v}")
+                v = Val(emitT("select i1 $nan, ${t.llvm} 0x7FF8000000000000, ${t.llvm} ${v.v}"), t)
+            }
             if (t.isRef) v = consume(v)
             val slot = "@g.${g.name}"
             globals.append("$slot = internal global ${t.llvm} zeroinitializer\n")
