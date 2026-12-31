@@ -34,6 +34,7 @@ private fun hexDigit(c: Char) = c in "0123456789abcdefABCDEF"
 class Lexer(private val src: String, private var line: Int = 1) {
     private var i = 0
     private val out = ArrayList<Tok>()
+    private val jsFunSites = ArrayList<Int>()
 
     fun lex(): List<Tok> {
         while (i < src.length) {
@@ -76,6 +77,14 @@ class Lexer(private val src: String, private var line: Int = 1) {
                 }
             }
         }
+        // Dropping @JsFun from an external function would bind a JS expression to a C symbol.
+        // Look at tokens so comments, newlines and the annotation argument cannot affect the check.
+        for (site in jsFunSites) {
+            var j = site
+            while (j < out.size && (out[j].k == K.NL || out[j].s in setOf("public", "private", "internal", "inline"))) j++
+            if (j < out.size && out[j].k == K.ID && out[j].s == "external")
+                throw CompileError("line ${out[j].line}: @JsFun external functions require unsupported JavaScript interop")
+        }
         out.add(Tok(K.EOF, "<eof>", line))
         return out
     }
@@ -98,7 +107,10 @@ class Lexer(private val src: String, private var line: Int = 1) {
         i++
         if (src[i] == '[') { skipBalanced('[', ']'); return }
         fun name() { while (i < src.length && (src[i].isLetterOrDigit() || src[i] == '_' || src[i] == '.')) i++ }
+        val start = i
         name()
+        if (src.substring(start, i) in setOf("JsFun", "kotlin.js.JsFun", "kotlin.wasm.JsFun"))
+            jsFunSites.add(out.size)
         if (i < src.length && src[i] == ':' && (i + 1 < src.length && src[i + 1] != ':')) {
             i++
             if (i < src.length && src[i] == '[') { skipBalanced('[', ']'); return }
