@@ -365,6 +365,8 @@ private fun rewriteStatics(p: Program): Program {
             x is MemberE && x.recv is NameE && comps[x.recv.n]?.second?.contains(x.n) == true ->
                 if (comps.getValue(x.recv.n).first == "${x.recv.n}$${x.n}") NameE(comps.getValue(x.recv.n).first)
                 else MemberE(NameE(comps.getValue(x.recv.n).first), x.n, x.safe)
+            x is MemberE && x.recv is NameE && comps["${x.recv.n}\$extensions"]?.second?.contains(x.n) == true ->
+                MemberE(NameE(comps.getValue("${x.recv.n}\$extensions").first), x.n, x.safe)
             else -> null
         }?.also { it.line = x.line }
     }
@@ -390,7 +392,11 @@ private fun rewriteStatics(p: Program): Program {
         }
         val mine = c.fields.map { it.name }.toSet() + c.methods.map { it.name } + c.ctorParams.map { it.name }
         // Inside a companion object, `C.x` is its own member: use `this` (the global is not assigned during its init).
-        if (comps.values.any { it.first == c.name }) return@map ScopedNames { x ->
+        val owner = comps.entries.firstOrNull { it.value.first == c.name }?.key
+        val extended = owner?.takeIf { it.endsWith("\$extensions") }?.let { comps[it.removeSuffix("\$extensions")] }
+        if (owner != null) return@map ScopedNames { x ->
+            if (x is NameE && x.n !in mine && extended != null && x.n in extended.second)
+                return@ScopedNames MemberE(NameE(extended.first), x.n, false, line = x.line)
             ofEnum(x) ?: global(x)?.let { g -> if (g is MemberE && g.recv is NameE && g.recv.n == c.name) MemberE(NameE("this", line = x.line), g.n, g.safe, line = x.line) else g }
         }.cls(c, c.name, keepTypeParams = true)
         if (enumOf == null && supers.none { it.name in comps }) return@map sub.cls(c, c.name, keepTypeParams = true)
