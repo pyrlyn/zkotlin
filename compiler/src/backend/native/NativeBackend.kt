@@ -1014,11 +1014,22 @@ class NativeBackend internal constructor(internal val prog: Program, internal va
     /** Top-level properties: module globals, initialized in declaration order by @k.init.globals before main. */
     internal val globalVars = HashMap<String, Local>()
     internal val seenGlobals = HashSet<String>()
+    private fun statelessClosure(c: ClassInfo) =
+        c.fields.isEmpty() && c.name in compilationContext.lambdaBlocks
+
     internal fun genGlobals() {
         owner = null; tryStack.clear()
         allocas = StringBuilder(); body = StringBuilder(); tmpN = 0; refVals.clear(); lblN = 0; cur = "entry"; term = false
         scopes.clear(); retTy = Ty.Unit
         scopes.add(Scope())
+        // One instance per capture-free lambda class, initialized before any user
+        // global can take a reference. Capturing closures still allocate per call.
+        val singletons = classes.values.filter(::statelessClosure)
+        for (c in singletons) {
+            globals.append("@closure.${c.name} = internal global ptr null\n")
+            val instance = genNamedCall(c.name, CallE(NameE(c.name), emptyList(), emptyList(), null))
+            emit("store ptr ${instance.v}, ptr @closure.${c.name}")
+        }
         for (g in prog.globals) {
             line = g.line
             if (!seenGlobals.add(g.name)) fail("duplicate top-level property '${g.name}'")
@@ -1045,6 +1056,10 @@ class NativeBackend internal constructor(internal val prog: Program, internal va
         for (g in prog.globals.reversed()) {
             val l = globalVars.getValue(g.name)
             releaseFn(l.t)?.let { fn -> funcs.append("  %g$k = load ptr, ptr ${l.slot}\n  store ptr null, ptr ${l.slot}\n  call void $fn(ptr %g$k)\n"); k++ }
+        }
+        for (c in singletons) {
+            funcs.append("  %g$k = load ptr, ptr @closure.${c.name}\n  call void @rt_release_dyn(ptr %g$k)\n")
+            k++
         }
         funcs.append("  ret void\n}\n\n")
     }
@@ -4928,7 +4943,8 @@ class NativeBackend internal constructor(internal val prog: Program, internal va
         if (n in Overloads.map && lookup(n) == null) {
             val c = Overloads.map.getValue(n).filter { o -> o.params.size == s.params.size && o.params.withIndex().all { (i, q) -> (try { resolve(q.type) } catch (x: CompileError) { null }) == s.params[i] } }
             n = c.singleOrNull()?.name ?: fail("cannot choose an overload of ::$n for ${t}")
-            val le = RefLambdas.map.getOrPut(a to s.params.toString()) {
+            // References to the same resolved overload share their stateless closure class.
+            val le = compilationContext.overloadReferences.getOrPut(n to t.toString()) {
                 val names = s.params.indices.map { "rp\$$it" }
                 val call = CallE(NameE(n, line = line), emptyList(), names.map { NameE(it, line = line) }, null, line = line)
                 LambdaE(Block(listOf(ExprS(call, line = line)), names, s.params.map { tyRef(it) }), line = line)
@@ -5458,6 +5474,8 @@ class NativeBackend internal constructor(internal val prog: Program, internal va
             if (!degraded) missing.getOrPut(name) { NeedClass(cd) }
             return Val("null", fnT, false)
         }
+        if (caps.isEmpty() && statelessClosure(classes.getValue(name)))
+            return Val(emitT("load ptr, ptr @closure.$name"), fnT)
         val v = genNamedCall(name, CallE(NameE(name), emptyList(), caps.map { (n, _) -> NameE(if (n == "\$outer") "\$self" else if (n == "\$recv" || n == "\$thisCap") "this" else n, line = line) }, null))
         return Val(v.v, fnT, v.owned)
     }
