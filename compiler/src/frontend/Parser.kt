@@ -946,7 +946,8 @@ class Parser(toks: List<Tok>) {
                 if (!visited.add(n)) return
                 val c = direct[n]
                 if (c != null) c.supers.forEach(::visit) else ifaceSupers[n].orEmpty().forEach(::visit)
-                if (c != null || n in defaults) companionOf[n]?.first?.let { result.add(it) }
+                // The companion of an enum class reads its entries, and the class of an entry is one of them.
+                if (c?.enumEntries == null && (c != null || n in defaults)) companionOf[n]?.first?.let { result.add(it) }
             }
             direct[name]?.supers?.forEach(::visit)
             return result
