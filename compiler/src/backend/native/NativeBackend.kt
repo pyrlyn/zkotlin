@@ -2034,12 +2034,10 @@ class NativeBackend internal constructor(internal val prog: Program, internal va
                         val savedIv = incViaExt; incViaExt = custom
                         val nv = (if (custom) CallE(MemberE(x, mname, false, line = e.line), emptyList(), emptyList(), null)
                             else BinE(if (op == "++") BinOp.PLUS else BinOp.MINUS, x, IntL(1, false), line = e.line).let { b -> if (w16) CallE(MemberE(b, "toShort", false, line = e.line), emptyList(), emptyList(), null) else b }).also { it.line = e.line }
-                        // `++a[i, j]` yields the value passed to `set`; calling `get` again would repeat its side effects.
-                        if (pre && multiIndexGet(tg)) try { withTemps(listOf(genExpr(nv))) { (y) -> assign(tg, y); genExpr(y) } } finally { incViaExt = savedIv }
-                        else {
-                            try { assign(tg, nv) } finally { incViaExt = savedIv }
-                            genExpr(if (pre) tg else x)
-                        }
+                        // onceRecv has already saved the receiver and indices. A prefix expression
+                        // reads back the stored value even if the setter transformed it.
+                        try { assign(tg, nv) } finally { incViaExt = savedIv }
+                        genExpr(if (pre) tg else x)
                     }
                 }
             }
