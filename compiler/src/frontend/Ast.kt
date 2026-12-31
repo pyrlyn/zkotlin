@@ -13,6 +13,8 @@ const val GETTER_TYPE = "\$GetterType"
 sealed interface StrPart
 class StrText(val s: String) : StrPart
 sealed class E(line: Int) : StrPart {
+    /** Parentheses terminate a safe-call chain before the next operator. */
+    var groupedSafe = false
     var line = line
     /** Reads the `this` around a lambda from the lambda's class: a lambda with receiver inside it means its own `this` instead. */
     var outerThis = false

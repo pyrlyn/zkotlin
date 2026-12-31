@@ -820,7 +820,9 @@ class Parser(toks: List<Tok>) {
             val cd = if (ci >= 0) classes[ci] else null
             // The operators of `Flow` are many: as functions, only those a program calls are compiled.
             val asMethod: FunD? = when {
-                cd == null || library && cd.name == "Flow" || f.ret?.let { nests(it, cd.name, recv.args.map { a -> a.name }) } == true -> null
+                // A member hides an extension on T for ordinary calls, but cannot
+                // handle a nullable receiver after a parenthesized safe call.
+                cd == null || recv.nullable && hidden(cd.name, f) || library && cd.name == "Flow" || f.ret?.let { nests(it, cd.name, recv.args.map { a -> a.name }) } == true -> null
                 cd.typeParams.isEmpty() && recv.args.isEmpty() -> FunD(f.name, f.params, f.ret, f.body, f.exprBody, f.line, f.typeParams, isSuspend = f.isSuspend)
                 cd.typeParams.size == recv.args.size && recv.args.all { it.name in f.typeParams && it.args.isEmpty() } && recv.args.map { it.name }.toSet().size == recv.args.size -> {
                     val m = recv.args.mapIndexed { i, a -> a.name to TypeRef(cd.typeParams[i], emptyList(), false) }.toMap()
@@ -3649,7 +3651,12 @@ class Parser(toks: List<Tok>) {
                     ?: NameE(tk.s)
                 }
             }
-            K.OP -> if (tk.s == "{") { p--; LambdaE(block(lambda = true)) } else if (tk.s == "(") { val x = nested(1) { expr() }; expectOp(")"); x }
+            K.OP -> if (tk.s == "{") { p--; LambdaE(block(lambda = true)) } else if (tk.s == "(") {
+                val x = nested(1) { expr() }
+                expectOp(")")
+                if (x is MemberE && x.safe || x is IndexE && x.recv is MemberE && x.recv.safe) x.groupedSafe = true
+                x
+            }
                 else if (tk.s == "[") {
                     // Collection literal `[a, b]`: typed from its expected type by [collLiterals].
                     val items = nested(1) { val l = ArrayList<E>(); skipNL0(); while (!isOp("]")) { l.add(expr()); if (isOp(",")) { next(); skipNL0() } else break }; l }
