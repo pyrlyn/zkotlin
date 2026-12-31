@@ -1462,7 +1462,16 @@ class Parser(toks: List<Tok>) {
             val c = classes[i]
             val fields = c.fields.map { FieldD(it.name, it.type, it.isVar, it.init?.let { e -> sub.e(e) }, it.lateinit, it.modifier) }
             val inits = c.inits.map { if (it is FieldD) fields.first { f -> f.name == it.name } else sub.block(it as Block) }
-            classes[i] = ClassD(c.name, fields, c.supers, c.methods.map { keepRecv(sub.fn(it), it) }, c.line, c.ctorParams, inits, c.superArgs?.map { sub.e(it) }, c.typeParams,
+            // A companion may invoke its own superclass constructor before its fields have been initialized.
+            val params = c.ctorParams.map { p ->
+                val value = p.default?.let { d ->
+                    if (d is NameE && c.ctorParams.none { it.name == d.n })
+                        constVals["${c.name}.${d.n}"] ?: d
+                    else sub.e(d)
+                }
+                Param(p.name, p.type, value, p.vararg, p.ctx)
+            }
+            classes[i] = ClassD(c.name, fields, c.supers, c.methods.map { keepRecv(sub.fn(it), it) }, c.line, params, inits, c.superArgs?.map { sub.e(it) }, c.typeParams,
                 c.enumEntries?.map { (n, a) -> n to a.map { sub.e(it) } }, c.isValue, c.superTypeArgs)
         }
     }
