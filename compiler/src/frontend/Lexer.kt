@@ -175,7 +175,18 @@ class Lexer(private val src: String, private var line: Int = 1) {
             val text = src.substring(st, i).replace("_", "")
             val f = i < src.length && (src[i] == 'f' || src[i] == 'F'); if (f) i++
             val dbl = try {
-                if (f) text.toFloat().toDouble() else text.toDouble()
+                // Kotlin/Native can wrap a very long decimal exponent while parsing.
+                // Beyond the mantissa length plus 400, even a Double must underflow
+                // or overflow (unless its mantissa is zero).
+                val mark = text.indexOf('e', ignoreCase = true)
+                val normalized = if (mark < 0) text else {
+                    val exponent = text.substring(mark + 1)
+                    val limit = mark.toLong() + 400
+                    val bounded = exponent.toLongOrNull()?.coerceIn(-limit, limit)
+                        ?: if (exponent.startsWith('-')) -limit else limit
+                    text.substring(0, mark + 1) + bounded
+                }
+                if (f) normalized.toFloat().toDouble() else normalized.toDouble()
             } catch (_: NumberFormatException) {
                 throw CompileError("line $line: bad floating-point literal: $text")
             }
