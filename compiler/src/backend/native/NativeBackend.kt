@@ -2602,8 +2602,14 @@ class NativeBackend internal constructor(internal val prog: Program, internal va
             for (ce0 in conds) {
                 val ce = unguarded(ce0)
                 // After `!is Float ->` / `!is Double ->`, an `Any` subject is smart-cast: compare a literal with IEEE `==`.
-                val fpCast = if (subj != null && isAny(subj.t) && ce is DblL) e.branches.take(bi).any { b -> b.conds?.singleOrNull()?.let { it is IsE && it.neg && isSubjCond(it) && it.type.name == (if (ce.f32) "Float" else "Double") && !it.type.nullable } == true } else false
-                val x = if (fpCast) compare(BinOp.EQ, unbox(Val(subj!!.v, subj.t, false), if ((ce as DblL).f32) Ty.F32 else Ty.F64), genExpr(ce)).v
+                // The preceding test determines the representation to unbox. The literal
+                // can have a different width, in which case compare promotes the operands.
+                val fpCast = if (subj != null && isAny(subj.t) && ce is DblL) e.branches.take(bi).firstNotNullOfOrNull { b ->
+                    val test = b.conds?.singleOrNull() as? IsE
+                    if (test == null || !test.neg || !isSubjCond(test) || test.type.nullable) null
+                    else when (test.type.name) { "Float" -> Ty.F32; "Double" -> Ty.F64; else -> null }
+                } else null
+                val x = if (fpCast != null) compare(BinOp.EQ, unbox(Val(subj!!.v, subj.t, false), fpCast), genExpr(ce)).v
                 else if (ce !== ce0 && ce is BoolL) "true"
                 else if (subj != null && !isSubjCond(ce)) compare(BinOp.EQ, Val(subj.v, subj.t, false), genExpr(ce)).v else coerce(genExpr(ce), Ty.I1).v
                 c = if (c == null) x else emitT("or i1 $c, $x")
