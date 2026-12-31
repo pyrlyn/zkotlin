@@ -84,7 +84,9 @@ The [workflow source](../../../ci/cue/upstream.cue) schedules a daily check at
 read-only Linux x64 jobs for both revisions of each mode. The publisher rebuilds
 from official blobs and validates matching verdict maps. Only the push step has
 the PR token in its environment. It fast-forwards a dedicated bot branch or
-refuses unrelated work. The PR links the run's full per-test artifacts.
+refuses unrelated work. After a merge commit the next change starts again from main.
+After a squash or rebase merge delete the `sync/kotlin-tests` branch first. The PR
+links the run's full per-test artifacts.
 Other host acceptance remains in the compiler workflow.
 
 See [the compatibility record](../../../docs/upstream-compatibility.md),

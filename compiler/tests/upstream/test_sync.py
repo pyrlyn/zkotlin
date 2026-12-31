@@ -293,6 +293,19 @@ class SyncTest(unittest.TestCase):
                 sync.push()
                 self.assertEqual(real("git", "rev-parse", "origin/" + sync.BRANCH), updated)
                 self.assertEqual(writes.count(("pr", "create")), 1)
+                # The PR is merged with a merge commit and its branch is kept.
+                prs.clear()
+                real("git", "reset", "-q", "--hard", base)
+                real("git", "-c", "user.name=Test", "-c", "user.email=test@example.org", "merge", "-q", "--no-ff", "-m", "merge", updated)
+                merged = real("git", "rev-parse", "HEAD")
+                real("git", "push", "-q", "origin", "main")
+            with patch.dict(sync.os.environ, GITHUB_SHA=merged, GITHUB_REPOSITORY="org/test", GITHUB_RUN_ID="2"):
+                sync.push()
+                self.assertEqual(writes.count(("pr", "create")), 1)
+                (root / "manifest.json").write_text(json.dumps({"commit": "b" * 40}))
+                sync.push()
+                self.assertEqual(writes.count(("pr", "create")), 2)
+                self.assertEqual(real("git", "rev-parse", "origin/" + sync.BRANCH + "^"), merged)
 
     def test_language_features_are_scoped_to_one_compile(self):
         key = "ZKOTLIN_COMPANION_BLOCKS"
