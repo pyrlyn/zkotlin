@@ -2866,7 +2866,7 @@ class NativeBackend internal constructor(internal val prog: Program, internal va
     }
 
     /** `==` / `!=` with a nullable primitive side: null-aware, IEEE/numeric comparison of the values. */
-    internal fun nboxEq(op: BinOp, a: Val, b: Val): Val {
+    internal fun nboxEq(op: BinOp, a: Val, b: Val, boxedFp: Boolean = false): Val {
         val from = cur
         val lc = label("neq.chk"); val lv = label("neq.val"); val le = label("neq.end")
         val an = if (a.t is Ty.NBox) emitT("icmp eq ptr ${a.v}, null") else "false"
@@ -2877,7 +2877,8 @@ class NativeBackend internal constructor(internal val prog: Program, internal va
         startBlock(lv)
         val x = if (a.t is Ty.NBox) unbox(Val(a.v, a.t, false), a.t.inner) else a
         val y = if (b.t is Ty.NBox) unbox(Val(b.v, b.t, false), b.t.inner) else b
-        val c = coerce(compare(BinOp.EQ, Val(x.v, x.t, false), Val(y.v, y.t, false)), Ty.I1).v
+        val c = if (boxedFp) emitT("icmp eq i64 ${doubleBits(x)}, ${doubleBits(y)}")
+            else coerce(compare(BinOp.EQ, Val(x.v, x.t, false), Val(y.v, y.t, false)), Ty.I1).v
         val vEnd = cur
         br(le)
         startBlock(le)
@@ -5727,6 +5728,9 @@ class NativeBackend internal constructor(internal val prog: Program, internal va
         // `Double? == Int?` after nullable smart casts: null handling plus numeric promotion is not modelled yet.
         if ((e.op == BinOp.EQ || e.op == BinOp.NE) && a.t != b.t && a.t.isNum && b.t.isNum && (nullableAlias(e.l) || nullableAlias(e.r)))
             fail("equality of smart-cast nullable ${a.t} and ${b.t} is not supported")
+        // Preserve generic equals semantics through the null checks as well as for scalar operands.
+        if (nullableEq && a.t == b.t && a.t is Ty.NBox && a.t.inner.isFp && comparesAsObjects(e))
+            return nboxEq(e.op, a, b, boxedFp = true)
         if (a.t.isFp && b.t.isFp && comparesAsObjects(e)) {
             val key = if (e.op == BinOp.EQ || e.op == BinOp.NE) ::doubleBits else ::doubleOrder
             return compare(e.op, Val(key(a), Ty.I64), Val(key(b), Ty.I64))
