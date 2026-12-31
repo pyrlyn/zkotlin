@@ -49,7 +49,12 @@ object Uses {
                 expr(e.l, straight, false, out)
                 expr(e.r, straight && e.op != BinOp.AND && e.op != BinOp.OR && e.op != BinOp.ELVIS, false, out)
             }
-            is UnE -> expr(e.e, straight, false, out)
+            is UnE -> {
+                // A capturing local function is a closure variable. In ::f its name lives in ref,
+                // so a preceding direct call must not be treated as the last use of the closure.
+                if (e.op == UnOp.REF && e.e is NullL) out.add(Use(NameE(e.ref!!, line = e.line), false))
+                else expr(e.e, straight, false, out)
+            }
             is NamedE -> expr(e.e, straight, pos, out)
             is IsE -> expr(e.e, straight, false, out)
             is AsE -> expr(e.e, straight, pos, out)
