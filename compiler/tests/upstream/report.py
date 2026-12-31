@@ -15,16 +15,14 @@ for k, v in collections.Counter(v.get("category") for v in t.values() if v["stat
 L += ["", "## N/A reasons\n", "| reason | tests |", "|---|---|"]
 for k, v in collections.Counter(v["detail"] for v in t.values() if v["status"] == "N/A").most_common():
     L.append(f"| {k} | {v} |")
-L += ["", "Scope: Native target only. Excluded by path (not copied, not counted): "
-      f"JVM-only {m.get('excluded_jvm_only', 0)}, JS-only {m.get('excluded_js_only', 0)}, "
-      f"Wasm-only {m.get('excluded_wasm_only', 0)} tests.\n",
-      "Targets: only `--target=native` exists. Any remaining test whose `TARGET_BACKEND` excludes NATIVE is "
-      "reported as SKIPPED_TARGET (the exclude lists should keep this at 0).\n",
-      "All kept tests are byte-for-byte copies of upstream; no test is adapted or patched.\n",
-      "Mechanism: per-backend path lists in our harness: `exclude-jvm.txt`, `exclude-js.txt`, `exclude-wasm.txt` "
-      "(directories ending in `/` or single files, relative to the upstream repo; a future backend of that kind would not apply its own list). "
-      "Test files are never edited. Tests that ZKotlin compiler's harness cannot run as-is (directives such as "
-      "`IGNORE_BACKEND: NATIVE`, multi-file/module, reflection, coroutines) are still counted, as N/A, by `run.py`.\n"]
+L += ["", "This manifest records native epoch results. The daily workflow reports the other modes separately.",
+      "The historical manifest omitted backend-specific paths. New inventories include their Git blob IDs.",
+      "The checked-in fixtures are verbatim copies of native passes. See [the harness](README.md).\n"]
+if "matrix" in m:
+    matrix = m["matrix"]
+    L += ["", "## Matched Linux x64 matrix", "",
+          f"Before `{matrix['previous']}`, after `{m['commit']}`, compiler `{matrix['compiler']}`.", "",
+          *matrix["rows"]]
 L += ["", "## Bugs (MISCOMPILE / COMPILER_CRASH)\n", "Minimal repros in `bugs/`:\n"]
 for f in sorted(os.listdir(os.path.join(HERE, "bugs"))):
     first = open(os.path.join(HERE, "bugs", f)).readline().strip("/ \n")
@@ -32,5 +30,5 @@ for f in sorted(os.listdir(os.path.join(HERE, "bugs"))):
 L += ["", "Affected upstream tests:\n"]
 for k, v in sorted(t.items()):
     if v["status"] in ("MISCOMPILE", "COMPILER_CRASH"):
-        L.append(f"- {v['status']} `{k}` — {v['detail'].splitlines()[0][:120]}")
+        L.append(f"- {v['status']} `{k}` — {(v['detail'].splitlines() or [''])[0][:120]}")
 open(os.path.join(HERE, "report.md"), "w").write("\n".join(L) + "\n")

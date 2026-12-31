@@ -74,13 +74,9 @@ Kept in tree (re-runnable with `run.py`): 4155
 | DISABLE_NATIVE | 18 |
 | IGNORE_NATIVE | 8 |
 
-Scope: Native target only. Excluded by path (not copied, not counted): JVM-only 296, JS-only 82, Wasm-only 132 tests.
-
-Targets: only `--target=native` exists. Any remaining test whose `TARGET_BACKEND` excludes NATIVE is reported as SKIPPED_TARGET (the exclude lists should keep this at 0).
-
-All kept tests are byte-for-byte copies of upstream; no test is adapted or patched.
-
-Mechanism: per-backend path lists in our harness: `exclude-jvm.txt`, `exclude-js.txt`, `exclude-wasm.txt` (directories ending in `/` or single files, relative to the upstream repo; a future backend of that kind would not apply its own list). Test files are never edited. Tests that ZKotlin compiler's harness cannot run as-is (directives such as `IGNORE_BACKEND: NATIVE`, multi-file/module, reflection, coroutines) are still counted, as N/A, by `run.py`.
+This manifest records native epoch results. The daily workflow reports the other modes separately.
+The historical manifest omitted backend-specific paths. New inventories include their Git blob IDs.
+The checked-in fixtures are verbatim copies of native passes. See [the harness](README.md).
 
 
 ## Bugs (MISCOMPILE / COMPILER_CRASH)
