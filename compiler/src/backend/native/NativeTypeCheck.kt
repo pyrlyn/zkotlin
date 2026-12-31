@@ -37,7 +37,8 @@ internal fun NativeBackend.isCheck(v: Val, t0: TypeRef): String {
     val nonNull = if (t.nullable) "true" else emitT("icmp ne ptr ${v.v}, null")
     if (t.name == "Any") return nonNull
     if (target != null && statically(v.t, target)) return nonNull
-    if (!(v.t is Ty.Cls || v.t is Ty.Iface)) return if (target == v.t) nonNull else "false"
+    // Even when the non-null representations are disjoint, null belongs to every nullable type.
+    if (!(v.t is Ty.Cls || v.t is Ty.Iface)) return if (t.nullable) emitT("icmp eq ptr ${v.v}, null") else "false"
     // Function arguments are contravariant. A parameter of Nothing can never be
     // supplied, so its slot accepts any parameter type, even a function type.
     val actual = fnSig(v.t)
@@ -60,7 +61,7 @@ internal fun NativeBackend.isCheck(v: Val, t0: TypeRef): String {
         else -> fail("unknown type ${t.name}")
     } else null
     val subs = if (special != null) special else if (boxed != null) listOf("AnyBox$boxed") else {
-        val name = (target as? Ty.Cls)?.name ?: (target as? Ty.Iface)?.name ?: if (star) t.name else return "false"
+        val name = (target as? Ty.Cls)?.name ?: (target as? Ty.Iface)?.name ?: if (star) t.name else return if (t.nullable) emitT("icmp eq ptr ${v.v}, null") else "false"
         instanceClasses(name, star)
     }
     if (subs.isEmpty()) return if (t.nullable) emitT("icmp eq ptr ${v.v}, null") else "false"
