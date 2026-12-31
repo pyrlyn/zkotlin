@@ -170,6 +170,9 @@ lit_err() { # lit_err <name> <source> <fragment>
   if [ "$rc" = 1 ] && [[ "$msg" == *"error: "*"$3"* ]]; then echo "PASS $1"
   else echo "FAIL $1: exit $rc: $msg"; fail=1; fi
 }
+lit_err external-overload 'external fun fetch(n: Int): Int
+external fun fetch(s: String): Int
+fun main() { println(fetch(3)) }' "external function 'fetch' cannot be overloaded"
 lit_err bad-hex 'fun main() { println(0xGG) }' 'invalid hex literal'
 lit_err bad-bin 'fun main() { println(0b102) }' 'invalid binary literal'
 lit_err empty-bin 'fun main() { println(0b) }' 'invalid binary literal'
