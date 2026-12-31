@@ -4,6 +4,7 @@ Single source for what is done, where the numbers stand and what is left in the 
 (`compiler/`, Kotlin -> LLVM IR, Kotlin/Native target) and its kotlinx library subsets.
 State as of main `3ae5715` (#178) plus the `feat/kotlinx-lib-3` and `feat/kotlinx-lib-4` PRs, 2026-11-04. Update this file with every PR that changes the picture.
 Polar Quest / GC status refreshed 2026-12-04 against main `b7013f8` and zgc main `eb22466`. Other sections may still reflect 2026-11-04.
+Open work by priority was checked on 2026-12-31 against main `9301c37`: see [Open work](#open-work-2026-12-31).
 
 ## 1. Done
 
@@ -113,6 +114,50 @@ Polar Quest / GC status refreshed 2026-12-04 against main `b7013f8` and zgc main
 
 Rule for every step: one change -> `compiler/test.sh` green, upstream 3093/3093, new golden test under `--leak-check` -> commit, push to a feature branch, PR. main only via PR.
 
+### Open work, 2026-12-31
+As of main `9301c37` ZKotlin is in development: no release and no tag exist. On the last `compiler` run on main
+(2026-12-29) every job passed except one macOS job, which no hosted runner picked up. The priorities below cut across
+the numbered lists that follow; those keep the detail.
+
+**P1**
+- [ ] **Move the zgc pin past the December memory fixes.** Compiled programs get the fixes for a double free
+  (`perceus`, `incremental`), a use after free (`compact`, the default of `--target=js`) and an overflow in microsecond
+  budgets. Done when the pin contains the three fixes and tests, leak check, Wasm size budget and GC benchmarks pass.
+  Source: [zgc#45](https://github.com/pyrlyn/zgc/pull/45), [zgc#46](https://github.com/pyrlyn/zgc/pull/46),
+  [zgc#58](https://github.com/pyrlyn/zgc/pull/58), [PROVENANCE.md](../native/gc/PROVENANCE.md).
+- [ ] **Bring miscompiles and crashes in the upstream tests to zero on every target.** Done when a new run after the
+  fixes below records none on native, JavaScript, JVM, WebAssembly and .NET, or each rest has its own issue. Source:
+  [#350](https://github.com/pyrlyn/zkotlin/pull/350) (native 58 and 2, JavaScript 86 and 4, WebAssembly 56 and 9 on main).
+
+**P2**
+- [ ] **Star projections, casts to generic classes, on-demand return types.** Done when kt52838b/c, kt66359a/b and
+  kt67993 pass. Source: items 7, 8, 9 and 22; [constraint solver plan](../compiler/docs/constraint-solver-plan.md).
+- [ ] **Unsupported upstream tests.** Done when the groups that have no issue yet are filed or marked as not planned.
+  Source: items 11 and 12; [#22](https://github.com/pyrlyn/zkotlin/issues/22).
+- [ ] **Runtime and test-script points of the review.** Done when each point is fixed or documented as a limit. Source:
+  [review notes](review/2026-12-27-review-notes.md).
+- [ ] **Serialization.** `contextual`, `defaultDeserializer`, generic classes, properties with accessors, error offsets.
+  Done when each has a golden test. Source: items 19 to 21.
+- [ ] **Coroutines.** `delay` on a real clock, and the upstream coroutine tests. Done when both run in the test suite.
+  Source: items 15 and 18.
+- [ ] **TLABs in the epoch collector.** Done when the acceptance list of the issue is met. Source:
+  [#6](https://github.com/pyrlyn/zkotlin/issues/6).
+
+**P3**
+- [ ] **Path to Ktor and Room.** Several modules, `expect`/`actual`, `typeOf`, non-blocking I/O, a source-generator
+  hook. Done when each has a golden test. Source: [Ktor and Room](KTOR_ROOM.md).
+- [ ] **Housekeeping.** Done when [STATUS.md](../STATUS.md) no longer lists finished features as missing and the unused
+  `bench/zigjit/` is gone (item 32).
+
+**In progress**
+- Upstream sync, checks per target and a daily update: draft [#350](https://github.com/pyrlyn/zkotlin/pull/350).
+- Fixes for wrong results and crashes, one cause per pull request: drafts
+  [#345](https://github.com/pyrlyn/zkotlin/pull/345) to [#349](https://github.com/pyrlyn/zkotlin/pull/349) and
+  [#351](https://github.com/pyrlyn/zkotlin/pull/351) to [#383](https://github.com/pyrlyn/zkotlin/pull/383). Their full
+  checks on all targets are still to run.
+- The .NET target has every step of its roadmap done and stays experimental:
+  [#253](https://github.com/pyrlyn/zkotlin/issues/253).
+
 ### P0 - correctness and memory
 1. Done: ArrayList, HashMap values (#177), `Array<T>` (a list); epoch through collection owners and write barriers (#180). HashMap with keys other than Int/Long/Char/String, or with nullable primitive values, is the library class `HashMap__` (`map_keys`), traced like any class.
 2. Done: lambdas and coroutines capturing collections and their owners are leak-free (`leaks_lambdas_coroutines`, `kotlinx_coroutines_more`).
@@ -162,7 +207,7 @@ Rule for every step: one change -> `compiler/test.sh` green, upstream 3093/3093,
 - Done: incremental Bacon–Rajan collector (`--gc=incremental`, #7, #8, #9). It remains selectable and is the only additional pause-reduction method.
 - Open: thread-local allocation buffers (TLABs) are not started. Tracked in #6; plan in [zgc `docs/next-epochs-tlab.md`](https://github.com/pyrlyn/zgc/blob/main/docs/next-epochs-tlab.md).
 - Cancelled: type-based acyclic analysis, arenas/regions, hazard pointers.
-- Note: the pin is `37267d2` on zgc branch `epoch48-fix` (#276): `5180e36` plus the 48-bit epoch page bitmap ([zgc#26](https://github.com/pyrlyn/zgc/pull/26)) and the test stub, without the perceus changes that grew wasm modules. See `native/gc/PROVENANCE.md`.
+- Note: the pin is `2093b2e` ([zgc#41](https://github.com/pyrlyn/zgc/pull/41)), which includes the 48-bit epoch page bitmap ([zgc#26](https://github.com/pyrlyn/zgc/pull/26)). See `native/gc/PROVENANCE.md`.
 - Benchmark thresholds track the latest baseline.
 
 ## 4. Open PRs and decisions
