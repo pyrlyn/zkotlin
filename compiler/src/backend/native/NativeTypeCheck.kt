@@ -264,7 +264,12 @@ internal fun NativeBackend.genAsChecked(v: Val, type: TypeRef, target: Ty): Val 
         startBlock(lcce)
     }
     releaseIfOwned(v)
-    val msg = "class ${v.t} cannot be cast to class ${type.name}"
+    fun display(n: String): String {
+        val base = instOrigin[n]?.first ?: n
+        return compilationContext.localClassNames[base] ?: STD_KCLASS[base] ?: classNames(base)?.second ?: base
+    }
+    val source = (v.t as? Ty.Cls)?.name ?: runtimeClassName(v.t) ?: v.t.toString()
+    val msg = "class ${display(source)} cannot be cast to class ${display(type.name)}"
     if (excMode) throwNew("ClassCastException", Val(cstr(msg), Ty.Str))
     else { emit("call void @rt_panic(ptr ${cstr("ClassCastException: $msg")})"); emit("unreachable"); term = true }
     startBlock(lok)
