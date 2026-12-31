@@ -3755,7 +3755,13 @@ class NativeBackend internal constructor(internal val prog: Program, internal va
                     else -> BinE(BinOp.NE, a[0], a[1]) to strL("Illegal value: <", a[1], ">.")
                 }
                 listOf(cond, msg).forEach { it.line = line }
-                val c = coerce(genExpr(cond), Ty.I1)
+                // kotlin.test compares generic values with equals, including NaNs and signed zero.
+                val c = if ((n == "assertEquals" || n == "assertNotEquals") &&
+                    probeType(a[0])?.isFp == true && probeType(a[0]) == probeType(a[1])) {
+                    val x = Val(doubleBits(genExpr(a[0])), Ty.I64)
+                    val y = Val(doubleBits(genExpr(a[1])), Ty.I64)
+                    compare((cond as BinE).op, x, y)
+                } else coerce(genExpr(cond), Ty.I1)
                 val ok = label("assert.ok"); val bad = label("assert.fail")
                 condBr(c.v, ok, bad)
                 startBlock(bad)
