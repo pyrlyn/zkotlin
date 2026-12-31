@@ -208,6 +208,11 @@ public sealed partial class LogicalMemory
         Append(builder, bytes[..EncodeChar(value, bytes)]);
     }
     public long BuilderLength(long pointer) => BuilderOwner(pointer).Builder!.Length;
+    public int BuilderByte(long pointer, long index)
+    {
+        var b = BuilderOwner(pointer).Builder!;
+        return (sbyte)b.GetBuffer().AsSpan(0, (int)b.Length)[checked((int)index)];
+    }
     public void BuilderSetLength(long pointer, long length)
     {
         if (length < 0) throw new IndexOutOfRangeException(FormattableString.Invariant($"length {length}"));
@@ -274,6 +279,7 @@ public static partial class Memory
     public static void BuilderBool(long builder, int value) => State.BuilderBool(builder, value);
     public static void BuilderChar(long builder, int value) => State.BuilderChar(builder, value);
     public static long BuilderLength(long builder) => State.BuilderLength(builder);
+    public static int BuilderByte(long builder, long index) => State.BuilderByte(builder, index);
     public static void BuilderSetLength(long builder, long length) => State.BuilderSetLength(builder, length);
     public static long BuilderToString(long builder) => State.BuilderToString(builder);
     public static long BuilderDone(long builder) => State.BuilderDone(builder);

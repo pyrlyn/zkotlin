@@ -77,6 +77,7 @@ static class CilAssembler
         ["memsbbool"] = new("BuilderBool", "void", "ptr", "i4"),
         ["memsbchar"] = new("BuilderChar", "void", "ptr", "i4"),
         ["memsblen"] = new("BuilderLength", "i8", "ptr"),
+        ["memsbbyte"] = new("BuilderByte", "i4", "ptr", "i8"),
         ["memsbsetlen"] = new("BuilderSetLength", "void", "ptr", "i8"),
         ["memsbtostr"] = new("BuilderToString", "ptr", "ptr"),
         ["memsbdone"] = new("BuilderDone", "ptr", "ptr"),
