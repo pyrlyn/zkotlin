@@ -8,6 +8,7 @@ package zkotlin
  */
 class CompilationContext {
     var companionBlocks = true
+    var surrogateEscapes = false
     val constFields = HashSet<String>()
     val refTypeArgs = HashMap<NameE, List<TypeRef>>()
     val externs = HashSet<String>()
