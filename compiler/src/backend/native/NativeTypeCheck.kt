@@ -32,10 +32,13 @@ internal fun NativeBackend.isCheck(v: Val, t0: TypeRef): String {
     val star = t.args.any { it.name == "*" }
     val target = if (star || t.name == "Number") null else resolveOrNull(t)
     if ((v.t == Ty.UnitV || v.t == Ty.Unit) && (target == Ty.UnitV || target == Ty.Unit)) return "true"
+    // The library's own comparable types do not implement the interface `Comparable` here.
+    val comparable = star && t.name == "Comparable"
+    if (comparable && (v.t.isNum || v.t == Ty.Char || v.t == Ty.I1)) return "true"
     if (v.t.llvm != "ptr") return if (target == v.t || (target == null && t.name == "Any")) "true" else "false"
     if (v.v == "null") return if (t.nullable) "true" else "false"
     val nonNull = if (t.nullable) "true" else emitT("icmp ne ptr ${v.v}, null")
-    if (t.name == "Any") return nonNull
+    if (t.name == "Any" || comparable && v.t == Ty.Str) return nonNull
     if (target != null && statically(v.t, target)) return nonNull
     if (!(v.t is Ty.Cls || v.t is Ty.Iface)) return if (target == v.t) nonNull else "false"
     // The object over a library collection ([toIterable]) does not tell which one it is.
@@ -46,6 +49,7 @@ internal fun NativeBackend.isCheck(v: Val, t0: TypeRef): String {
     val special = if (isAny(v.t) && t.name in LISTY && (star || target is Ty.ListTy)) (if (target is Ty.ListTy) listOfNotNull(anyBoxName(target)?.let { "AnyBox$it" }) else (listOf("") + ANY_BOXED).map { "AnyBoxList$it" } + classes.keys.filter { it.startsWith("AnyBoxOf\$ArrayList") })
     else if (isAny(v.t) && star && t.name in MAP_TYPES) classes.keys.filter { it.startsWith("AnyBoxOf\$HashMap") } + instanceClasses(OBJ_MAP, true)
     else if (isAny(v.t) && star && t.name in setOf("Set", "MutableSet", "LinkedHashSet")) instanceClasses("HashSet", true)
+    else if (comparable) instanceClasses("Comparable", true) + classes.keys.filter { isEnumTy(Ty.Cls(it)) } + (if (isAny(v.t)) ANY_BOXED.map { "AnyBox$it" } else emptyList())
     else if (target == null && !star) when (t.name) {
         "Number" -> if (isAny(v.t)) listOf("Int", "Long", "Double", "Float", "Byte", "UInt", "ULong").map { "AnyBox$it" } else emptyList()
         "CharSequence" -> if (isAny(v.t)) listOf("AnyBoxString") else emptyList()
