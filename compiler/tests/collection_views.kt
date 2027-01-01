@@ -31,6 +31,13 @@ fun main() {
     println(l.subList(0, 3).removeAll { it > 50 }); println(l)
     val limit = 6; l.subList(0, l.size).retainAll { it < limit }; println(l)
 
+    val part = mutableListOf(3, 1, 2); var at = 1
+    part.subList(0, 2)[0] = 9; println(part); part.subList(1, 3)[1] += 5; println(part)
+    println(part.subList(0, 2)[at]++); println(part); println(--part.subList(1, 3)[at]); println(part)
+    part.subList(0, 1)[0] = at++; println("$part $at")
+    part.subList(0, 2) += 8; println(part); part.subList(1, 3) -= listOf(8, 2); println(part)
+    val copy = part.asReversed().toMutableList(); copy[0] = 70; copy += 4; println("$copy $part")
+
     val nums = mutableListOf(1, 20, 3, 40); println(dropSmall(nums.iterator(), 10)); println(nums)
     val set = mutableSetOf(1, 20, 3, 40); println(dropSmall(set.iterator(), 10)); println(set)
     val names = mutableListOf("ann", "bob", "cy"); val i = names.iterator()
