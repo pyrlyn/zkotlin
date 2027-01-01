@@ -136,6 +136,8 @@ class NativeBackend internal constructor(internal val prog: Program, internal va
     internal var retPos = false
     internal fun resolveData(t: TypeRef): Ty { val sv = retPos; retPos = false; try { return resolve(t) } finally { retPos = sv } }
     internal fun resolveRet(t: TypeRef): Ty { val sv = retPos; retPos = true; try { return resolve(t) } finally { retPos = sv } }
+    /** The element type of a list: a Unit element is the `Unit$V` value, also in the type of a result. */
+    private fun elementTy(t: TypeRef): Ty = resolve(t).let { if (it == Ty.Unit) Ty.UnitV else it }
     internal fun resolve0(t: TypeRef): Ty = tenv[t.name]?.also { if (t.args.isNotEmpty()) fail("type parameter ${t.name} takes no type arguments") }
         ?: when (t.name) {
         "Int" -> Ty.I32
@@ -170,14 +172,14 @@ class NativeBackend internal constructor(internal val prog: Program, internal va
         "KProperty", "KProperty0", "KProperty1", "KMutableProperty", "KMutableProperty0", "KMutableProperty1" -> if ("KProperty" in classes) Ty.Cls("KProperty") else fail("unknown type $t")
         "ArcWeak" -> if (arcMode) Ty.Weak else fail("WeakReference and StableRef need --memory=arc")
         "HashMap", "LinkedHashMap", "MutableMap", "Map" -> mapTy(resolve(t.args[0]), resolve(t.args[1]))
-        "ArrayList", "MutableList", "List" -> Ty.ListTy(resolve(t.args.single()).also { if (it == Ty.Unit) fail("lists of Unit are not supported") })
+        "ArrayList", "MutableList", "List" -> Ty.ListTy(elementTy(t.args.single()))
         // A collection of unknown kind is a list: a set given for it is a compile error.
-        "Collection", "MutableCollection" -> if (t.name in genericIfaces || t.name in genericClasses) instanceTy(t.name, t.args) else Ty.ListTy(resolve(t.args.single()))
+        "Collection", "MutableCollection" -> if (t.name in genericIfaces || t.name in genericClasses) instanceTy(t.name, t.args) else Ty.ListTy(elementTy(t.args.single()))
         "\$Fn" -> fnTy(t.args.dropLast(1).map { resolveData(it) }, resolveRet(t.args.last()))
         "\$FnR" -> fnTy(t.args.dropLast(1).map { resolveData(it) }, resolveRet(t.args.last()), receiver = true)
         "\$FnS" -> fnTy(t.args.dropLast(1).map { resolveData(it) }, resolveRet(t.args.last()), susp = true)
         "\$FnRS" -> fnTy(t.args.dropLast(1).map { resolveData(it) }, resolveRet(t.args.last()), receiver = true, susp = true)
-        "Array" -> if (t.args.singleOrNull()?.name == "String" && mainParams) Ty.Args else Ty.ListTy(resolve(t.args.single()))
+        "Array" -> if (t.args.singleOrNull()?.name == "String" && mainParams) Ty.Args else Ty.ListTy(elementTy(t.args.single()))
         // `Set<T>` / `MutableSet<T>` / `LinkedHashSet<T>`: the prelude's `HashSet<T>`.
         "Set", "MutableSet", "LinkedHashSet" -> if ("HashSet" in genericClasses && t.args.size == 1) instanceTy("HashSet", t.args) else fail("unknown type $t")
         else -> if (t.name in genericClasses || t.name in genericIfaces) instanceTy(t.name, t.args) else if (t.name in classes) Ty.Cls(t.name) else if (t.name in ifaces) Ty.Iface(t.name) else if (t.name.startsWith("CPointer")) Ty.RawPtr else fail("unknown type $t")
@@ -253,6 +255,7 @@ class NativeBackend internal constructor(internal val prog: Program, internal va
         // Kotlin compares callable references structurally; ours are distinct closures, so refuse them as Any.
         if (v.v in refVals) fail("callable references as Any are not supported")
         if (v.v == "null" || v.t is Ty.Cls || v.t is Ty.Iface || v.t is Ty.NBox) return Val(v.v, t, v.owned)
+        if (v.t.isUnit) unitObject()?.let { return Val(it, t) }
         val n = anyBoxName(v.t) ?: fail("${v.t} cannot be used as Any")
         // The list box holds `ArrayList<Any>`: the element type is erased (the list's own release function stays with it).
         val v = if (n == "List") Val(v.v, Ty.ListTy(Ty.Iface("Any")), v.owned) else v
@@ -268,6 +271,9 @@ class NativeBackend internal constructor(internal val prog: Program, internal va
         }
         return Val(withTemps(listOf(v)) { (x) -> genAnyBox(n, v.t, x) }.v, t, true)
     }
+
+    /** The `Unit` object as a pointer: the sentinel of `Unit?`, never freed. Null where objects carry class ids (.NET), which it has none of. */
+    internal fun unitObject(): String? = if (compilationContext.clrObjects) null else "@rt_unit_sentinel"
 
     /** `AnyBox<n>(x)` for [x] of type [t]. */
     private fun genAnyBox(n: String, t: Ty, x: E): Val =
@@ -489,7 +495,9 @@ class NativeBackend internal constructor(internal val prog: Program, internal va
             val fields = ArrayList(bi?.fields ?: emptyList())
             for (f in c.fields) {
                 if (fields.any { it.first == f.name }) fail("property '${f.name}' of ${c.name} hides an inherited property")
-                fields.add(f.name to (f.type?.let { resolve(it) } ?: Ty.Unit))
+                val ft = f.type?.let { resolve(it) } ?: Ty.Unit
+                if (ft == Ty.Nothing) fail("property '${f.name}' of type Nothing is not supported")
+                fields.add(f.name to ft)
             }
             val methods = HashMap(bi?.methods ?: emptyMap()); val impl = HashMap(bi?.impl ?: emptyMap())
             for (m in c.methods) { methods[m.name] = m; if (m.body != null || m.exprBody != null) impl[m.name] = c.name else impl.remove(m.name) }
@@ -1003,8 +1011,8 @@ class NativeBackend internal constructor(internal val prog: Program, internal va
                 beginBody(null, Ty.Unit); line = g.line
                 genExpr(g.init).t
             } catch (e: CompileError) { null } finally { funcs.setLength(savedFuncs); line = savedLine }
-            if (t == null || t == Ty.Nothing || t == Ty.Unit || t == Ty.Args || t == Ty.RawPtr) continue
-            globalVars[g.name] = Local("@g.${g.name}", t, g.isVar)
+            if (t == null || t == Ty.Nothing || t == Ty.Args || t == Ty.RawPtr) continue
+            globalVars[g.name] = Local("@g.${g.name}", if (t == Ty.Unit) Ty.UnitV else t, g.isVar)
         }
     }
 
@@ -1022,8 +1030,9 @@ class NativeBackend internal constructor(internal val prog: Program, internal va
             // The declared type is the expected type (`val f: Any.() -> Unit = {}` types the lambda).
             val v0 = if (g.type != null) argFor(g.init, resolve(g.type), true) else genArg(g.init)
             if (v0.t == Ty.Nothing) fail("top-level property '${g.name}' never completes")
-            val t = g.type?.let { resolve(it) } ?: v0.t
-            if (t == Ty.Unit || t == Ty.Args) fail("cannot store $t in top-level property '${g.name}'")
+            // `val done = log("a")`: a Unit property holds the `Unit$V` value, as a local does.
+            val t = (g.type?.let { resolve(it) } ?: v0.t).let { if (it == Ty.Unit) Ty.UnitV else it }
+            if (t == Ty.Args) fail("cannot store $t in top-level property '${g.name}'")
             var v = coerce(v0, t)
             if (t.isRef) v = consume(v)
             val slot = "@g.${g.name}"
@@ -2373,7 +2382,11 @@ class NativeBackend internal constructor(internal val prog: Program, internal va
         if (exhaustive && res.size > 1 && res.none { it.first.v == "null" } && res.any { it.first.t != t } && "Any" in ifaces &&
             res.all { (v, _) -> v.t is Ty.Cls || v.t is Ty.Iface || (v.t !is Ty.NBox && anyBoxName(v.t) != null) } &&
             !res.all { (v, _) -> (t is Ty.Iface || t is Ty.Cls) && fits(v.t, t) }) return mergeAsAny(res)
-        val mixed = exhaustive && "Any" !in ifaces && typed.none { it.first.t.llvm == "void" || it.first.t == Ty.UnitV } && typed.any { it.first.t != t }
+        // `if (c) "x" else log()`: a Unit branch next to branches with other values makes an `Any`, too.
+        val someUnit = exhaustive && unitObject() != null && res.any { it.first.t.isUnit } && res.any { !it.first.t.isUnit } && res.none { it.first.v == "null" }
+        if (someUnit && "Any" in ifaces && res.all { (v, _) -> v.v !in refVals && (v.t.isUnit || v.t is Ty.Cls || v.t is Ty.Iface && fnSig(v.t) == null || (v.t !is Ty.NBox && anyBoxName(v.t) != null)) })
+            return mergeAsAny(res.map { (v, l) -> (if (v.t == Ty.Unit) Val("false", Ty.UnitV) else v) to l })
+        val mixed = exhaustive && "Any" !in ifaces && (someUnit || typed.none { it.first.t.isUnit || it.first.t.llvm == "void" } && typed.any { it.first.t != t })
         if (!exhaustive || t == Ty.Unit || res.any { it.first.t != t && !(it.first.v == "null" && t.llvm == "ptr") && !((t is Ty.Iface || t is Ty.Cls) && (it.first.t is Ty.Cls || it.first.t is Ty.Iface) && fits(it.first.t, t)) }) {
             val owned = res.filter { (v, _) -> v.t.isRef && v.owned }
             if (owned.isNotEmpty()) {
@@ -2593,6 +2606,7 @@ class NativeBackend internal constructor(internal val prog: Program, internal va
             startBlock(le)
             return
         }
+        if (v.v == "null" && v.t is Ty.NBox) { emit("call void @${prefix}str($lead ptr ${cstr("null")})"); return }
         // An owned box (e.g. a call result in a template) is released once its value is appended.
         if (v.t is Ty.NBox) { appendVal(prefix, lead, unbox(Val(v.v, v.t, false), v.t.inner)); releaseIfOwned(v); return }
         when {
@@ -3804,7 +3818,7 @@ class NativeBackend internal constructor(internal val prog: Program, internal va
                     CallE(a.callee, ta, a.args, a.lambda, line = a.line) } ?: a else a
                 val vals = if (capOnly) emptyList() else e.args.map(::withSib).map { a -> if (known != null) argFor(a, known, true) else if (ct != null) withExpected(a, ct) { genArg(a) } else genArg(a) }
                 // `val x: List<String> = listOf()`, a defaulted `List<T>` parameter: the expected type names the element.
-                val et = known ?: vals.takeIf { it.isNotEmpty() }?.let { vs -> joinTypes(e.args, vs.map { it.t }) } ?: fail("$n needs an explicit element type, e.g. $n<Long>()")
+                val et = (known ?: vals.takeIf { it.isNotEmpty() }?.let { vs -> joinTypes(e.args, vs.map { it.t }) } ?: fail("$n needs an explicit element type, e.g. $n<Long>()"))
                     .let { if (it == Ty.Unit) Ty.UnitV else it }
                 val rel = releaseFn(et) ?: "null"
                 val l = emitT("call ptr @rt_list_new(ptr $rel)")
@@ -4737,8 +4751,8 @@ class NativeBackend internal constructor(internal val prog: Program, internal va
                 (recv.name.startsWith("\$Fn") && (t.name.startsWith(recv.name + "$") || setOf(recv.name, "$" + t.name.drop(1).substringBefore("$")) == setOf("\$Fn", "\$FnR")) &&
                     fnSig(t)?.let { it.params.size + 1 == recv.args.size } == true)
             // `fun Any.f()` / `fun Any?.f()` on a primitive or String: the receiver is boxed.
-            else -> recv.args.isEmpty() && (recv.name == "Any" && "Any" in ifaces && t != Ty.Unit && t != Ty.RawPtr && t != Ty.Args ||
-                (try { resolve(recv) } catch (_: CompileError) { null }) == t)
+            else -> recv.args.isEmpty() && (recv.name == "Any" && "Any" in ifaces && (!t.isUnit || unitObject() != null) && t != Ty.RawPtr && t != Ty.Args ||
+                (try { resolve(recv) } catch (_: CompileError) { null }).let { it == t || it != null && it.isUnit && t.isUnit })
         }
     }
 
@@ -5887,7 +5901,8 @@ class NativeBackend internal constructor(internal val prog: Program, internal va
 
     internal fun withTemps(vals: List<Val>, f: (List<E>) -> Val): Val {
         scopes.add(Scope())
-        val names = vals.map { v ->
+        val names = vals.map { v0 ->
+            val v = if (v0.t == Ty.Unit) coerce(v0, Ty.UnitV) else v0
             val n = "\$tmp${tmpN++}"
             val l = declare(n, v.t, false, v.owned && v.t.isRef)
             emit("store ${v.t.llvm} ${v.v}, ptr ${l.slot}")
@@ -5972,6 +5987,12 @@ class NativeBackend internal constructor(internal val prog: Program, internal va
         val eq = if (e.op == BinOp.IDENT) BinOp.EQ else BinOp.NE
         if (e.l is NullL || e.r is NullL) return genExpr(BinE(if (e.op == BinOp.IDENT) BinOp.EQ else BinOp.NE, e.l, e.r, line = e.line))
         val a = genExpr(e.l); val b = genExpr(e.r)
+        // `Unit` is one object, also where it is an `Any`.
+        if (a.t.isUnit && isAny(b.t) || b.t.isUnit && isAny(a.t)) unitObject()?.let { unit ->
+            val r = Val(emitT("icmp ${if (eq == BinOp.EQ) "eq" else "ne"} ptr ${if (a.t.isUnit) b.v else a.v}, $unit"), Ty.I1)
+            releaseIfOwned(a); releaseIfOwned(b)
+            return r
+        }
         fun refOk(t: Ty) = (t is Ty.Cls && !t.name.startsWith("AnyBox")) || (t is Ty.Iface && !isAny(t)) || t is Ty.Arr || t is Ty.ListTy || t is Ty.MapTy || t == Ty.SB
         if (a.t.llvm != "ptr" && b.t.llvm != "ptr") return compare(eq, a, b)
         // An object against `Any`: objects are viewed as Any as is, so the pointers compare (a boxed primitive never
@@ -6004,7 +6025,11 @@ class NativeBackend internal constructor(internal val prog: Program, internal va
         // Operands typed by a supertype compare with the equality of their dynamic types.
         fun dynamic(v: Val, other: Val) = if ((op == BinOp.EQ || op == BinOp.NE) && v.v != "null" && other.v != "null" && overriddenBelow(v.t, "equals")) Val(v.v, Ty.Iface("Any"), v.owned) else v
         val a = dynamic(a0, b0); val b = dynamic(b0, a0)
-        if ((op == BinOp.EQ || op == BinOp.NE) && a.t == b.t && (a.t == Ty.Unit || a.t == Ty.UnitV)) return Val(if (op == BinOp.EQ) "true" else "false", Ty.I1)
+        if ((op == BinOp.EQ || op == BinOp.NE) && a.t.isUnit && b.t.isUnit) return Val(if (op == BinOp.EQ) "true" else "false", Ty.I1)
+        // `x?.f() == Unit`: a `Unit?` is null or the one `Unit`.
+        val unitOrNull = Ty.NBox(Ty.UnitV)
+        if ((op == BinOp.EQ || op == BinOp.NE) && (a.t == unitOrNull && (b.t.isUnit || b.t == unitOrNull) || b.t == unitOrNull && a.t.isUnit))
+            return Val(emitT("icmp ${if (op == BinOp.EQ) "eq" else "ne"} ptr ${if (a.t.isUnit) "@rt_unit_sentinel" else a.v}, ${if (b.t.isUnit) "@rt_unit_sentinel" else b.v}"), Ty.I1)
         // Values of different primitive types are never equal (`equals` of boxed values). Kotlin rejects this for
         // non-literal operands outside generic code, so it only shows up through type parameters (`fun <A, B: Any> f(a: A, b: B) = a == b`).
         if ((op == BinOp.EQ || op == BinOp.NE) && tenv.isNotEmpty() && a.t != b.t && a.t in NUMERIC && b.t in NUMERIC && !CONST_RE.matches(a.v) && !CONST_RE.matches(b.v))
