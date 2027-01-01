@@ -21,5 +21,5 @@ fun main() {
     var acc: Box<*> = bs[0]; for (b in bs) acc = b; println(acc.v)
     println(bs.sortedBy { it.len }.map { it.v }); println(bs.groupBy { it.v is String }.mapValues { (_, v) -> v.size })
     val f: () -> Box<*> = { bs[1] }; println(f().v); val r = runCatching { bs[0] }; println(r.getOrNull()?.v)
-    println(bs.indexOf(bs[1])); println(bs[1] in bs); println(bs[0].hashCode() == bs[0].hashCode())
+    println(bs.indexOf(bs[1])); println(bs[1] in bs); val h = bs[0].hashCode(); println(h == bs[0].hashCode())
 }
