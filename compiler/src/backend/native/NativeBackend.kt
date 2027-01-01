@@ -1189,6 +1189,19 @@ class NativeBackend internal constructor(internal val prog: Program, internal va
         out.values.toList()
     }
 
+    /** Runs the initializer of [c]'s superclass [s] on `this` with the arguments [given] of the super call. */
+    private fun superInit(c: ClassD, s: String, given: List<E>) {
+        val bd = classDecls.getValue(s)
+        // Left as written where complete: an exception's own defaults are filled in by `excArgs`.
+        val plain = bd.ctorParams.none { it.vararg } && given.none { it is NamedE } && (s in PRELUDE_EXCEPTIONS || bd.ctorParams.drop(given.size).none { it.default != null })
+        val args = excArgs(s, if (!plain) allArgs(normalize(bd.ctorParams, CallE(NameE(s, line = c.line), emptyList(), given, null, line = c.line))) else given)
+        if (args.size != bd.ctorParams.size) fail("constructor $s expects ${bd.ctorParams.size} arguments")
+        val vals = args.mapIndexed { i, a -> resolve(bd.ctorParams[i].type).let { t -> coerce(argFor(a, t), t) } }
+        emit("call void @init.$s(ptr %this${vals.joinToString("") { ", ${it.t.llvm} ${it.v}" }})")
+        vals.forEach { releaseIfOwned(it) }
+        afterCall()
+    }
+
     /**
      * `@init.C(this, ctor params)`: runs the superclass initializer with the super-call arguments, stores the own
      * constructor properties, then the body property initializers and init blocks in order.
@@ -1206,16 +1219,10 @@ class NativeBackend internal constructor(internal val prog: Program, internal va
             if (p.ctx) scopes.last().vars["\$ctx\$p${tmpN++}"] = l
         }
         c.superClass?.let { s ->
-            val bd = classDecls.getValue(s)
-            val given = c.superArgs!!
-            // Left as written where complete: an exception's own defaults are filled in by `excArgs`.
-            val plain = bd.ctorParams.none { it.vararg } && given.none { it is NamedE } && (s in PRELUDE_EXCEPTIONS || bd.ctorParams.drop(given.size).none { it.default != null })
-            val args = excArgs(s, if (!plain) allArgs(normalize(bd.ctorParams, CallE(NameE(s, line = c.line), emptyList(), given, null, line = c.line))) else given)
-            if (args.size != bd.ctorParams.size) fail("constructor $s expects ${bd.ctorParams.size} arguments")
-            val vals = args.mapIndexed { i, a -> resolve(bd.ctorParams[i].type).let { t -> coerce(argFor(a, t), t) } }
-            emit("call void @init.$s(ptr %this${vals.joinToString("") { ", ${it.t.llvm} ${it.v}" }})")
-            vals.forEach { releaseIfOwned(it) }
-            afterCall()
+            // Named arguments run in the order they are written, in a block of their own (see [superInit]).
+            val o = sourceOrder(c.superArgs!!, c.line)
+            if (o == null) superInit(c, s, c.superArgs)
+            else genBlockBody(Block(o.pre + ExprS(CallE(NameE(SUPER_INIT, line = c.line), emptyList(), o.args, null, line = c.line), line = c.line)), false)
         }
         fun store(n: String, v0: Val) {
             val idx = ci.index(n); val ft = ci.fields[idx].second
@@ -3526,6 +3533,11 @@ class NativeBackend internal constructor(internal val prog: Program, internal va
         if (n !in sigs && n !in classes) when (n) {
             "kxExcName" -> return exceptionName(e.args.single())
             IS_INIT -> return isInitialized(e.args.single())
+            SUPER_INIT -> {
+                val c = classDecls.getValue(owner!!.name)
+                superInit(c, c.superClass!!, e.args)
+                return Val("", Ty.Unit)
+            }
             in ARC_BUILTINS -> return genArcBuiltin(n, e)
             in MATH_FUNS -> if (e.args.size == 1) return genExpr(e.args[0]).let { a -> mathCall(MATH_FUNS.getValue(n), if (a.t == Ty.F32) Ty.F32 else Ty.F64, a) }
             "atan2" -> if (e.args.size == 2) { val a = genExpr(e.args[0]); val b = genExpr(e.args[1]); return mathCall(n, if (a.t == Ty.F32 && b.t == Ty.F32) Ty.F32 else Ty.F64, a, b) }
