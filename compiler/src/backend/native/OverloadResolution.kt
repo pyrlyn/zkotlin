@@ -107,7 +107,7 @@ internal fun NativeBackend.isGeneratedCopy(t: Ty, n: String, e: CallE): Boolean 
     n.substringBefore(METHOD_OVERLOAD) == "copy" && isData(t) && methodOverloads(t, "copy").none { accepts(it, e) }
 
 /** The overloads of method [n] (its source name) of [t], the inherited ones included. */
-private fun NativeBackend.methodOverloads(t: Ty, n: String): List<FunD> {
+internal fun NativeBackend.methodOverloads(t: Ty, n: String): List<FunD> {
     val ms: Collection<FunD> = when (t) { is Ty.Cls -> classes[t.name]?.methods?.values; is Ty.Iface -> ifaceDecls[t.name]?.methods; else -> null } ?: return emptyList()
     return ms.filter { it.name == n || it.name.startsWith(n + METHOD_OVERLOAD) }
 }

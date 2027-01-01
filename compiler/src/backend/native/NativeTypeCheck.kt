@@ -290,6 +290,9 @@ internal fun NativeBackend.smartCasts(cond: E, positive: Boolean): List<Pair<Str
         }
     }
     cond is UnE && cond.op == UnOp.NOT -> smartCasts(cond.e, !positive)
+    cond is CallE -> contractCasts(cond, if (positive) Returned.TRUE else Returned.FALSE)
+    cond is BinE && (cond.op == BinOp.NE || cond.op == BinOp.EQ) && cond.l is CallE && cond.r is NullL ->
+        contractCasts(cond.l, if ((cond.op == BinOp.NE) == positive) Returned.NOT_NULL else Returned.NULL)
     else -> emptyList()
 }
 

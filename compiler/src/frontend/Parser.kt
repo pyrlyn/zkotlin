@@ -2585,9 +2585,59 @@ class Parser(toks: List<Tok>) {
         if (peek().k == K.NL) { val save2 = p; skipNLOnly(); if (!isOp("{")) p = save2 }
         return labelThis(enclosed(name.takeIf { recv != null }) { if (isOp("=")) { next(); skipNLOnly(); exprBodyFun(name, params, ret, line, typeParams, recv, isSusp) }
         else if (isOp("{")) {
-            FunD(name, params, ret, block(), null, line, typeParams, recv, isSuspend = isSusp)
+            val body = functionBlock(name, typeParams, line)
+            FunD(name, params, ret, body, null, line, typeParams, recv, isSuspend = isSusp)
         }
         else FunD(name, params, ret, null, null, line, typeParams, recv, isSuspend = isSusp) }, name) // abstract (interface) member
+    }
+
+    private val hasContracts = importsContracts(t)
+    /** What the `contract { }` at the start of the function body being parsed says, see [functionBlock]. */
+    private var implications: List<Implication>? = null
+
+    /** The body of function [name], whose contract is noted and not part of the body. */
+    private fun functionBlock(name: String, typeParams: List<String>, line: Int): Block {
+        val outer = implications; implications = null
+        try {
+            val body = block()
+            implications?.let { Contracts.byLine[line] = if (line in Contracts.byLine && Contracts.byLine[line]?.name != name) null else ContractD(name, typeParams, it) }
+            return body
+        } finally { implications = outer }
+    }
+
+    /** `contract {` or `kotlin.contracts.contract {` of the library. */
+    private fun contractAhead(): Boolean {
+        val qualified = isId("kotlin") && isIdTok(t[p + 2], "contracts") && isIdTok(t[p + 4], "contract")
+        return (qualified || hasContracts && isId("contract")) && isOpTok(t[if (qualified) p + 5 else p + 1], "{")
+    }
+
+    /**
+     * The effects of a contract. `returns...() implies condition` is kept for the smart casts; `callsInPlace` and
+     * others only tell the compiler what it need not check, so they are skipped.
+     */
+    private fun contractEffects(): List<Implication> {
+        while (!isOp("{")) p++
+        next()
+        val out = ArrayList<Implication>()
+        while (true) {
+            skipNL()
+            if (isOp("}")) break
+            val returned = if (!isOpTok(t[p + 1], "(")) null else if (isId("returnsNotNull")) Returned.NOT_NULL else if (!isId("returns")) null
+                else when (t[p + 2].s) { ")" -> Returned.ANY; "true" -> Returned.TRUE; "false" -> Returned.FALSE; "null" -> Returned.NULL; else -> null }
+            val implies = if (isOpTok(t[p + 2], ")")) p + 3 else p + 4
+            if (returned != null && isIdTok(t[implies], "implies")) { p = implies + 1; skipNLOnly(); out.add(Implication(returned, expr())) }
+            else {
+                var nesting = 0
+                while (nesting > 0 || !(t[p].k == K.NL || isOpTok(t[p], ";", "}"))) {
+                    val x = t[p]
+                    if (x.k == K.EOF) fail("expected '}'")
+                    if (isOpTok(x, "(", "{", "[")) nesting++ else if (isOpTok(x, ")", "}", "]")) nesting--
+                    p++
+                }
+            }
+        }
+        expectOp("}")
+        return out
     }
 
     /**
@@ -3012,6 +3062,7 @@ class Parser(toks: List<Tok>) {
             while (true) {
                 skipNL()
                 if (isOp("}")) break
+                if (!lambda && ss.isEmpty() && contractAhead()) { implications = contractEffects(); continue }
                 val st = stmt(); ss.addAll(pendingDecls); pendingDecls.clear()
                 ss.add(st); ss.addAll(pendingStmts); pendingStmts.clear()
                 val tk = t[p]

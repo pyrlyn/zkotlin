@@ -1438,6 +1438,8 @@ class NativeBackend internal constructor(internal val prog: Program, internal va
                 "check", "require" -> applyCasts(smartCasts(chk.args[0], true))
                 "checkNotNull", "requireNotNull" -> applyCasts(smartCasts(BinE(BinOp.NE, chk.args[0], NullL()).also { it.line = line }, true))
             }
+            // So does a function with a contract `returns() implies ...`.
+            if (!term) applyCasts(contractCasts((s as? ExprS)?.e ?: (s as? VarS)?.init ?: NullL(), Returned.ANY))
             // `if (x !is T) return` narrows x for the rest of the block.
             val ifs = (s as? ExprS)?.e as? IfE
             if (!term && ifs != null && ifs.el == null && ifs.th.stmts.lastOrNull().let { it is RetS || it is JumpS || (it is ExprS && ((it.e as? CallE)?.callee as? NameE)?.n == "\$throw") })
