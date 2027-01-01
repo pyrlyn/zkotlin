@@ -2967,7 +2967,8 @@ class Parser(toks: List<Tok>) {
         p = save
     }
 
-    private fun block(lambda: Boolean = false): Block {
+    /** [delegated]: takes the names of the delegated locals, for a caller that rewrites their uses itself ([delegLocals]). */
+    private fun block(lambda: Boolean = false, delegated: HashSet<String>? = null): Block {
         val returns = if (lambda) LabeledReturns(lambdaLabel()) else null
         expectOp("{")
         val params = ArrayList<String>(); val ptypes = ArrayList<TypeRef?>()
@@ -3022,12 +3023,13 @@ class Parser(toks: List<Tok>) {
         expectOp("}")
         val receiver = returns?.receiver?.let { VarS(it, false, null, NameE("this", line = t[p - 1].line), line = t[p - 1].line) }
         val b = Block(listOfNotNull(receiver) + if (returns?.used == true) returns.lower(stmts) else stmts, params, ptypes)
+        if (delegated != null) { delegated.addAll(delegs); return b }
         return if (delegs.isEmpty()) b else delegLocals(b, delegs)
     }
 
-    private fun controlBody(): Block {
+    private fun controlBody(delegated: HashSet<String>? = null): Block {
         skipNLOnly()
-        if (isOp("{")) return block()
+        if (isOp("{")) return block(delegated = delegated)
         // What the statement declares first belongs into the body: `for (i in a) m[i, 0] += 1` declares the index.
         val outerDecls = pendingDecls; pendingDecls = ArrayList()
         return try { val st = stmt(); Block(pendingDecls + st) } finally { pendingDecls = outerDecls }
@@ -3194,13 +3196,14 @@ class Parser(toks: List<Tok>) {
             }
             isId("do") -> {
                 next()
-                val body = controlBody()
+                val delegated = HashSet<String>()
+                val body = controlBody(delegated)
                 while (t[p].k == K.NL || (t[p].k == K.OP && t[p].s == ";")) p++
                 if (!isId("while")) fail("expected 'while'")
                 next(); expectOp("(")
                 val c = nested(1) { expr() }
                 expectOp(")")
-                WhileS(c, body, isDo = true)
+                if (delegated.isEmpty()) WhileS(c, body, isDo = true) else doLoop(delegLocals(doScope(body, c), delegated))
             }
             isId("for") -> {
                 next(); expectOp("(")

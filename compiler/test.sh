@@ -200,6 +200,7 @@ lit_err exponent-leading-separator 'fun main() { println(1.0e+_1) }' 'invalid un
 lit_err exponent-trailing-separator 'fun main() { println(1e1_) }' 'invalid underscore'
 lit_err template-extra-token 'fun main() { println("${1 2}") }' 'unexpected token in string template'
 lit_err raw-template-extra-token 'fun main() { println("""${1
+lit_err do-while-uninitialized 'fun main() { var i = 0; do { if (i++ == 2) continue; val n = i } while (n < 4) }' "variable 'n' must be initialized"
 2}""") }' 'line 2: unexpected token in string template'
 # --target=js: front-end errors are reported as for native; a program runs under node (when installed).
 msg=$("$NKC" --target=js "$out/bad.kt" -o "$out/x.js" 2>&1)
