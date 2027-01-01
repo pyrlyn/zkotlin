@@ -34,6 +34,7 @@ Kernel time ns (in-process clock), peak RSS (`/usr/bin/time -l`), CPU % = (user+
   templates, nullable references and nullable primitives (`Int?`, boxed) with `?.` `?:` `!!`, Int/Long/unsigned/Float/Double/Boolean/Char/String.
 - Destructuring: `val (a, b)`, position-based `val [a, b]` / `[val a, var b]`, in `for` headers (also over a user
   `rangeTo` whose result has `iterator()`) and lambda parameters; `componentN` members or extensions, `_` skipped.
+  Name-based `(val a, var x = b)` reads properties; the short forms `val (a, x = b)` do so in a program that renames in one.
   Multi-argument indexing `a[i, j]` (get/set, compound assignment, `++`/`--` as statements and expressions, vararg
   `get`/`set`). Vararg primary-constructor properties; collection literals as parameter defaults (`xs: List<T> = []`).
 - Extension properties: top-level `val`/`var` with getter and setter (extension functions `$prop$x` / `$set$x`, also

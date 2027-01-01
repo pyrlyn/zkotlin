@@ -66,6 +66,7 @@ private fun compileInContext(source: String, clrExports: MutableSet<String>?): S
     val written = Lexer(source).lex()
     val src = uniqueNestedNames(source, written)
     var toks = unqualifyLibrary(if (src === source) written else Lexer(src).lex())
+    val nameBasedThrough = nameBasedShortForms(toks)
     // Text whose words decide which prelude parts are merged (withPrelude / withAny scan it), with the generated code.
     var text = src
     renameSuspendMain(toks)?.let { renamed ->
@@ -81,7 +82,7 @@ private fun compileInContext(source: String, clrExports: MutableSet<String>?): S
     // Match source visibility in declaration order against the names assigned by
     // renameOverloads. Prelude functions and synthetic helpers stay internal.
     val visibility = if (clrExports == null) null else mutableMapOf<String, MutableList<Boolean>>()
-    val program = Parser(toks).program(visibility)
+    val program = Parser(toks, nameBasedThrough).program(visibility)
     val ir = compileGenerics(withAny(text, withPrelude(text, program)))
     if (clrExports != null && visibility != null) for ((name, flags) in visibility) {
         val overloads = Overloads.map[name]

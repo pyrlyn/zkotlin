@@ -22,7 +22,8 @@ internal fun isIdTok(x: Tok, vararg ss: String) = x.k == K.ID && x.s in ss
 /** The parameter of an implicit primary constructor that stands next to a parameterless secondary one. */
 internal const val IMPLICIT_PRIMARY = "\$primary"
 
-class Parser(toks: List<Tok>) {
+/** [nameBasedThrough]: last line whose short destructuring forms `(a, b)` are name-based (see [nameBasedShortForms]). */
+class Parser(toks: List<Tok>, private val nameBasedThrough: Int = 0) {
     /** Tokens padded with extra EOF tokens, so lookahead (`t[p + 1]`) at the end of an unclosed file is an error, not a crash. */
     private val t: List<Tok> = companionExtensions(if (toks.isNotEmpty() && toks.last().k == K.EOF) toks + List(8) { toks.last() } else toks)
     /** Names of `infix fun`s declared in the source (`a name b` parses as `a.name(b)`). */
@@ -2981,23 +2982,13 @@ class Parser(toks: List<Tok>) {
                 // `x, y: T ->` parameter list (backtracks if it is not one).
                 val save = p
                 val ps = ArrayList<String>(); val ts = ArrayList<TypeRef?>()
-                // Destructured parameters `(a, b) ->` / `[a, b] ->`: a fresh parameter plus componentN locals.
-                val destr = ArrayList<Pair<String, List<Pair<String, Boolean>>>>()
+                // Destructured parameters `(a, b) ->` / `[a, b] ->`: a fresh parameter plus a local for every entry.
+                val destr = ArrayList<Pair<String, List<DestructEntry>>>()
                 try {
                     skipNL0()
                     while (peek().k == K.ID || isOp("(") || isOp("[")) {
                         if (isOp("(") || isOp("[")) {
-                            val close = if (isOp("(")) ")" else "]"
-                            next()
-                            val names = ArrayList<Pair<String, Boolean>>()
-                            while (!isOp(close)) {
-                                var isVar = false
-                                if ((isId("val") || isId("var")) && t[p + 1].k == K.ID) isVar = next().s == "var"
-                                names.add(ident() to isVar)
-                                if (isOp(":")) { next(); type() }
-                                if (isOp(",")) next() else if (!isOp(close)) fail("expected ','")
-                            }
-                            next()
+                            val names = destructEntries()
                             val d = "\$d${destructN++}"
                             ps.add(d); destr.add(d to names)
                         } else ps.add(ident())
@@ -3006,7 +2997,7 @@ class Parser(toks: List<Tok>) {
                     }
                     if (ps.isNotEmpty() && isOp("->")) { next(); params.addAll(ps); ptypes.addAll(ts) } else { p = save; destr.clear() }
                 } catch (_: CompileError) { p = save; destr.clear() }
-                for ((d, names) in destr) names.forEachIndexed { i, (n, isVar) -> if (n != "_") pre.add(destructVar(d, n, i, isVar, t[p].line)) }
+                for ((d, names) in destr) pre.addAll(destructVars(d, names, t[p].line))
             }
             val ss = ArrayList<S>(pre)
             while (true) {
@@ -3033,8 +3024,49 @@ class Parser(toks: List<Tok>) {
         return try { val st = stmt(); Block(pendingDecls + st) } finally { pendingDecls = outerDecls }
     }
 
-    private fun destructVar(d: String, n: String, i: Int, isVar: Boolean, line: Int): S =
-        VarS(n, isVar, null, CallE(MemberE(NameE(d, line = line), "component${i + 1}", false, line = line), emptyList(), emptyList(), null, line = line), line = line)
+    /**
+     * The entries of a destructuring declaration, from its `(` or `[` on. `[a, b]` and the short form `(a, b)` call
+     * `componentN`. The full form `(val a, var x = b)` reads the properties `a` and `b`, and so does the short form of
+     * a program that renames in it ([nameBasedThrough]).
+     */
+    private fun destructEntries(): List<DestructEntry> {
+        val byName = isOp("("); val close = if (byName) ")" else "]"
+        val open = next(); var full = false
+        class Written(val name: Tok, val isVar: Boolean, val type: TypeRef?, val property: String?)
+        val written = ArrayList<Written>()
+        skipNL0()
+        while (!isOp(close)) {
+            var isVar = false
+            if ((isId("val") || isId("var")) && t[p + 1].k == K.ID) { isVar = next().s == "var"; full = true }
+            val name = peek(); ident()
+            val type = if (isOp(":")) { next(); type() } else null
+            val property = if (byName && isOp("=")) { next(); ident() } else null
+            written.add(Written(name, isVar, type, property))
+            skipNL0(); commaOr(close); skipNL0()
+        }
+        next()
+        val named = byName && (full || open.line <= nameBasedThrough || written.any { it.property != null })
+        return written.map {
+            if (named && it.property == null && it.name.s == "_") fail("an underscore in name-based destructuring needs a property: `_ = name`", it.name)
+            DestructEntry(it.name.s, it.isVar, it.type, if (named) it.property ?: it.name.s else null)
+        }
+    }
+
+    /** The locals of [entries], read from the local [d]. `_` skips a component, a property named by `_ = p` is still read. */
+    private fun destructVars(d: String, entries: List<DestructEntry>, line: Int, isVar: Boolean = false): List<S> = entries.mapIndexedNotNull { i, e ->
+        if (e.property == null && e.name == "_") return@mapIndexedNotNull null
+        val member = MemberE(NameE(d, line = line), e.property ?: "component${i + 1}", false, line = line)
+        val value = if (e.property != null) member else CallE(member, emptyList(), emptyList(), null, line = line)
+        VarS(if (e.name == "_") "\$d${destructN++}" else e.name, isVar || e.isVar, e.type, value, line = line)
+    }
+
+    /** `[val a, ...` or `(val a, ...`: a destructuring declaration in its full form. */
+    private fun fullDestructuringAhead(): Boolean {
+        if (!isOp("[") && !isOp("(")) return false
+        var i = p + 1
+        while (t[i].k == K.NL) i++
+        return isIdTok(t[i], "val", "var") && t[i + 1].k == K.ID
+    }
 
     /** Modifiers that may precede a local declaration; they have no effect here. */
     private val LOCAL_MODIFIERS = setOf("inline", "tailrec", "operator", "infix", "private", "data", "open", "abstract", "sealed", "enum", "value", "suspend")
@@ -3153,21 +3185,16 @@ class Parser(toks: List<Tok>) {
                 val ty = type(); localDelegs.add(name); lateLocals.add(name); noteReceiverFun(name, ty)
                 VarS("\$late\$$name", true, TypeRef(ty.name, ty.args, true), NullL())
             }
-            isId("val") || isId("var") || (isOp("[") && t[p + 1].k == K.ID && (t[p + 1].s == "val" || t[p + 1].s == "var")) -> {
-                // Full-form positional destructuring `[val a, var b] = x` has no leading keyword.
-                val isVar = if (isOp("[")) false else next().s == "var"
+            isId("val") || isId("var") || fullDestructuringAhead() -> {
+                // The full forms `[val a, var b] = x` and `(val a, var b) = x` have no leading keyword.
+                val isVar = if (isOp("[") || isOp("(")) false else next().s == "var"
                 if (isOp("(") || isOp("[")) {
-                    // `val (a, b) = x` and position-based `val [a, b] = x` (also `[val a, var b]`): componentN calls.
-                    val close = if (isOp("(")) ")" else "]"
-                    next()
-                    val names = ArrayList<String>(); val vars = HashSet<String>()
-                    while (!isOp(close)) { if ((isId("val") || isId("var")) && t[p + 1].k == K.ID) { if (next().s == "var") vars.add(t[p].s) }; names.add(ident()); if (isOp(":")) { next(); type() }; if (isOp(",")) next() }
-                    next()
+                    val entries = nested(1) { destructEntries() }
                     expectOp("="); skipNLOnly()
                     val d = "\$d${destructN++}"
                     // The value first: a lambda in it would take the pending statements into its own body.
                     val value = expr()
-                    names.forEachIndexed { i, n -> if (n != "_") pendingStmts.add(destructVar(d, n, i, isVar || n in vars, line)) }
+                    pendingStmts.addAll(destructVars(d, entries, line, isVar))
                     VarS(d, false, null, value)
                 } else {
                 val name = ident()
@@ -3204,27 +3231,17 @@ class Parser(toks: List<Tok>) {
             }
             isId("for") -> {
                 next(); expectOp("(")
-                val names = ArrayList<String>()
-                val vars = HashSet<String>()
+                var entries = emptyList<DestructEntry>()
                 val (n, it) = nested(1) {
                     val n = if (isOp("(") || isOp("[")) {
-                        val close = if (isOp("(")) ")" else "]"
-                        next()
-                        while (!isOp(close)) {
-                            // `[var a]` in a for header used to drop the `var` and bind a val.
-                            if ((isId("val") || isId("var")) && t[p + 1].k == K.ID) { if (next().s == "var") vars.add(t[p].s) }
-                            names.add(ident())
-                            if (isOp(":")) { next(); type() }
-                            if (isOp(",")) next()
-                        }
-                        next()
+                        entries = destructEntries()
                         "\$d${destructN++}"
                     } else ident()
                     if (ident() != "in") fail("expected 'in'"); n to expr()
                 }
                 expectOp(")")
                 val body = controlBody()
-                val pre = names.mapIndexedNotNull { i, x -> if (x == "_") null else destructVar(n, x, i, x in vars, line) }
+                val pre = destructVars(n, entries, line)
                 ForS(n, it, if (pre.isEmpty()) body else Block(pre + body.stmts, body.params, body.paramTypes))
             }
             isId("break") || isId("continue") -> JumpS(next().s == "break").also { j ->
@@ -3459,7 +3476,7 @@ class Parser(toks: List<Tok>) {
     }
 
     private fun templateExpression(part: TemplateCode): E {
-        val parser = Parser(Lexer(part.code, part.line).lex())
+        val parser = Parser(Lexer(part.code, part.line).lex(), nameBasedThrough)
         parser.userInfix.addAll(userInfix)
         parser.depth[0] = 1
         // What `this@C` and `return@f` mean there.
