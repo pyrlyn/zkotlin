@@ -350,6 +350,27 @@ private fun NativeBackend.listArgs(t: Ty, n: String, e: CallE): CallE? {
 /** The text of the `StringBuilder` [r], which stays borrowed. */
 internal fun NativeBackend.sbText(r: Val) = Val(emitT("call ptr @rt_sb_tostring(ptr ${r.v})"), Ty.Str, true)
 
+/** Can the receiver [r] of the call [e] be null? Not `this`, a new object or the receiver of `?.`, which is checked already. */
+private fun NativeBackend.mayBeNull(r: Val, e: CallE): Boolean {
+    if (r.t.llvm != "ptr" || r.v == "%this") return false
+    val callee = e.callee as? MemberE ?: return true
+    val recv = callee.recv
+    return !callee.safe && !(recv is NameE && recv.n == "this") && !(recv is CallE && (recv.callee as? NameE)?.n in classDecls)
+}
+
+/** The member `toString` or `hashCode` ([n]) that [call] calls on [r], or what the extension on `Any?` gives for null: "null" and 0. */
+private fun NativeBackend.orForNull(r: Val, n: String, call: () -> Val): Val {
+    val none = if (n == "toString") cstr("null") else "0"
+    val from = cur; val lv = label("nr.val"); val le = label("nr.end")
+    condBr(emitT("icmp eq ptr ${r.v}, null"), le, lv)
+    startBlock(lv)
+    val v = call()
+    val sure = if (term) null else cur.also { br(le) }
+    startBlock(le)
+    if (sure == null) return Val(none, if (n == "toString") Ty.Str else Ty.I32)
+    return Val(emitT("phi ${v.t.llvm} [ $none, %$from ], [ ${v.v}, %$sure ]"), v.t, v.owned)
+}
+
 /** `hashCode()` of the borrowed [v] (0 for null), as an i32. */
 private fun NativeBackend.hashOrZero(v: Val, e: CallE): String {
     fun hash() = coerce(method(v, "hashCode", CallE(e.callee, emptyList(), emptyList(), null, line = line)), Ty.I32).v
@@ -681,6 +702,7 @@ internal fun NativeBackend.method(r: Val, n0: String, e0: CallE): Val {
                 else -> coerce(r, target)
             }
         }
+        t == Ty.RawPtr && r.v == "null" && n == "toString" && e.args.isEmpty() -> Val(cstr("null"), Ty.Str)
         t == Ty.RawPtr && n == "toKString" -> Val(emitT("call ptr @rt_str_from_c(ptr ${r.v})"), Ty.Str, true)
         t == Ty.Str && n == "toKString" -> return r
         // A null String (e.g. `T = String?` in a generic) prints as "null"; literals are immortal, so ownership holds.
@@ -693,7 +715,8 @@ internal fun NativeBackend.method(r: Val, n0: String, e0: CallE): Val {
             return invokeValue(property(r, n), e)!! // property() takes over an owned receiver
         }
         t is Ty.Cls || t is Ty.Iface -> {
-            val v = if (t is Ty.Cls) callMethod(r, classes.getValue(t.name), n, e) else callIface(r, ifaces.getValue((t as Ty.Iface).name), n, e)
+            fun call() = if (t is Ty.Cls) callMethod(r, classes.getValue(t.name), n, e) else callIface(r, ifaces.getValue((t as Ty.Iface).name), n, e)
+            val v = if (e.args.isEmpty() && (n == "toString" || n == "hashCode") && mayBeNull(r, e)) orForNull(r, n, ::call) else call()
             releaseIfOwned(r); return v
         }
         t == Ty.Char && (n == "toInt" || n == "code") -> charCode(r)
