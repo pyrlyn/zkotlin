@@ -14,7 +14,7 @@ compiler/build.sh                            # compiler/build/zkotlinc.kexe (nee
 compiler/test.sh                             # golden tests, benchmark checksums, leak tests, GC tests
 python3 compiler/tests/upstream/run.py       # kept upstream Kotlin tests (unmodified)
 compiler/tests/ffi/compare.sh                # kxbindgen Kotlin port against kxbindgen.py
-compiler/tests/runtime/run.sh                # runtime.c number formatting against libc; KxRt.java libc (java 21+)
+compiler/tests/runtime/run.sh                # runtime.c number formatting and lists; runtime.js (node) and KxRt.java (java 21+)
 compiler/tests/arc/run.sh                    # --memory=arc (also run by compiler/test.sh); ARC_GROUPS selects groups
 ```
 

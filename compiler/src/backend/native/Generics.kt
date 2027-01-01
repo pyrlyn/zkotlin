@@ -28,7 +28,7 @@ fun renameOverloads(p: Program): Program {
 }
 
 fun compileGenerics(p00: Program): String {
-    val p0 = boxCapturedVars(rewriteStatics(renameOverloads(p00)))
+    val p0 = boxCapturedVars(rewriteStatics(starParams(renameOverloads(p00))))
     val generic = p0.classes.filter { it.typeParams.isNotEmpty() }.associateBy { it.name }
     val inst = LinkedHashMap<String, ClassD>()
     val extraClasses = LinkedHashMap<String, ClassD>()
@@ -208,6 +208,8 @@ private fun boxCapturedVars(p: Program): Program {
                 if (write) assigned.add(n)
                 if (d > at) (if (write) assignedInside else readInside).add(n)
             }
+            /** [d], or one deeper for what a change of a `subList` evaluates in the lambda that [viewAssign] and [viewCall] make. */
+            fun inPart(view: E?, d: Int) = if (((view as? CallE)?.callee as? MemberE)?.n == "subList") d + 1 else d
             /** [names]: declared for [bl] only; [after] still sees the variables of [bl]. */
             fun blk(bl: Block, d: Int, names: List<String> = emptyList(), kind: Int = -1, after: () -> Unit = {}) {
                 val outer = scope.size
@@ -224,9 +226,9 @@ private fun boxCapturedVars(p: Program): Program {
                     is PostIncE -> { asg(x.target, d); e(x.target, d) }
                     is StrL -> x.parts.forEach { if (it is E) e(it, d) }
                     // Inline builtin lambdas (forEach, map, ...) are expanded in place, so they do not add depth.
-                    is CallE -> { receiverFun(x.callee)?.let { use(it, d, write = false) }; e(x.callee, d); x.args.forEach { e(it, d) }; x.lambda?.let { lam(it, if (inline && x.callee is MemberE && x.callee.n in INLINE_LAMBDAS) d else d + 1) } }
+                    is CallE -> { receiverFun(x.callee)?.let { use(it, d, write = false) }; e(x.callee, d); val a = (x.callee as? MemberE)?.let { inPart(it.recv, d) } ?: d; x.args.forEach { e(it, a) }; x.lambda?.let { lam(it, if (inline && x.callee is MemberE && x.callee.n in INLINE_LAMBDAS) d else d + 1) } }
                     is MemberE -> e(x.recv, d)
-                    is IndexE -> { e(x.recv, d); e(x.idx, d) }
+                    is IndexE -> { e(x.recv, d); e(x.idx, inPart(x.recv, d)) }
                     is BinE -> { e(x.l, d); e(x.r, d) }
                     is UnE -> e(x.e, d)
                     is NamedE -> e(x.e, d)
@@ -242,7 +244,7 @@ private fun boxCapturedVars(p: Program): Program {
             fun st(x: S, d: Int) {
                 when (x) {
                     is VarS -> { e(x.init, d); scope.add(x.name to if (x.isVar) d else -1) }
-                    is AssignS -> { asg(x.target, d); e(x.target, d); e(x.value, d) }
+                    is AssignS -> { asg(x.target, d); e(x.target, d); e(x.value, inPart((x.target as? IndexE)?.recv ?: x.target, d)) }
                     is IncS -> { asg(x.target, d); e(x.target, d) }
                     is WhileS -> if (x.isDo) blk(x.body, d, after = { e(x.cond, d) }) else { e(x.cond, d); blk(x.body, d) }
                     is ForS -> { e(x.iter, d); blk(x.body, d, listOf(x.name)) }

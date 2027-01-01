@@ -101,7 +101,7 @@ Polar Quest / GC status refreshed 2026-12-04 against main `b7013f8` and zgc main
   from `run.py --leak-check`.
 - Reference tests (`~/Grok/upref`, 119 files, rerun on this branch): 80/119 PASS, 39 UNSUPPORTED, no MISCOMPILE/crash.
   UNSUPPORTED by cause:
-  - PCLA "lambda with receiver needs a known receiver type" (6): kt52838b/c (`this as Derived<*>`), kt66359a/b (typealias / two linked variables), kt67993, plus KT-60855 (skipped).
+  - PCLA "lambda with receiver needs a known receiver type" (3): kt66359a/b (typealias / two linked variables), plus KT-60855 (skipped). kt52838b/c and kt67993 pass since star casts and the methods of objects in builder lambdas are read.
   - Other PCLA (3): kt51988 (`unknown type B1`, generic member of the receiver), memberScope (`emit(null)` -> nullable Int vs pointer), propagateInference (`Throwable?`).
   - Context parameters (6): default value / vararg in adapted references, `CharSequence`, companion object in context, functional type, kt74998, same arg for context and extension, context properties without explicit type.
   - Suspend conversion / callable references (6): `suspend` call outside coroutine (2), `::write`, `$FnS` vs `$Fn` (kt44710, unitConversionWithSuspend), `suspend` as a function name (kt51718).
@@ -122,9 +122,9 @@ Rule for every step: one change -> `compiler/test.sh` green, upstream 3093/3093,
 6. Done (`ff51827`, moved to section 1): constructor arguments already evaluated leak when a later argument throws; leading-dot continuation line inside a class body fails to parse; companion `val` with a custom getter makes the class unknown (#175).
 
 ### P1 - remaining reference tests (39)
-7. kt67993: blocked - property types are inferred (inferFields) before method return types (inferReturnTypes), so moving the initializer into a method fails ("unknown method"); even `fun m() = build { consume("x") }; val p = m()` in a class fails. Needs on-demand return-type inference from field inference.
-8. kt52838b/c: blocked - needs star projections and casts to generic classes (`generic class DerivedBuildee used as Any is not supported`) plus an unconstrained type variable defaulting to `Any?`.
-9. kt66359a/b (constraintsBetweenTwoStubVariables done): blocked - `GenericType<*, OT>` (star projection in a function type) and an unconstrained `X: Any`.
+7. Done: kt67993. The builder inference reads the methods of an object in the lambda, also those without a declared return type (golden `builder_inference_object_methods`).
+8. Done: kt52838b/c. `this as Derived<*>` takes the arguments of the static type, and a receiver whose type nothing constrains is `Any?` (goldens `star_projections`, `builder_inference_unconstrained`).
+9. kt66359a/b (constraintsBetweenTwoStubVariables done): blocked - an unconstrained `X: Any` in a nested generic call; `GenericType<*, OT>` as the result of a function parameter works.
 10. Done: contextParameters, context parameters in builder lambdas.
 11. kt51988, memberScope, propagateInference (needs `Throwable`); substituteStub done.
 12. Local classes capturing locals (kt65300h/i/j), suspend conversion/overloads, unit/SAM conversion, labels, rest of UNSUPPORTED by group.
@@ -162,7 +162,7 @@ Rule for every step: one change -> `compiler/test.sh` green, upstream 3093/3093,
 - Done: incremental Bacon–Rajan collector (`--gc=incremental`, #7, #8, #9). It remains selectable and is the only additional pause-reduction method.
 - Open: thread-local allocation buffers (TLABs) are not started. Tracked in #6; plan in [zgc `docs/next-epochs-tlab.md`](https://github.com/pyrlyn/zgc/blob/main/docs/next-epochs-tlab.md).
 - Cancelled: type-based acyclic analysis, arenas/regions, hazard pointers.
-- Note: the pin is `37267d2` on zgc branch `epoch48-fix` (#276): `5180e36` plus the 48-bit epoch page bitmap ([zgc#26](https://github.com/pyrlyn/zgc/pull/26)) and the test stub, without the perceus changes that grew wasm modules. See `native/gc/PROVENANCE.md`.
+- Note: the pin is `bb0e481`, zgc `main` with the fixes of [zgc#45](https://github.com/pyrlyn/zgc/pull/45), [zgc#46](https://github.com/pyrlyn/zgc/pull/46) and [zgc#58](https://github.com/pyrlyn/zgc/pull/58). See [`native/gc/PROVENANCE.md`](../native/gc/PROVENANCE.md).
 - Benchmark thresholds track the latest baseline.
 
 ## 4. Open PRs and decisions
