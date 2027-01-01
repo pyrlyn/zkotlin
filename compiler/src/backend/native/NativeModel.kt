@@ -84,6 +84,8 @@ class NeedInstance(val name: String, val args: List<TypeRef>) : Exception()
 class NeedClass(val cd: ClassD) : Exception()
 /** Code needs a function-type interface `$Fn<params..., ret>`; [compileGenerics] adds it and retries. */
 class NeedIface(val d: InterfaceD) : Exception()
+/** The type `name<*>` needs the member [m], whose result type is only known from the instances of the class. */
+class NeedStarMember(val name: String, val m: FunD) : Exception()
 /** Code calls the overridable generic method [method] of [type] with type arguments [args]; [compileGenerics] adds a method for them. */
 class NeedVirtual(val type: String, val method: String, val args: List<TypeRef>) : Exception()
 /**

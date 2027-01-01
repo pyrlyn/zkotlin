@@ -170,8 +170,17 @@ lit_err() { # lit_err <name> <source> <fragment>
   if [ "$rc" = 1 ] && [[ "$msg" == *"error: "*"$3"* ]]; then echo "PASS $1"
   else echo "FAIL $1: exit $rc: $msg"; fail=1; fi
 }
-lit_err star-local-number 'class Box<T>(val v: T)
-fun main() { val b: Box<*> = Box(1); println(b.v == 1L) }' 'a variable of the type Box<*> that holds a primitive is not supported'
+lit_err star-local-number 'class G<A, B>(val a: A, val b: B)
+fun main() { val g: G<*, Int> = G(1, 2); println(g.a == 1L) }' 'a variable of the type G<*> that holds a primitive is not supported'
+lit_err star-type-put 'class Box<T>(var v: T) { fun put(x: T) { v = x } }
+fun main() { val l: List<Box<*>> = listOf(Box(1), Box("b")); l[0].put(2) }' 'unknown method Box<*>.put()'
+lit_err linked-no-bound 'class G<A>
+fun <Y> src(): G<Y> = G()
+fun <X> take(g: G<X>) {}
+fun main() { take(src()) }' 'cannot infer type parameter Y of src'
+lit_err linked-alone 'class G<A>
+fun <Y : Any> src(): G<Y> = G()
+fun main() { src() }' 'cannot infer type parameter Y of src'
 lit_err builder-no-information 'class B<T> { var v: T? = null }
 fun <T> build(f: B<T>.() -> Unit): B<T> = B<T>().apply(f)
 fun main() { build { } }' 'lambda with receiver needs a known receiver type'

@@ -1,8 +1,8 @@
 package zkotlin
 
-// Star projections (`Box<*>`). Generic classes are monomorphized, so there is no type that holds every `Box<T>`: a star is
-// the type argument that the value has at this use. In a parameter it is a type parameter of its own, in a cast, a check
-// or a local variable it follows from the static type of the value.
+// Star projections (`Box<*>`). Generic classes are monomorphized, so a star is the type argument that the value has at this
+// use where that is known: in a parameter it is a type parameter of its own, in a cast, a check or a local variable it
+// follows from the static type of the value. Elsewhere `Box<*>` is a type of its own (StarTypes.kt).
 
 /** Type parameters made for the stars of a function's parameters ([starParams]); a program cannot name one. */
 private const val STAR = "\$star"
@@ -11,24 +11,30 @@ internal fun isStarParam(tp: String) = tp.startsWith(STAR)
 /** A number, a Char or a Boolean that is not boxed. */
 internal fun isPrimitive(t: Ty) = t.isNum || t == Ty.Char || t == Ty.I1
 
+/** Types whose values hold many values of one of their type arguments. Not a set: a `Set<Box<Int>>` is no `Set<Box<*>>` here. */
+private val MANY = setOf("List", "MutableList", "ArrayList", "Array", "Collection", "MutableCollection", "Iterable", "Map", "MutableMap", "HashMap", "LinkedHashMap")
+
 internal fun hasStar(t: TypeRef): Boolean = t.name == "*" || t.args.any(::hasStar)
 
 /**
  * `fun f(b: Box<*>)` -> `fun <S> f(b: Box<S>)`, compiled once per kind of box. So are the stars in the result of a
- * function parameter (`() -> Box<*>`); those in its parameters stay, where a caller would have to take any box. Methods are
+ * function parameter (`() -> Pair<*, T>`); those in its parameters stay, where a caller would have to take any box. So do
+ * the boxes in a list (`List<Box<*>>`), which may differ. What stays is a type of its own ([StarTypes]). Methods are
  * rewritten in classes that take no part in inheritance: an override has the parameter types of what it overrides.
  */
 internal fun starParams(p: Program): Program {
     val supers = (p.classes.flatMap { it.supers } + p.ifaces.flatMap { it.supers }).toSet()
+    val open = (p.classes.filter { it.typeParams.isNotEmpty() && !it.isValue }.map { it.name } + p.ifaces.filter { it.typeParams.isNotEmpty() }.map { it.name }).toSet()
     fun fn(f: FunD): FunD {
         if (f.params.none { hasStar(it.type) }) return f
         val stars = ArrayList<String>()
-        fun ty(t: TypeRef): TypeRef = when {
+        fun ty(t: TypeRef, each: Boolean = false): TypeRef = when {
+            each && t.name in open && t.args.all(::isStar) -> t
             t.name == "*" -> TypeRef("$STAR${stars.size}".also { stars.add(it) }, emptyList(), false)
-            baseFn(t.name) == "\$Fn" || baseFn(t.name) == "\$FnR" -> TypeRef(t.name, t.args.dropLast(1) + ty(t.args.last()), t.nullable)
-            else -> TypeRef(t.name, t.args.map(::ty), t.nullable)
+            baseFn(t.name) == "\$Fn" || baseFn(t.name) == "\$FnR" -> TypeRef(t.name, t.args.dropLast(1) + ty(t.args.last(), true), t.nullable)
+            else -> TypeRef(t.name, t.args.map { ty(it, t.name in MANY) }, t.nullable)
         }
-        val params = f.params.map { Param(it.name, ty(it.type), it.default, it.vararg, it.ctx) }
+        val params = f.params.map { Param(it.name, ty(it.type, it.vararg), it.default, it.vararg, it.ctx) }
         if (stars.isEmpty()) return f
         return FunD(f.name, params, f.ret, f.body, f.exprBody, f.line, f.typeParams + stars, f.recv, isSuspend = f.isSuspend)
     }
@@ -63,14 +69,34 @@ internal fun NativeBackend.starArgs(t: TypeRef, from: Ty?): TypeRef? {
 }
 
 /**
- * The type of a local variable declared as [t] for a value of the type [from]. Not for a number: `b.v == 1L` is false in
- * Kotlin for a `b: Box<*>` that holds an Int, but the comparison of an Int with a Long compares their values.
+ * The type of a local variable declared as [t] for a value of the type [from]: the one of the value, unless the variable
+ * can get another box. Not for a number: `b.v == 1L` is false in Kotlin for a `b: Box<*>` that holds an Int, but the
+ * comparison of an Int with a Long compares their values.
  */
-internal fun NativeBackend.starLocal(t: TypeRef, from: Ty?): TypeRef {
+internal fun NativeBackend.starLocal(t: TypeRef, from: Ty?, isVar: Boolean): TypeRef {
     val r = starArgs(t, from) ?: return t
-    if (t.args.indices.any { t.args[it].name == "*" && isPrimitive(resolve(r.args[it])) })
+    if (r.args.any(::isStar)) return t
+    val primitive = t.args.indices.any { t.args[it].name == "*" && isPrimitive(resolve(r.args[it])) }
+    if ((isVar || primitive) && openStar(t) != null) return t
+    if (primitive)
         fail("a variable of the type ${t.name}<*> that holds a primitive is not supported")
     return r
+}
+
+/** The type [t] if it is a `Box<*>` of a generic class or interface. Not `Comparable<*>`: a boxed number does not implement it. */
+internal fun NativeBackend.openStar(t: TypeRef): Ty? =
+    if (t.name != "Comparable" && (t.name in genericClasses && !genericClasses.getValue(t.name).isValue || t.name in genericIfaces) && t.args.all(::isStar)) resolve(TypeRef(t.name, t.args, false)) else null
+
+/** The type `n<*>` ([StarTypes]). */
+internal fun NativeBackend.starType(n: String, args: List<TypeRef>): Ty {
+    if (!args.all { isStar(it) || tenv[it.name] === STAR_TY }) fail("star projections of some of the type arguments of $n are supported in parameters and casts only")
+    val s = starName(n)
+    if (s in ifaces) return Ty.Iface(s)
+    if (genericClasses[n]?.isValue == true) fail("$n<*> is supported in parameters and casts only")
+    anyTy()
+    touchedMissing = true
+    missing.getOrPut(s) { NeedInstance(n, args.map { TypeRef("*", emptyList(), false) }) }
+    return Ty.Iface(s)
 }
 
 /** `Any?`, the type of a type parameter that nothing constrains. */

@@ -134,7 +134,8 @@ internal fun NativeBackend.genAs(cast: AsE): Val {
     val e0 = if (raw) AsE(cast.e, inferTypeArgs(cast.type, probeType(cast.e)), cast.safe, line = cast.line) else cast
     // `(x as Any) as X<*>` is `x as X<*>`, which keeps the static type arguments of `x`.
     (e0.e as? AsE)?.let { inner ->
-        if (e0.type.args.any { it.name == "*" } && inner.type.name == "Any" && !inner.type.nullable && !inner.safe) return genAs(AsE(inner.e, e0.type, e0.safe, line = e0.line))
+        if (e0.type.args.any { it.name == "*" } && inner.type.name == "Any" && !inner.type.nullable && !inner.safe &&
+            probeType(inner.e).let { it == null || it is Ty.Cls || it is Ty.Iface }) return genAs(AsE(inner.e, e0.type, e0.safe, line = e0.line))
     }
     // `x as T` in an instance with `T = Int?`: a cast to a nullable type.
     (tenv[e0.type.name] as? Ty.NBox)?.let { return genAs(AsE(e0.e, tyRef(it), e0.safe, line = e0.line)) }
@@ -157,7 +158,7 @@ internal fun NativeBackend.genAs(cast: AsE): Val {
         return coerce(if (!e.type.nullable && !e.safe && v.t.llvm == "ptr" && v.v != "null") genNonNull(v) else v, Ty.Iface("Any"))
     if (e.type.name == "Number" && !isAny(v.t) && !v.t.isNum) fail("cast to Number is not supported")
     val star = e.type.args.any { it.name == "*" }
-    val target = if (e.type.name == "Any") v.t else if (star) starArgs(e.type, v.t)?.let { resolve(TypeRef(it.name, it.args, false)) } ?: (v.t.takeIf { v.t is Ty.Cls || v.t is Ty.Iface } ?: fail("unsupported cast to ${e.type.name}<*>")) else resolve(TypeRef(e.type.name, e.type.args, false))
+    val target = if (e.type.name == "Any") v.t else if (star) starArgs(e.type, v.t)?.let { resolve(TypeRef(it.name, it.args, false)) } ?: openStar(e.type)?.takeIf { !statically(v.t, it) } ?: (v.t.takeIf { v.t is Ty.Cls || v.t is Ty.Iface } ?: fail("unsupported cast to ${e.type.name}<*>")) else resolve(TypeRef(e.type.name, e.type.args, false))
     // `c as Continuation<Any>` with `c: Continuation<IC>`: unchecked (erased) between instances of one generic
     // interface whose type arguments are all references (same layout of the objects behind them).
     if (v.t is Ty.Iface && target is Ty.Iface && v.t != target && !e0.safe) {
@@ -170,7 +171,7 @@ internal fun NativeBackend.genAs(cast: AsE): Val {
             emit("store ptr ${consume(v).v}, ptr ${l.slot}")
             return genExpr(CallE(NameE("KcCastCont", line = line), listOf(oa.second[0], ob.second[0]), listOf(NameE(tmp, line = line)), null, line = line)).let { r -> Val(r.v, target, r.owned) }
         }
-        if (oa != null && ob != null && oa.first == ob.first && (oa.second + ob.second).none { it.name in prim && !it.nullable }) return Val(v.v, target, v.owned)
+        if (oa != null && ob != null && oa.first == ob.first && (oa.second + ob.second).none { it.name in prim && !it.nullable || isStar(it) }) return Val(v.v, target, v.owned)
     }
     // Instances of one generic class with different type arguments are distinct monomorphized classes.
     if (v.t is Ty.Cls && target is Ty.Cls && v.t != target && '$' in v.t.name && v.t.name.substringBefore('$') == target.name.substringBefore('$'))
@@ -281,7 +282,7 @@ internal fun NativeBackend.smartCasts(cond: E, positive: Boolean): List<Pair<Str
     cond is IsE && cond.e is NameE && cond.neg != positive && cond.type.args.any { it.name == "*" } -> {
         val from = lookup(cond.e.n)?.t ?: owner?.takeIf { cond.e.n == "this" }?.let { Ty.Cls(it.name) }
         // A check against a supertype would only hide members.
-        listOfNotNull(starArgs(cond.type, from)?.takeIf { !statically(from!!, resolve(it)) }?.let { cond.e.n to it })
+        listOfNotNull((starArgs(cond.type, from) ?: cond.type.takeIf { from != null && openStar(it) != null })?.takeIf { !statically(from!!, resolve(it)) }?.let { cond.e.n to TypeRef(it.name, it.args, false) })
     }
     cond is IsE && cond.e is NameE && cond.neg != positive && cond.type.args.none { it.name == "*" } && cond.type.name != "Any" -> listOf(cond.e.n to inferTypeArgs(cond.type, lookup(cond.e.n)?.t ?: owner?.takeIf { cond.e.n == "this" }?.let { Ty.Cls(it.name) }))
     // `x != null` narrows a nullable primitive local to its value.
