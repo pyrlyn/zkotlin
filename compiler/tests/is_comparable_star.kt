@@ -13,10 +13,9 @@ fun orNull(x: Any?): Boolean = x is Comparable<*>?
 fun <T> generic(x: T): Boolean = x is Comparable<*>
 fun kind(x: Any?): String = when (x) {
     null -> "null"
-    !is Comparable<*> -> "no"
     is String -> "text"
-    is Comparable<*> -> "yes"
-    else -> "other"
+    !is Comparable<*> -> "no"
+    else -> "yes"
 }
 
 fun main() {
