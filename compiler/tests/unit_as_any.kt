@@ -48,7 +48,7 @@ fun main() {
     println(x.toString() + " " + Unit.toString() + " " + nothing().toString())
     println(show(Unit) + show(nothing()) + show(asAny()) + show(asNullable()))
 
-    println("${x == Unit} ${x != Unit} ${Unit == x} ${Unit == Unit} ${nothing() == Unit}")
+    println("${x == Unit} ${x != Unit} ${Unit == x} ${Unit == nothing()} ${nothing() == Unit}")
     println("${x === Unit} ${asAny() === Unit} ${x !== Unit} ${nothing() === Unit}")
     println("${x == "kotlin.Unit"} ${x == asNullable()} ${same(Unit, nothing())} ${same<Any?>(x, null)}")
     println(x.hashCode() == asAny().hashCode())
