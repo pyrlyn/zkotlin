@@ -174,6 +174,17 @@ lit_err bad-hex 'fun main() { println(0xGG) }' 'invalid hex literal'
 lit_err bad-bin 'fun main() { println(0b102) }' 'invalid binary literal'
 lit_err empty-bin 'fun main() { println(0b) }' 'invalid binary literal'
 lit_err empty-hex 'fun main() { println(0x) }' 'invalid hex literal'
+lit_err recursive-methods 'class A { fun f() = g(); fun g() = f(); val x = f() }
+fun main() { println(A().x) }' "recursive function 'f' needs an explicit return type"
+lit_err recursive-functions 'fun even(n: Int) = if (n == 0) true else odd(n - 1)
+fun odd(n: Int) = if (n == 0) false else even(n - 1)
+fun main() { println(even(4)) }' "line 2: recursive function 'odd' needs an explicit return type"
+lit_err recursive-property 'val x = f()
+fun f() = x
+fun main() { println(x) }' "line 1: recursive property 'x' needs an explicit type"
+lit_err untyped-chain 'class A { val x = f(); fun f() = g()
+fun g() = missing() }
+fun main() { println(A().x) }' "line 2: unknown function 'missing'"
 lit_err bad-exp 'fun main() { println(1.0e) }' 'bad floating-point exponent'
 lit_err juxtapose 'fun main() { println(1 _0) }' "expected ',' or ')'"
 lit_err param-comma 'fun f(a: Int b: Int) = a
