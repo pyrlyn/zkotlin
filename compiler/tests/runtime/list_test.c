@@ -16,9 +16,9 @@ static void *t_realloc(void *p, size_t n) { return fail ? NULL : realloc(p, n); 
 int main(int argc, char **argv) {
     const char *what = argc > 1 ? argv[1] : "";
     if (!strcmp(what, "new")) { fail = 1; rt_list_new(NULL); }
+    else if (strcmp(what, "grow") && strcmp(what, "gc")) return 2;
     List *l = rt_list_new(NULL);
     if (!strcmp(what, "gc")) l->gc = 1; /* owned by an object of the collector: list_grow_gc */
-    else if (strcmp(what, "grow")) return 2;
     for (int i = 0; i < 10; i++) rt_list_add(l, i);
     if (l->len != 10 || l->data[9] != 9) return 3;
     fail = 1;

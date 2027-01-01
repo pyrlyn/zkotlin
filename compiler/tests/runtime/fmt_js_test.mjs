@@ -1,14 +1,10 @@
 // The number formatting of compiler/runtime/js/runtime.js against the C one: reads the lines of `fmt_test --list N` on
-// stdin (see list_fp in fmt_test.c) and formats the same bits with the JavaScript helpers. Run by run.sh.
-import { readFileSync } from "node:fs";
+// stdin (see list_fp in fmt_test.c) and formats the same bits with the JavaScript helpers. Run by run.sh, which passes
+// the module made of runtime.js and fmt_js_exports.js.
 import { createInterface } from "node:readline";
+import { pathToFileURL } from "node:url";
 
-const source = readFileSync(new URL("../../runtime/js/runtime.js", import.meta.url), "utf8");
-const js = new Function(`${source}
-buf = new ArrayBuffer(65536); _views();
-return { kfmt: _kfmt, strtof: _strtof, i64s: _i64s, ffmt: _ffmt,
-  format: (fmt, ...a) => { _wstr(16, fmt); return _format(16, a); },
-  strtod: s => { _wstr(1024, s); const v = _strtod(1024, 16); return [v, I32[4] - 1024]; } };`)();
+const { js } = await import(pathToFileURL(process.argv[2]).href);
 
 let checked = 0, failed = 0;
 function check(what, got, want) {

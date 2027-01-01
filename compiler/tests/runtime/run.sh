@@ -14,7 +14,8 @@ for c in new grow gc; do
 done
 echo "PASS list_test"
 if command -v node >/dev/null; then
-  "$out/fmt_test" --list "$((${1:-1000000} / 100 + 1000))" | node fmt_js_test.mjs || exit 1
+  cat ../../runtime/js/runtime.js fmt_js_exports.js >"$out/runtime.mjs"
+  "$out/fmt_test" --list "$((${1:-1000000} / 100 + 1000))" | node fmt_js_test.mjs "$out/runtime.mjs" || exit 1
 else echo "SKIP runtime.js formatting: node not found"; fi
 jver=$(javac -version 2>&1 | sed -n 's/^javac \([0-9]*\).*/\1/p')
 if [ -z "$jver" ] || [ "$jver" -lt 21 ]; then echo "SKIP KxRt tests: javac 21+ not found"; exit 0; fi
