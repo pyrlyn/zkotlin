@@ -1009,12 +1009,15 @@ class NativeBackend internal constructor(internal val prog: Program, internal va
             val savedFuncs = funcs.length; val savedLine = line
             val t = try {
                 beginBody(null, Ty.Unit); line = g.line
-                genExpr(g.init).t
-            } catch (e: CompileError) { null } finally { funcs.setLength(savedFuncs); line = savedLine }
-            if (t == null || t == Ty.Nothing || t == Ty.Args || t == Ty.RawPtr) continue
+                usedValue(genExpr(g.init)).t
+            } catch (e: CompileError) { globalErrors[g] = e; null } finally { funcs.setLength(savedFuncs); line = savedLine }
+            if (t == null || t == Ty.Nothing || t == Ty.Args || t == Ty.RawPtr && g.isVar) continue
             globalVars[g.name] = Local("@g.${g.name}", if (t == Ty.Unit) Ty.UnitV else t, g.isVar)
         }
     }
+
+    /** Why [probeGlobals] found no type for a top-level property. */
+    private val globalErrors = HashMap<VarS, CompileError>()
 
     /** Top-level properties: module globals, initialized in declaration order by @k.init.globals before main. */
     internal val globalVars = HashMap<String, Local>()
@@ -1096,8 +1099,8 @@ class NativeBackend internal constructor(internal val prog: Program, internal va
                 if (f !is FieldD || f.type != null) continue
                 line = f.init!!.line.takeIf { it != 0 } ?: c.line
                 try {
-                    val t = genExpr(f.init).t
-                    if (t == Ty.Unit || t == Ty.Nothing || t == Ty.RawPtr || t == Ty.Args) fail("property '${f.name}' of ${c.name} needs an explicit type")
+                    val t = usedValue(genExpr(f.init)).t
+                    if (t == Ty.Unit || t == Ty.Nothing || t == Ty.Args || t == Ty.RawPtr && f.isVar) fail("property '${f.name}' of ${c.name} needs an explicit type")
                     fs[ci.index(f.name)] = f.name to t
                 } catch (e: CompileError) { if (err == null) err = e }
             }
@@ -1130,6 +1133,30 @@ class NativeBackend internal constructor(internal val prog: Program, internal va
             methodSigs["${ci.ancestors.firstOrNull() ?: continue}.$n"]?.let { methodSigs["$cn.$n"] = it }
     }
 
+    /** [msg] about the function or top-level property [on], whose type is not inferred yet. */
+    private class UntypedYet(msg: String, val on: Any) : CompileError(msg)
+    private class RecursiveType(msg: String) : CompileError(msg)
+
+    private fun failFor(on: Any?, msg: String): Nothing = if (on == null) fail(msg) else throw UntypedYet("line $line: $msg", on)
+
+    private fun unknownMethod(ci: ClassInfo, n: String): Nothing =
+        failFor(inferPending.firstOrNull { (f, c) -> f.name == n && c != null && (c.name == ci.name || c.name in ci.ancestors) }?.first, "unknown method ${ci.name}.$n()")
+
+    /**
+     * What to report for [e] when inference is stuck: the error in the declaration that [e] waits for, and so on, or an
+     * error about a recursive declaration when those wait for each other, as in Kotlin.
+     */
+    private fun cause(e: CompileError, errs: Map<FunD, CompileError>): CompileError {
+        val seen = HashSet<Any>(); var x = e
+        while (x is UntypedYet) {
+            val on = x.on
+            if (!seen.add(on)) return if (on is FunD) RecursiveType("line ${on.line}: recursive function '${on.sourceName}' needs an explicit return type")
+                else RecursiveType("line ${(on as VarS).line}: recursive property '${on.name}' needs an explicit type")
+            x = (if (on is FunD) errs[on] else globalErrors[on]) ?: return x
+        }
+        return x
+    }
+
     /**
      * Infers return types of expression-bodied functions without one by generating (and discarding) their bodies.
      * Repeats while progress is made, so such functions may call each other in dependency order.
@@ -1154,13 +1181,15 @@ class NativeBackend internal constructor(internal val prog: Program, internal va
                 val t = try {
                     beginBody(ci, Ty.Unit); line = f.line; inCoroutine = suspends
                     f.params.forEachIndexed { i, p -> val l = declare(p.name, params[i], false, false); if (p.ctx) scopes.last().vars["\$ctx\$p${tmpN++}"] = l }
-                    genExpr(f.exprBody!!).t
+                    usedValue(genExpr(f.exprBody!!)).t
                 } catch (e: CompileError) { lastErr = e; errs[f] = e; null } finally { funcs.setLength(savedFuncs); line = savedLine; inCoroutine = false }
                 if (t == null) continue
                 if (t == Ty.Unit && fieldsPending.isNotEmpty() && !allowUnit) continue
                 line = f.line
-                if (t == Ty.RawPtr || t == Ty.Args) fail("expression-bodied function '${f.name}' needs an explicit return type")
-                val sig = FunSig(f.name, params, t, suspends)
+                if (t == Ty.Args) fail("expression-bodied function '${f.name}' needs an explicit return type")
+                // `override fun f() = null`: the result type of the overridden method, which says more than `Nothing?`.
+                val over = if (t != Ty.RawPtr || c == null) null else c.superClass?.let { s -> methodSigs["$s.${f.name}"] } ?: ci!!.supers.firstNotNullOfOrNull { ifaces[it]?.methods?.get(f.name) }
+                val sig = FunSig(f.name, params, over?.ret ?: t, suspends)
                 if (c == null) sigs[f.name] = sig
                 else {
                     c.superClass?.let { s -> methodSigs["$s.${f.name}"]?.let { if (!mayOverride(sig, it)) fail("override of '${f.name}' in ${c.name} changes its signature") } }
@@ -1171,9 +1200,10 @@ class NativeBackend internal constructor(internal val prog: Program, internal va
             }
             if (!progress && fieldsPending.isNotEmpty() && !allowUnit) { allowUnit = true; continue }
             if (!progress) {
-                fieldsPending.values.firstOrNull()?.let { throw it }
+                fieldsPending.values.firstOrNull()?.let { throw cause(it, errs) }
                 val (f, c) = inferPending.first(); line = f.line
-                if (lastErr != null && inferPending.size == 1) throw lastErr
+                if (lastErr != null && inferPending.size == 1) throw cause(lastErr, errs)
+                errs.values.map { cause(it, errs) }.let { es -> es.firstOrNull { it !is UntypedYet && it !is RecursiveType } ?: es.firstOrNull { it is RecursiveType } }?.let { throw it }
                 errs.values.firstOrNull { e -> inferPending.none { p -> "'${p.first.name}'" in (e.message ?: "") || p.first.name in (e.message ?: "") } }?.let { throw it }
                 fail(if (c == null) "expression-bodied function '${f.name}' needs an explicit return type" else "method '${f.name}' needs an explicit return type")
             }
@@ -1198,6 +1228,19 @@ class NativeBackend internal constructor(internal val prog: Program, internal va
         out.values.toList()
     }
 
+    /** Runs the initializer of [c]'s superclass [s] on `this` with the arguments [given] of the super call. */
+    private fun superInit(c: ClassD, s: String, given: List<E>) {
+        val bd = classDecls.getValue(s)
+        // Left as written where complete: an exception's own defaults are filled in by `excArgs`.
+        val plain = bd.ctorParams.none { it.vararg } && given.none { it is NamedE } && (s in PRELUDE_EXCEPTIONS || bd.ctorParams.drop(given.size).none { it.default != null })
+        val args = excArgs(s, if (!plain) allArgs(normalize(bd.ctorParams, CallE(NameE(s, line = c.line), emptyList(), given, null, line = c.line))) else given)
+        if (args.size != bd.ctorParams.size) fail("constructor $s expects ${bd.ctorParams.size} arguments")
+        val vals = args.mapIndexed { i, a -> resolve(bd.ctorParams[i].type).let { t -> coerce(argFor(a, t), t) } }
+        emit("call void @init.$s(ptr %this${vals.joinToString("") { ", ${it.t.llvm} ${it.v}" }})")
+        vals.forEach { releaseIfOwned(it) }
+        afterCall()
+    }
+
     /**
      * `@init.C(this, ctor params)`: runs the superclass initializer with the super-call arguments, stores the own
      * constructor properties, then the body property initializers and init blocks in order.
@@ -1215,16 +1258,10 @@ class NativeBackend internal constructor(internal val prog: Program, internal va
             if (p.ctx) scopes.last().vars["\$ctx\$p${tmpN++}"] = l
         }
         c.superClass?.let { s ->
-            val bd = classDecls.getValue(s)
-            val given = c.superArgs!!
-            // Left as written where complete: an exception's own defaults are filled in by `excArgs`.
-            val plain = bd.ctorParams.none { it.vararg } && given.none { it is NamedE } && (s in PRELUDE_EXCEPTIONS || bd.ctorParams.drop(given.size).none { it.default != null })
-            val args = excArgs(s, if (!plain) allArgs(normalize(bd.ctorParams, CallE(NameE(s, line = c.line), emptyList(), given, null, line = c.line))) else given)
-            if (args.size != bd.ctorParams.size) fail("constructor $s expects ${bd.ctorParams.size} arguments")
-            val vals = args.mapIndexed { i, a -> resolve(bd.ctorParams[i].type).let { t -> coerce(argFor(a, t), t) } }
-            emit("call void @init.$s(ptr %this${vals.joinToString("") { ", ${it.t.llvm} ${it.v}" }})")
-            vals.forEach { releaseIfOwned(it) }
-            afterCall()
+            // Named arguments run in the order they are written, in a block of their own (see [superInit]).
+            val o = sourceOrder(c.superArgs!!, c.line)
+            if (o == null) superInit(c, s, c.superArgs)
+            else genBlockBody(Block(o.pre + ExprS(CallE(NameE(SUPER_INIT, line = c.line), emptyList(), o.args, null, line = c.line), line = c.line)), false)
         }
         fun store(n: String, v0: Val) {
             val idx = ci.index(n); val ft = ci.fields[idx].second
@@ -1558,10 +1595,12 @@ class NativeBackend internal constructor(internal val prog: Program, internal va
                     emit("store ${t.llvm} zeroinitializer, ptr ${declare(s.name, t, true, true).slot}")
                     return
                 }
-                val v0 = usedValue(if (s.type != null) argFor(s.init, resolve(s.type), true) else genArg(s.init))
+                // `val b: Box<*> = Box(1)`: the arguments of the value.
+                val declared = s.type?.let { t -> if (hasStar(t)) starLocal(t, probeType(s.init)) else t }
+                val v0 = usedValue(if (declared != null) argFor(s.init, resolve(declared), true) else genArg(s.init))
                 if (v0.t == Ty.Nothing) return
                 // `val r = unitCall()`: a Unit local holds the `Unit$V` value.
-                val t = (s.type?.let { resolve(it) } ?: v0.t).let { if (it == Ty.Unit) Ty.UnitV else it }
+                val t = (declared?.let { resolve(it) } ?: v0.t).let { if (it == Ty.Unit) Ty.UnitV else it }
                 var v = coerce(v0, t)
                 if (t.isRef) v = consume(v)
                 val l = declare(s.name, t, s.isVar, true)
@@ -1577,6 +1616,7 @@ class NativeBackend internal constructor(internal val prog: Program, internal va
                     }
                     return
                 }
+                viewAssign(s)?.let { releaseIfOwned(genExpr(it)); return }
                 // `list += x` on a `val` calls add (or addAll for a collection): plusAssign. On a `var` it is `list = list + x`.
                 if ((s.op == "+=" || s.op == "-=") && s.target !is IndexE) {
                     val lt = probeType(s.target)
@@ -1996,6 +2036,7 @@ class NativeBackend internal constructor(internal val prog: Program, internal va
                 val w16 = e.op.endsWith("s16") // Short variable: the new value wraps at 16 bits
                 val op = e.op.removePrefix("pre").removeSuffix("s16")
                 val mname = if (op == "++") "inc" else "dec"
+                viewInc(e)?.let { return genExpr(it) }
                 onceRecv(e.target) { tg ->
                     // A reference read is borrowed from the variable/property; `assign` below releases that slot's
                     // value, which freed the old object while `x++` still returned it (use-after-free: `val old = c++`
@@ -2043,7 +2084,7 @@ class NativeBackend internal constructor(internal val prog: Program, internal va
                     // A class name as a value is its companion object (`val r: Random = Random`).
                     prog.companions[e.n] != null -> genExpr(NameE(prog.companions.getValue(e.n).first, line = e.line))
                     // Implicit receiver of a top-level extension function.
-                    else -> ofReceiver { MemberE(it, e.n, false, line = e.line) } ?: if (lookup("this") != null) narrowed(e, e.n, property(genExpr(NameE("this", line = e.line)), e.n)) else fail("unknown name '${e.n}'")
+                    else -> ofReceiver { MemberE(it, e.n, false, line = e.line) } ?: if (lookup("this") != null) narrowed(e, e.n, property(genExpr(NameE("this", line = e.line)), e.n)) else failFor(prog.globals.firstOrNull { it.name == e.n && it.type == null && it.name !in globalVars }, "unknown name '${e.n}'")
                 }
             }
             // `if (c) emptySet() else map.keys` of type `Set`: the keys are a list here.
@@ -2983,7 +3024,7 @@ class NativeBackend internal constructor(internal val prog: Program, internal va
         val n = methodName(Ty.Cls(sci.name), n0, e)
         val impl = sci.impl[n] ?: fail("abstract method ${sci.name}.$n() cannot be called via super")
         sci.methods[n]?.takeIf { it.typeParams.isNotEmpty() }?.let { return genGenericCall(it, e, classes.getValue(impl), genExpr(NameE("this", line = line))) }
-        val sig = methodSigs["${sci.name}.$n"] ?: fail("unknown method ${sci.name}.$n()")
+        val sig = methodSigs["${sci.name}.$n"] ?: unknownMethod(sci, n)
         val ps = methodParams(sci, n)
         val e2 = if (ps != null && (e.args.any { it is NamedE } || allArgs(e).size < ps.size || ps.any { it.vararg })) normalize(ps, e, NameE("this", line = line), sci) else e
         val args = methodArgs(sig, e2)
@@ -3540,6 +3581,11 @@ class NativeBackend internal constructor(internal val prog: Program, internal va
         if (n !in sigs && n !in classes) when (n) {
             "kxExcName" -> return exceptionName(e.args.single())
             IS_INIT -> return isInitialized(e.args.single())
+            SUPER_INIT -> {
+                val c = classDecls.getValue(owner!!.name)
+                superInit(c, c.superClass!!, e.args)
+                return Val("", Ty.Unit)
+            }
             in ARC_BUILTINS -> return genArcBuiltin(n, e)
             in MATH_FUNS -> if (e.args.size == 1) return genExpr(e.args[0]).let { a -> mathCall(MATH_FUNS.getValue(n), if (a.t == Ty.F32) Ty.F32 else Ty.F64, a) }
             "atan2" -> if (e.args.size == 2) { val a = genExpr(e.args[0]); val b = genExpr(e.args[1]); return mathCall(n, if (a.t == Ty.F32 && b.t == Ty.F32) Ty.F32 else Ty.F64, a, b) }
@@ -3951,7 +3997,7 @@ class NativeBackend internal constructor(internal val prog: Program, internal va
         }
         // `p(args)` for a property `p` of the class whose getter returns something callable.
         if (n !in sigs) probeType(NameE(n, line = line))?.takeIf(::callable)?.let { return invokeValue(genExpr(NameE(n, line = line)), e)!! }
-        val sig = sigs[n] ?: fail("unknown function '$n'")
+        val sig = sigs[n] ?: failFor(inferPending.firstOrNull { (f, c) -> c == null && f.name == n }?.first, "unknown function '$n'")
         val all = allArgs(e)
         if (sig.params.size != all.size) fail("$n expects ${sig.params.size} arguments")
         funDecls[n]?.let { suspendingCopy(it, e) }?.let { return genGenericCall(it, e) }
@@ -4009,9 +4055,12 @@ class NativeBackend internal constructor(internal val prog: Program, internal va
         if (f.params.size != allArgs(e).size) fail("${f.name} expects ${f.params.size} arguments")
         val env = LinkedHashMap<String, Ty>()
         if (e.typeArgs.isNotEmpty()) {
-            if (e.typeArgs.size != f.typeParams.size) fail("${f.name} expects ${f.typeParams.size} type arguments")
-            f.typeParams.forEachIndexed { i, tp -> env[tp] = resolve(e.typeArgs[i]) }
+            val named = f.typeParams.filter { !isStarParam(it) }
+            if (e.typeArgs.size != named.size) fail("${f.name} expects ${named.size} type arguments")
+            named.forEachIndexed { i, tp -> env[tp] = resolve(e.typeArgs[i]) }
         }
+        // The stars of the parameters follow from the arguments, also when the type arguments are written.
+        val infers = e.typeArgs.isEmpty() || f.typeParams.any(::isStarParam)
         // Owned receiver and evaluated arguments are released if a later argument throws (see [evalArgs]).
         val atBase = argTemps.size
         fun track(v: Val) { argTemps.add(Triple(v, tryStack.size, body)) }
@@ -4027,10 +4076,10 @@ class NativeBackend internal constructor(internal val prog: Program, internal va
             fun genericArg(a: E) = a is CallE && (a.callee as? NameE)?.n?.let { it in genericFuns && it !in sigs } == true
             // `::f` of an overloaded, generic or built-in function: resolved after the other arguments, from the bound parameter type.
             fun ovRef(a: E) = a is UnE && a.op == UnOp.REF && a.e is NullL && needsExpected(a.ref!!)
-            all.forEachIndexed { i, a -> if (a !is LambdaE && !genericArg(a) && !ovRef(a)) { rawN[i] = genExpr(a); track(rawN[i]!!); if (e.typeArgs.isEmpty()) cs.collect(f.params[i].type, rawN[i]!!.t, f.typeParams) } }
+            all.forEachIndexed { i, a -> if (a !is LambdaE && !genericArg(a) && !ovRef(a)) { rawN[i] = genExpr(a); track(rawN[i]!!); if (infers) cs.collect(f.params[i].type, rawN[i]!!.t, f.typeParams) } }
             if (all.any { it !is LambdaE && genericArg(it) }) {
                 val env0 = LinkedHashMap(env)
-                Constraints().also { c0 -> all.indices.forEach { i -> if (rawN[i] != null && e.typeArgs.isEmpty()) c0.collect(f.params[i].type, rawN[i]!!.t, f.typeParams) } }.solveInto(env0)
+                Constraints().also { c0 -> all.indices.forEach { i -> if (rawN[i] != null && infers) c0.collect(f.params[i].type, rawN[i]!!.t, f.typeParams) } }.solveInto(env0)
                 all.forEachIndexed { i, a ->
                     if (a is LambdaE || !genericArg(a)) return@forEachIndexed
                     val pt = f.params[i].type
@@ -4038,7 +4087,7 @@ class NativeBackend internal constructor(internal val prog: Program, internal va
                     val et = if (bound(pt)) { val sv = tenv; tenv = sv + env0; try { resolve(pt) } catch (_: CompileError) { null } finally { tenv = sv } } else null
                     rawN[i] = if (et != null) withExpected(a, et) { genExpr(a) } else genExpr(a)
                     track(rawN[i]!!)
-                    if (e.typeArgs.isEmpty()) cs.collect(pt, rawN[i]!!.t, f.typeParams)
+                    if (infers) cs.collect(pt, rawN[i]!!.t, f.typeParams)
                 }
             }
             cs.solveInto(env)
@@ -4099,6 +4148,8 @@ class NativeBackend internal constructor(internal val prog: Program, internal va
                     if (!isBound(pt.args[0])) bindExpectedRet(f, e, env)
                 }
                 if (isFn && pt.args.dropLast(1).any { !isBound(it) }) usageInfer(a.body, pt, f.typeParams, env)
+                if (ptn == "\$FnR" && !isBound(pt.args[0]) && unconstrainedReceiver(a.body, pt.args[0]))
+                    pt.args[0].args.forEach { if (it.name in f.typeParams && it.name !in env) env[it.name] = anyTy() }
                 val lps = if (isFn) pt.args.dropLast(1).map { res(it) }.takeIf { l -> l.all { it != null } }?.map { it!! } else null
                 val lrt = if (isFn) res(pt.args.last())?.let { if (it == Ty.UnitV) Ty.Unit else it } else null
                 // The library's functions take a list from the lambda; Kotlin's `flatMap` any collection.
@@ -4119,6 +4170,8 @@ class NativeBackend internal constructor(internal val prog: Program, internal va
             rawN.map { it!! }
         } finally { while (argTemps.size > atBase) argTemps.removeAt(argTemps.size - 1) } }
         bindExpectedRet(f, e, env)
+        // No argument says what a star stands for (`show(null)` for a `Box<*>?`): `Any?`, which holds every value.
+        for (tp in f.typeParams) if (tp !in env && isStarParam(tp)) env[tp] = anyTy()
         for (tp in f.typeParams) if (tp !in env) fail("cannot infer type parameter $tp of ${f.name}; pass it explicitly")
         val bound = f.typeParams.associateWith { env.getValue(it) }
         if (virtual != null) {
@@ -4323,9 +4376,19 @@ class NativeBackend internal constructor(internal val prog: Program, internal va
             val cd = genericClasses[(c.args.singleOrNull() as? NameE)?.n] ?: continue
             val tp = cd.typeParams.firstOrNull { it.startsWith("R\$") } ?: continue
             val cap = "\$cap\$" + tp.removePrefix("R\$")
-            // Read the class body as if written in the lambda: `$cap$$othisN.m(a)` -> `m(a)`, `$cap$x` -> `x`.
+            // Read the class body as if written in the lambda: `$cap$$othisN.m(a)` -> `m(a)`, `$cap$x` -> `x`, and a call of
+            // the class's own `fun foo() = "OK"` -> `"OK"`, for the type only.
             var strip: Subst? = null
+            val reading = HashSet<String>()
+            fun own(y: CallE): E? {
+                val n = (y.callee as? NameE)?.n ?: (y.callee as? MemberE)?.takeIf { !it.safe && (it.recv as? NameE)?.n == "this" }?.n ?: return null
+                if (y.args.isNotEmpty() || y.typeArgs.isNotEmpty() || y.lambda != null) return null
+                val body = cd.methods.singleOrNull { it.name == n && it.params.isEmpty() && it.typeParams.isEmpty() && it.ret == null }?.exprBody ?: return null
+                if (!reading.add(n)) return null
+                return try { strip!!.e(body) } finally { reading.remove(n) }
+            }
             strip = Subst(emptyMap(), rw = { y -> when {
+                y is CallE && own(y) != null -> own(y)
                 y is CallE && y.callee is MemberE && !y.callee.safe && (y.callee.recv as? NameE)?.n == cap ->
                     CallE(NameE(y.callee.n, line = y.line), y.typeArgs, y.args.map { strip!!.e(it) }, y.lambda?.let { strip!!.block(it) }, line = y.line)
                 y is NameE && y.n.startsWith("\$cap\$") -> NameE(y.n.removePrefix("\$cap\$"), line = y.line)
@@ -4589,8 +4652,8 @@ class NativeBackend internal constructor(internal val prog: Program, internal va
             owner = cls; retTy = Ty.Unit; line = f.line; inCoroutine = f.isSuspend; probedLambda = null
             scopes.clear(); scopes.add(Scope())
             f.params.forEachIndexed { i, p -> declare(p.name, ps[i], false, false) }
-            val t = genExpr(f.exprBody!!).t
-            if (t == Ty.RawPtr || t == Ty.Args) fail("expression-bodied function '${f.name}' needs an explicit return type")
+            val t = usedValue(genExpr(f.exprBody!!)).t
+            if (t == Ty.Args) fail("expression-bodied function '${f.name}' needs an explicit return type")
             return if (t == Ty.Nothing) Ty.Unit else t
         } finally {
             probingGeneric.remove(sym)
@@ -4636,7 +4699,9 @@ class NativeBackend internal constructor(internal val prog: Program, internal va
             val t = solve0(vals)
             return if (t == Ty.Str || boxName(t) == null) t else if ("Any" in ifaces) Ty.NBox(t) else throw NeedAny()
         }
-        private fun solve0(bs: List<Ty>): Ty = bs.distinct().singleOrNull() ?: bs.drop(1).fold(bs[0] as Ty?) { a, b -> a?.let { lub(it, b) } } ?: bs[0]
+        private fun solve0(bs: List<Ty>): Ty = bs.distinct().singleOrNull() ?: bs.drop(1).fold(bs[0] as Ty?) { a, b -> a?.let { common(it, b) } } ?: bs[0]
+        /** [lub], but not `Any` for a `D<Int>` and a `B<Int>` (`D<T>().apply(f)` with `f: B<T>.() -> Unit`): the first bound fits. */
+        private fun common(a: Ty, b: Ty): Ty? = lub(a, b)?.takeIf { !isAny(it) || isAny(a) || isAny(b) || supertypes(a).orEmpty().none { s -> s is Ty.Cls && s in supertypes(b).orEmpty() } }
     }
 
     /** Supertypes of a class/interface type, nearest first (the type itself, superclasses, then interfaces). */
@@ -5562,7 +5627,7 @@ class NativeBackend internal constructor(internal val prog: Program, internal va
             val impl = ci.impl[n] ?: fail("abstract method ${ci.name}.$n() cannot be called")
             return genGenericCall(f, e, classes.getValue(impl), r)
         }
-        val sig = methodSigs["${ci.name}.$n"] ?: fail("unknown method ${ci.name}.$n()")
+        val sig = methodSigs["${ci.name}.$n"] ?: unknownMethod(ci, n)
         if (ci.name !in poly) ci.impl[n]?.let { impl -> classDecls[impl]?.methods?.firstOrNull { it.name == n }?.let { suspendingCopy(it, e) }?.let { return genGenericCall(it, e, classes.getValue(impl), r) } }
         return callMethod(r, ci, n, sig, methodArgs(sig, e, r))
     }
@@ -6035,6 +6100,11 @@ class NativeBackend internal constructor(internal val prog: Program, internal va
         if ((op == BinOp.EQ || op == BinOp.NE) && tenv.isNotEmpty() && a.t != b.t && a.t in NUMERIC && b.t in NUMERIC && !CONST_RE.matches(a.v) && !CONST_RE.matches(b.v))
             return Val(if (op == BinOp.EQ) "false" else "true", Ty.I1)
         // A type parameter bound by a `null` argument (RawPtr) against a primitive: null is never equal to a number.
+        // An Int and a String in `a == b` with `a: A, b: B`: never equal.
+        if ((op == BinOp.EQ || op == BinOp.NE) && tenv.isNotEmpty() && (a.t == Ty.Str && isPrimitive(b.t) || b.t == Ty.Str && isPrimitive(a.t))) {
+            releaseIfOwned(a); releaseIfOwned(b)
+            return Val(if (op == BinOp.EQ) "false" else "true", Ty.I1)
+        }
         if ((op == BinOp.EQ || op == BinOp.NE) && tenv.isNotEmpty() && ((a.t == Ty.RawPtr && b.t in NUMERIC) || (b.t == Ty.RawPtr && a.t in NUMERIC))) {
             releaseIfOwned(a); releaseIfOwned(b)
             return Val(if (op == BinOp.EQ) "false" else "true", Ty.I1)

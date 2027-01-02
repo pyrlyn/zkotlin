@@ -80,7 +80,8 @@ collector as the native target, so programs behave the same (same output, same c
 - Single-use, same-block, side-effect-free values are inlined into their use; everything else is a `let`.
 - `frameaddress` / `stacksave` (the bounded release in `runtime.c`) use a depth counter `D`: 4 KB per level, so
   runtime.c's 4 MB release room (`REL_JS`, as `REL_STACK` on wasi) is 1024 nested releases.
-- libc lives in `runtime.js` (stdio with buffered stdout, `printf` formatting, strings, `strtod`, time, exit), with the
+- libc lives in `runtime.js` (stdio with buffered stdout, `printf` formatting, strings, `strtod`, time, exit; numbers
+  get the text of the C runtime and of C's `printf`, `compiler/tests/runtime/run.sh` compares them), with the
   `RT_JS` parts of `runtime.c`: Kotlin's number text in JavaScript (`toExponential` with `fmt_fp`'s shortest
   round-trip digits, ties to even) and the exception messages.
 

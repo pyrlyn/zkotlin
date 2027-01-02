@@ -1,0 +1,49 @@
+enum 1
+enum 2
+enum 3
+enum 4
+2 1 y4
+spread then named: 2 [3, 3] 1 | 81;1;2;arr3;
+named then spread: 3 [2, 2] 1 | 1;arr2;3;
+pos spread named: 1 [2, 2] 3 | 1;arr2;3;
+pos mixed named: 1 [2, 3, 3, 4] 5 | 1;2;arr3;4;5;
+named spread star: 90 [2, 2] 1 | 1;arr2;90;
+defaults: 90 [] 1 | 1;90;
+defaults2: 90 [1, 1] 91 | arr1;90;91;
+strs: 11T | t;arr1;
+strs2: 11x22T | arr1;arr2;t;
+ctor: [2, 2] | 1;arr2;3;
+D2.o: base 2 1 | 
+D2.p: base 2 1 | 1;2;
+D3: 1 | 1;arr2;3;
+D3b: 7 | 7;7;arr2;3;
+D3c: 5 | 1;arr2;5;
+D3d: 5 | s4;5;5;arr4;5;
+recv: 121[] | mk;1;2;
+recv2: 121[0, 0] | mk;arr0;1;2;
+recv3: 112[3, 3] | mk;1;2;arr3;
+safe null: null | mkn;
+safe: 121[] | mkq;1;2;
+generic: 21 | 1;2;
+generic ctor: 2 | 1;2;
+ext: 5 2 1 | 5;1;2;
+lambda: 60 1 2 | 1;60;body;2;
+lambda2: 60 1 2 | 1;60;body;2;
+recv var: 121[] | 1;2;
+var: 21 | 
+spread var: 90 [1] 3 | 3;90;
+spread var2: 1 [2] 3 | 3;
+spread mut: 1 [4] 3 | 3;
+anys: [1, 2]1[1, s]3 | 1;1;2;1;3;
+list of: [1, 1, u, 2, 2] | arr1;t;arr2;
+safe var: 121[] | mk;1;2;
+safe stmt: 0 | mkn;
+spread mut2: 90 [1] 1 | 1;90;
+invoke: 321 | mv;1;2;
+called variable: 154 | 4;5;
+property receiver: 516[]627[] | 81;81;1;81;2;
+global receiver: 112[]2 | 81;1;
+increments: 3133 | 
+local: 29[1] | 1;2;9;
+empty: T | t;
+empty2: T | t;

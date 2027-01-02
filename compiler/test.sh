@@ -170,10 +170,26 @@ lit_err() { # lit_err <name> <source> <fragment>
   if [ "$rc" = 1 ] && [[ "$msg" == *"error: "*"$3"* ]]; then echo "PASS $1"
   else echo "FAIL $1: exit $rc: $msg"; fail=1; fi
 }
+lit_err star-local-number 'class Box<T>(val v: T)
+fun main() { val b: Box<*> = Box(1); println(b.v == 1L) }' 'a variable of the type Box<*> that holds a primitive is not supported'
+lit_err builder-no-information 'class B<T> { var v: T? = null }
+fun <T> build(f: B<T>.() -> Unit): B<T> = B<T>().apply(f)
+fun main() { build { } }' 'lambda with receiver needs a known receiver type'
 lit_err bad-hex 'fun main() { println(0xGG) }' 'invalid hex literal'
 lit_err bad-bin 'fun main() { println(0b102) }' 'invalid binary literal'
 lit_err empty-bin 'fun main() { println(0b) }' 'invalid binary literal'
 lit_err empty-hex 'fun main() { println(0x) }' 'invalid hex literal'
+lit_err recursive-methods 'class A { fun f() = g(); fun g() = f(); val x = f() }
+fun main() { println(A().x) }' "recursive function 'f' needs an explicit return type"
+lit_err recursive-functions 'fun even(n: Int) = if (n == 0) true else odd(n - 1)
+fun odd(n: Int) = if (n == 0) false else even(n - 1)
+fun main() { println(even(4)) }' "line 2: recursive function 'odd' needs an explicit return type"
+lit_err recursive-property 'val x = f()
+fun f() = x
+fun main() { println(x) }' "line 1: recursive property 'x' needs an explicit type"
+lit_err untyped-chain 'class A { val x = f(); fun f() = g()
+fun g() = missing() }
+fun main() { println(A().x) }' "line 2: unknown function 'missing'"
 lit_err bad-exp 'fun main() { println(1.0e) }' 'bad floating-point exponent'
 lit_err juxtapose 'fun main() { println(1 _0) }' "expected ',' or ')'"
 lit_err param-comma 'fun f(a: Int b: Int) = a
@@ -201,6 +217,17 @@ lit_err exponent-trailing-separator 'fun main() { println(1e1_) }' 'invalid unde
 lit_err template-extra-token 'fun main() { println("${1 2}") }' 'unexpected token in string template'
 lit_err raw-template-extra-token 'fun main() { println("""${1
 2}""") }' 'line 2: unexpected token in string template'
+# A change of a view that would be lost in its copy (collection_views.kt has the supported ones).
+view_err() { lit_err "$1" "fun main() { val xs = mutableListOf(3, 1, 2); $2; println(xs) }" "$3"; }
+view_err reversed-set 'xs.asReversed()[0] = 9' "'set' of 'asReversed' is not supported"
+view_err reversed-set-op 'xs.asReversed()[0] += 9' "'set' of 'asReversed' is not supported"
+view_err reversed-inc 'xs.asReversed()[0]++' "'set' of 'asReversed' is not supported"
+view_err reversed-plus-assign 'xs.asReversed() += 9' "'+=' of 'asReversed' is not supported"
+view_err reversed-add 'xs.asReversed().add(9)' "'add' of 'asReversed' is not supported"
+view_err kept-view-set 'val r = xs.asReversed(); r[0] = 9' "'set' of 'asReversed' kept in a variable"
+view_err kept-view-inc 'val r = xs.subList(0, 2); r[0]++' "'set' of 'subList' kept in a variable"
+view_err kept-view-plus-assign 'val r = xs.asReversed(); r += 9' "'+=' of 'asReversed' kept in a variable"
+view_err keys-minus-assign 'val m = mutableMapOf(1 to 2); m.keys -= 1' "'-=' of 'keys' is not supported"
 # --target=js: front-end errors are reported as for native; a program runs under node (when installed).
 msg=$("$NKC" --target=js "$out/bad.kt" -o "$out/x.js" 2>&1)
 case "$msg" in *"line 2: unknown name 'nope'"*) echo "PASS target-js-error";; *) echo "FAIL target-js-error: $msg"; fail=1;; esac

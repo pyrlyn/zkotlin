@@ -19,9 +19,9 @@ Kotlin sources of `zkotlinc`, package `zkotlin`, built with Kotlin/Native by
 | --- | --- |
 | [`Pipeline.kt`](../compiler/src/Pipeline.kt) | `compileToIr`: source text to LLVM IR. The entry point shared by the driver and the JVM build. |
 | [`CompilationContext.kt`](../compiler/src/CompilationContext.kt) | Mutable state owned by one compilation. The pipeline is single-threaded. |
-| [`frontend/`](../compiler/src/frontend) | `Lexer.kt`, `Parser.kt` (AST in `Ast.kt`, types in `Types.kt`), `Prelude.kt` and `Kotlinx.kt` (library code in Kotlin, merged when used), `Uses.kt` (last-use analysis), `CombinedBindings.kt` (combined binding files). |
+| [`frontend/`](../compiler/src/frontend) | `Lexer.kt`, `Parser.kt` (AST in `Ast.kt`, types in `Types.kt`), `Prelude.kt` and `Kotlinx.kt` (library code in Kotlin, merged when used), `ArgumentOrder.kt` (source order of named arguments), `Uses.kt` (last-use analysis), `CombinedBindings.kt` (combined binding files). |
 | [`backend/Backend.kt`](../compiler/src/backend/Backend.kt) | The `Target` enum: `native`, `js`, `wasm`, `jvm`, `dotnet`. |
-| [`backend/native/`](../compiler/src/backend/native) | `NativeBackend.kt` (type checking and IR emission), `Generics.kt` (monomorphization), `SettledFunctions.kt` (functions that later generation passes skip), `NativeRc.kt`, `NativeArc.kt` and `ArcOpt.kt` (reference counting and ARC), `NativeCoroutines.kt`, `NativeDebug.kt`, `LlvmTarget.kt` and the Wasm-specific passes. |
+| [`backend/native/`](../compiler/src/backend/native) | `NativeBackend.kt` (type checking and IR emission), `Generics.kt` (monomorphization), `StarProjections.kt` (`Box<*>`), `SettledFunctions.kt` (functions that later generation passes skip), `NativeRc.kt`, `NativeArc.kt` and `ArcOpt.kt` (reference counting and ARC), `NativeCoroutines.kt`, `NativeDebug.kt`, `LlvmTarget.kt` and the Wasm-specific passes. |
 | [`backend/js/`](../compiler/src/backend/js) | `LlParser.kt`, `JsGen.kt`, `JsBackend.kt`: LLVM IR to JavaScript. |
 | [`backend/jvm/`](../compiler/src/backend/jvm) | `LlvmIr.kt` (IR parser, shared with the .NET backend), `JvmBackend.kt`, `LoopOutline.kt`, `ClassFile.kt`. |
 | [`backend/dotnet/`](../compiler/src/backend/dotnet) | `ClrCoroutines.kt`, `CilBackend.kt`, `CilDebug.kt`: LLVM IR to CIL. |

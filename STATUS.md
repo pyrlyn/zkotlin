@@ -160,7 +160,7 @@ Then copy the NewKotlin rows into `bench/table.md`.
 
 In-progress items are marked as such; numbers are only those already committed or in open PRs.
 
-- **GC (C):** all collectors but `compact` (Zig only, `native/gc/zig/src/compact.zig`) are C (`native/gc/c/{perceus,incremental,epoch,rc}/gc.c`, shared `common/*.inc`, API `zgc.h`). Pinned [pyrlyn/zgc](https://github.com/pyrlyn/zgc) package (`native/gc/build.zig.zon`, zgc#41 `2093b2e`, which includes the Linux aarch64 address fix); git submodule and vendored collector sources removed.
+- **GC (C):** all collectors but `compact` (Zig only, `native/gc/zig/src/compact.zig`) are C (`native/gc/c/{perceus,incremental,epoch,rc}/gc.c`, shared `common/*.inc`, API `zgc.h`). Pinned [pyrlyn/zgc](https://github.com/pyrlyn/zgc) package (`native/gc/build.zig.zon`, zgc `main` `bb0e481`, which includes the Linux aarch64 address fix and the collector fixes of zgc#45, #46 and #58); git submodule and vendored collector sources removed.
 - **Epoch collector:** #147 (short adaptive logs) is merged: `cyclic_garbage` peak RSS 22.6 -> 4.1 MiB.
   `epoch` is the default collector (Polar Quest, #161); the old default is now `perceus`.
   GC benchmark re-run: #148 (open). Faster GC benchmark runs (build cache, parallel builds, opt-in skip of slow

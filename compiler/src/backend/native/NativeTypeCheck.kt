@@ -32,10 +32,13 @@ internal fun NativeBackend.isCheck(v: Val, t0: TypeRef): String {
     val star = t.args.any { it.name == "*" }
     val target = if (star || t.name == "Number") null else resolveOrNull(t)
     if ((v.t == Ty.UnitV || v.t == Ty.Unit) && (target == Ty.UnitV || target == Ty.Unit)) return "true"
+    // The library's own comparable types do not implement the interface `Comparable` here.
+    val comparable = star && t.name == "Comparable"
+    if (comparable && (v.t.isNum || v.t == Ty.Char || v.t == Ty.I1)) return "true"
     if (v.t.llvm != "ptr") return if (target == v.t || t.name == "Any") "true" else "false"
     if (v.v == "null") return if (t.nullable) "true" else "false"
     val nonNull = if (t.nullable) "true" else emitT("icmp ne ptr ${v.v}, null")
-    if (t.name == "Any") return nonNull
+    if (t.name == "Any" || comparable && v.t == Ty.Str) return nonNull
     if (target == Ty.UnitV && isAny(v.t)) unitObject()?.let { unit ->
         val isUnit = emitT("icmp eq ptr ${v.v}, $unit")
         return if (t.nullable) emitT("or i1 $isUnit, ${emitT("icmp eq ptr ${v.v}, null")}") else isUnit
@@ -50,6 +53,7 @@ internal fun NativeBackend.isCheck(v: Val, t0: TypeRef): String {
     val special = if (isAny(v.t) && t.name in LISTY && (star || target is Ty.ListTy)) (if (target is Ty.ListTy) listOfNotNull(anyBoxName(target)?.let { "AnyBox$it" }) else (listOf("") + ANY_BOXED).map { "AnyBoxList$it" } + classes.keys.filter { it.startsWith("AnyBoxOf\$ArrayList") })
     else if (isAny(v.t) && star && t.name in MAP_TYPES) classes.keys.filter { it.startsWith("AnyBoxOf\$HashMap") } + instanceClasses(OBJ_MAP, true)
     else if (isAny(v.t) && star && t.name in setOf("Set", "MutableSet", "LinkedHashSet")) instanceClasses("HashSet", true)
+    else if (comparable) instanceClasses("Comparable", true) + classes.keys.filter { isEnumTy(Ty.Cls(it)) } + (if (isAny(v.t)) ANY_BOXED.map { "AnyBox$it" } else emptyList())
     else if (target == null && !star) when (t.name) {
         "Number" -> if (isAny(v.t)) listOf("Int", "Long", "Double", "Float", "Byte", "UInt", "ULong").map { "AnyBox$it" } else emptyList()
         "CharSequence" -> if (isAny(v.t)) listOf("AnyBoxString") else emptyList()
@@ -163,7 +167,7 @@ internal fun NativeBackend.genAs(cast: AsE): Val {
         return coerce(if (!e.type.nullable && !e.safe && v.t.llvm == "ptr" && v.v != "null") genNonNull(v) else v, Ty.Iface("Any"))
     if (e.type.name == "Number" && !isAny(v.t) && !v.t.isNum) fail("cast to Number is not supported")
     val star = e.type.args.any { it.name == "*" }
-    val target = if (e.type.name == "Any") v.t else if (star) (v.t.takeIf { v.t is Ty.Cls || v.t is Ty.Iface } ?: fail("unsupported cast to ${e.type.name}<*>")) else resolve(TypeRef(e.type.name, e.type.args, false))
+    val target = if (e.type.name == "Any") v.t else if (star) starArgs(e.type, v.t)?.let { resolve(TypeRef(it.name, it.args, false)) } ?: (v.t.takeIf { v.t is Ty.Cls || v.t is Ty.Iface } ?: fail("unsupported cast to ${e.type.name}<*>")) else resolve(TypeRef(e.type.name, e.type.args, false))
     // `c as Continuation<Any>` with `c: Continuation<IC>`: unchecked (erased) between instances of one generic
     // interface whose type arguments are all references (same layout of the objects behind them).
     if (v.t is Ty.Iface && target is Ty.Iface && v.t != target && !e0.safe) {
@@ -300,8 +304,12 @@ internal fun NativeBackend.genAsChecked(v: Val, type: TypeRef, target: Ty): Val 
 internal fun NativeBackend.smartCasts(cond: E, positive: Boolean): List<Pair<String, TypeRef>> = when {
     cond is IsE && isProperty(cond.e) -> if (cond.neg == positive || cond.type.args.any { it.name == "*" } || cond.type.name == "Any") emptyList()
         else stablePath(cond.e)?.let { p -> listOf(p to inferTypeArgs(cond.type, probeType(cond.e))) }.orEmpty()
-    cond is BinE && cond.op == (if (positive) BinOp.NE else BinOp.EQ) && isProperty(cond.l) && cond.r is NullL ->
-        stablePath(cond.l)?.let { listOf(it to TypeRef("\$nn", emptyList(), false)) }.orEmpty()
+    // `x is D<*>` with `x: B<Int>`: a `D<Int>`.
+    cond is IsE && cond.e is NameE && cond.neg != positive && cond.type.args.any { it.name == "*" } -> {
+        val from = lookup(cond.e.n)?.t ?: owner?.takeIf { cond.e.n == "this" }?.let { Ty.Cls(it.name) }
+        // A check against a supertype would only hide members.
+        listOfNotNull(starArgs(cond.type, from)?.takeIf { !statically(from!!, resolve(it)) }?.let { cond.e.n to it })
+    }
     cond is IsE && cond.e is NameE && cond.neg != positive && cond.type.args.none { it.name == "*" } && cond.type.name != "Any" -> listOf(cond.e.n to inferTypeArgs(cond.type, lookup(cond.e.n)?.t ?: owner?.takeIf { cond.e.n == "this" }?.let { Ty.Cls(it.name) }))
     // `x != null` narrows a nullable primitive local to its value.
     cond is BinE && ((cond.op == BinOp.NE && positive) || (cond.op == BinOp.EQ && !positive)) && cond.l is NameE && cond.r is NullL -> listOf(cond.l.n to TypeRef("\$nn", emptyList(), false))
