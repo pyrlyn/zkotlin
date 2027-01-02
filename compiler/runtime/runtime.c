@@ -421,7 +421,7 @@ static int hold_remove(Holders *h, void *obj) {
 int rt_relo_owner;
 
 List *rt_list_new(release_fn rel) {
-    List *l = malloc(sizeof *l);
+    List *l = must_alloc(sizeof *l);
     l->rc = 1; l->len = 0; l->cap = 0; l->data = NULL; l->rel = rel; l->h = (Holders){0}; l->gc = 0; l->ctrav = 0; LK(LK_LIST, 1);
     return l;
 }
@@ -429,6 +429,7 @@ List *rt_list_new(release_fn rel) {
 static __attribute__((noinline)) void list_grow_gc(List *l) {
     int64_t cap = l->cap ? l->cap * 2 : 10;
     int64_t *d = rt_gc_mem_alloc((size_t)cap * 8), *old = l->data;
+    if (!d) rt_panic("OutOfMemoryError");
     if (l->len) memcpy(d, old, (size_t)l->len * 8);
     STR(l->data, d); l->cap = cap;
     if (old) rt_gc_free_later(old);
@@ -440,7 +441,10 @@ void rt_list_add(List *l, int64_t v) {
         OWNER_MOD(l);
         return;
     }
-    if (l->len == l->cap) { l->cap = l->cap ? l->cap * 2 : 10; l->data = rt_gc_mem_realloc(l->data, (size_t)l->cap * 8); }
+    if (l->len == l->cap) {
+        l->cap = l->cap ? l->cap * 2 : 10; l->data = rt_gc_mem_realloc(l->data, (size_t)l->cap * 8);
+        if (!l->data) rt_panic("OutOfMemoryError"); /* --memory=arc: this is plain realloc */
+    }
     l->data[l->len++] = v;
 }
 /* Out-of-line, cold error path of the bounds check: keeps the hot accessors below tiny. */

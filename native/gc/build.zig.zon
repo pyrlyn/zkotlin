@@ -12,11 +12,11 @@
         "ensure_pkg.sh",
     },
     .dependencies = .{
-        // pyrlyn/zgc#41 (2093b2e): the renamed zgc package, ahead of the 48-bit page bitmap (zgc#26).
-        // See PROVENANCE.md. Wasm module budgets in compiler/tests/wasm/size-budget.txt match this pin.
+        // zgc main after pyrlyn/zgc#64 (bb0e481): the collector fixes of zgc#45, zgc#46 and zgc#58. See PROVENANCE.md.
+        // The Wasm module budgets in compiler/tests/wasm/size-budget.txt were measured on zgc#41 (2093b2e).
         .zgc = .{
-            .url = "git+https://github.com/pyrlyn/zgc#2093b2ef79b09a7bb5e6e4bd41247602877233d8",
-            .hash = "zgc-0.1.0-qQGyHu3fBwCK6hwwnBtrTIn5_saXnY5Ksi_rHUNV-zx-",
+            .url = "git+https://github.com/pyrlyn/zgc#bb0e4816f2d7b3fcc14aca4cf8c97fa215589f40",
+            .hash = "zgc-0.1.0-qQGyHtgjCACsyGNMHc7EqmQRo30hiUP3LrRK07oK6-Db",
         },
     },
 }

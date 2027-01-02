@@ -11,9 +11,35 @@ internal fun NativeBackend.viewCall(e: CallE): CallE? {
     val c = e.callee
     if (c !is MemberE || c.safe) return null
     val view = c.recv
-    if (view is NameE && (c.n in VIEW_CHANGES || c.n in LIST_CHANGES))
-        lookup(view.n)?.viewOf?.let { fail("'${c.n}' of '$it' kept in a variable is not supported; change the collection itself") }
+    if (view is NameE && (c.n in VIEW_CHANGES || c.n in LIST_CHANGES)) refuseKeptView(view, c.n)
     return if (view is MemberE) mapViewCall(e, c.n, view) else if (view is CallE && c.n in LIST_CHANGES) subListCall(e, c.n, view) else null
+}
+
+/** A change of a view kept in a variable would change the copy only. */
+private fun NativeBackend.refuseKeptView(view: NameE, change: String) {
+    lookup(view.n)?.viewOf?.let { fail("'$change' of '$it' kept in a variable is not supported; change the collection itself") }
+}
+
+/**
+ * `view[i] = v`, `view[i] += v` or `view += v`: the call that changes the collection itself. The other views, and a view
+ * kept in a variable, are refused as for a call. Null when [s] does not change a view.
+ */
+internal fun NativeBackend.viewAssign(s: AssignS): CallE? = viewChange(s, s.target, if (s.target is IndexE) "set" else s.op, s.line) { part ->
+    AssignS(viewTarget(s.target, part), s.op, s.value, line = s.line)
+}
+
+/** The same for `view[i]++` and the other forms of [PostIncE]. */
+internal fun NativeBackend.viewInc(e: PostIncE): CallE? = viewChange(e, e.target, "set", e.line) { part ->
+    ExprS(PostIncE(viewTarget(e.target, part), e.op, line = e.line), line = e.line)
+}
+
+private fun viewTarget(target: E, part: E): E = if (target is IndexE) IndexE(part, target.idx, line = target.line) else part
+
+private fun NativeBackend.viewChange(key: Any, target: E, change: String, line: Int, on: (E) -> S): CallE? {
+    val view = if (target is IndexE) target.recv else target
+    if (view is NameE) refuseKeptView(view, change)
+    if (view is MemberE && target === view && change != "=") viewName(view)?.let { fail("'$change' of '$it' is not supported; use remove or removeAll") }
+    return if (view is CallE && viewName(view) != null) changePart(key, view, change, line, on) else null
 }
 
 /** The name of the view of a map or list that [e] is, or null. */
@@ -34,14 +60,19 @@ private fun NativeBackend.mapViewCall(e: CallE, n: String, view: MemberE): CallE
     return if (n == "iterator") null else fail("'${view.n}.$n' of a map with these arguments is not supported")
 }
 
-private fun NativeBackend.subListCall(e: CallE, n: String, view: CallE): CallE? {
-    val c = view.callee
-    if (c is MemberE && c.n == "asReversed" && viewName(view) != null) fail("'$n' of 'asReversed' is not supported; change the list itself")
-    if (c !is MemberE || c.safe || c.n != "subList" || view.args.size != 2 || "kxChangePart" !in extFuns || probeType(c.recv) !is Ty.ListTy) return null
+private fun NativeBackend.subListCall(e: CallE, n: String, view: CallE): CallE? =
+    if (viewName(view) == null) null else changePart(e, view, n, e.line) { part ->
+        ExprS(CallE(MemberE(part, n, false, line = e.line), e.typeArgs, e.args, e.lambda, line = e.line), line = e.line)
+    }
+
+/** [change] made on the part of a list that [view] (`subList`) copies, which is then put back; `asReversed` is refused. */
+private fun NativeBackend.changePart(key: Any, view: CallE, change: String, line: Int, on: (E) -> S): CallE? {
+    val c = view.callee as MemberE
+    if (c.n == "asReversed") fail("'$change' of 'asReversed' is not supported; change the list itself")
+    if (view.args.size != 2 || "kxChangePart" !in extFuns) return null
     // Kept between generation passes: lambda classes are found by the identity of their blocks.
-    return compilationContext.subListCalls.getOrPut(e) {
+    return compilationContext.subListCalls.getOrPut(key) {
         val part = "\$part${scopeN++}"
-        val change = CallE(MemberE(NameE(part, line = e.line), n, false, line = e.line), e.typeArgs, e.args, e.lambda, line = e.line)
-        CallE(MemberE(c.recv, "kxChangePart", false, line = e.line), emptyList(), view.args + LambdaE(Block(listOf(ExprS(change, line = e.line)), listOf(part), listOf(null)), line = e.line), null, line = e.line)
+        CallE(MemberE(c.recv, "kxChangePart", false, line = line), emptyList(), view.args + LambdaE(Block(listOf(on(NameE(part, line = line))), listOf(part), listOf(null)), line = line), null, line = line)
     }
 }
