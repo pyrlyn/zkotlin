@@ -21,6 +21,7 @@ src/driver/Main.kt        compileToIr(src) = compileGenerics(withAny(src, withPr
                           (src = withSerializable(src) first: generated @Serializable serializers)
   frontend/Lexer.kt       tokens (K.ID / K.OP / K.NL / literals / EOF), each with a line
   frontend/Parser.kt      recursive descent -> AST (frontend/Ast.kt) AND most desugaring
+  frontend/ArgumentOrder.kt  calls with named arguments: receiver and arguments in temporaries, in source order
   frontend/Kotlinx.kt     kotlinx library subsets written in Kotlin, merged like the prelude: coroutines (runBlocking,
                           launch/async, Job, Channel, Flow on a single-threaded scheduler; suspend functions are
                           LLVM coroutines, see NativeBackend.genCoroutine/awaitCall) and serialization (Json,
@@ -95,7 +96,7 @@ while emitting IR.
 | arrays | primitive arrays are `Ty.Arr` (`rt_arr_new`: length, then elements), `Array<T>` is `Ty.ListTy`; constructors and `xArrayOf` in `genNamedCall` (`initLoop`, `initByValue` for `XArray(n, f)`, `spreadBlock` for `*xs` mixed with items, also in `packVararg`); more API in `Prelude.kt` (`ARRAY_EXT`, `ARRAY_MORE`) |
 | function-type supertypes | `class C : (Int) -> Int`, `object O : Int.() -> String`, `interface I : (String) -> String`: `Parser.fnSuper` records `$Fn`/`$FnR` with its type arguments; `classSupers` resolves them (with the twin); an interface gets an abstract `invoke` |
 | anonymous functions | `fun R.(p) = ...` in `primary()` is declared as a function `$afN` (local, or top level outside bodies) and used as `R::$afN`; with `context(...)` the reference takes the context values first; `l@ fun` labels its `return@l` |
-| calls | `genCall` -> `genNamedCall` (functions, constructors, built-ins) / `method` (receiver calls) / `invokeFn` (function values); default and named args `normalize`, varargs `packVararg` |
+| calls | `genCall` -> `genNamedCall` (functions, constructors, built-ins) / `method` (receiver calls) / `invokeFn` (function values); default and named args `normalize`, varargs `packVararg`; named arguments with side effects are stored in source order first (`callInSourceOrder` in the parser, `superInit` for the super call of a class) |
 | type checks | `isCheck`, `genAs`, smart casts `smartCasts` / `applyCasts` |
 | star projections | `StarProjections.kt`: `starParams` makes `fun f(b: Box<*>)` generic over the star (compiled per instance); `starArgs` fills the stars of a cast, check or local variable from the static type of the value. No type holds every `Box<T>`: a result, a property or a list of different boxes is an error |
 | exceptions | `genTry`, `throwValue`, `unwind` (no C++ EH; status checked after calls in `afterCall`) |

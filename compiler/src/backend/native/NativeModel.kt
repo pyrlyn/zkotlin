@@ -58,6 +58,8 @@ internal val NANOS = setOf("kotlin.system.getTimeNanos", "getTimeNanos", "System
 
 /** Suffix of the vtable slot holding a bridged override's own implementation (see computeBridges). */
 internal const val NARROW = "#narrow"
+/** `$superInit(args)`: the call of the superclass initializer, a statement of a block that first evaluates arguments. */
+internal const val SUPER_INIT = "\$superInit"
 /** vtable entries before the interface-method slots (see genClass). */
 internal const val VT_HEADER = 5
 /** Standard exception types `throw` accepts, with the qualified name printed for an uncaught exception. */
