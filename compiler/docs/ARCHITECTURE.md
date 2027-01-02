@@ -97,6 +97,7 @@ while emitting IR.
 | anonymous functions | `fun R.(p) = ...` in `primary()` is declared as a function `$afN` (local, or top level outside bodies) and used as `R::$afN`; with `context(...)` the reference takes the context values first; `l@ fun` labels its `return@l` |
 | calls | `genCall` -> `genNamedCall` (functions, constructors, built-ins) / `method` (receiver calls) / `invokeFn` (function values); default and named args `normalize`, varargs `packVararg` |
 | type checks | `isCheck`, `genAs`, smart casts `smartCasts` / `applyCasts` |
+| star projections | `StarProjections.kt`: `starParams` makes `fun f(b: Box<*>)` generic over the star (compiled per instance); `starArgs` fills the stars of a cast, check or local variable from the static type of the value. No type holds every `Box<T>`: a result, a property or a list of different boxes is an error |
 | exceptions | `genTry`, `throwValue`, `unwind` (no C++ EH; status checked after calls in `afterCall`) |
 | return type inference | `inferReturnTypes` (expression bodies); failure -> "needs an explicit return type" |
 | stdlib methods | built-in methods on String/List/Map/arrays are hand-written cases in `method`, `listLambda`, `genNamedCall`; or Kotlin code in `Prelude.kt` (preferred for new API when performance is not critical) |

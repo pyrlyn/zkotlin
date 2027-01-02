@@ -28,7 +28,7 @@ fun renameOverloads(p: Program): Program {
 }
 
 fun compileGenerics(p00: Program): String {
-    val p0 = boxCapturedVars(rewriteStatics(renameOverloads(p00)))
+    val p0 = boxCapturedVars(rewriteStatics(starParams(renameOverloads(p00))))
     val generic = p0.classes.filter { it.typeParams.isNotEmpty() }.associateBy { it.name }
     val inst = LinkedHashMap<String, ClassD>()
     val extraClasses = LinkedHashMap<String, ClassD>()

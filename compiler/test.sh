@@ -170,6 +170,11 @@ lit_err() { # lit_err <name> <source> <fragment>
   if [ "$rc" = 1 ] && [[ "$msg" == *"error: "*"$3"* ]]; then echo "PASS $1"
   else echo "FAIL $1: exit $rc: $msg"; fail=1; fi
 }
+lit_err star-local-number 'class Box<T>(val v: T)
+fun main() { val b: Box<*> = Box(1); println(b.v == 1L) }' 'a variable of the type Box<*> that holds a primitive is not supported'
+lit_err builder-no-information 'class B<T> { var v: T? = null }
+fun <T> build(f: B<T>.() -> Unit): B<T> = B<T>().apply(f)
+fun main() { build { } }' 'lambda with receiver needs a known receiver type'
 lit_err bad-hex 'fun main() { println(0xGG) }' 'invalid hex literal'
 lit_err bad-bin 'fun main() { println(0b102) }' 'invalid binary literal'
 lit_err empty-bin 'fun main() { println(0b) }' 'invalid binary literal'
