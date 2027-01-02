@@ -93,10 +93,11 @@ Polar Quest / GC status refreshed 2026-12-04 against main `b7013f8` and zgc main
 - `when (val x = ...)` (golden `when_subject_variable`); a name in nested lambdas with receivers belongs to the innermost receiver that has it, and `data object` prints its name (golden `nested_receivers`).
 - FFI demos: HTTP/1.0 server on sockets (`ffi/ffi_http`) and SQLite DAO (`ffi/ffi_sqlite`, `-lsqlite3` via `<test>.link`), both under --leak-check. Analysis: `docs/KTOR_ROOM.md`.
 
-## 2. Current numbers
-- `compiler/test.sh`: ALL PASSED (Mac).
-- Upstream (`compiler/tests/upstream`, JetBrains/kotlin @ cd1cb3f): 4155/4155 kept tests pass; 55 candidates miscompile
-  and are not kept ([report](../compiler/tests/upstream/report.md)).
+## 2. Historical numbers and current verification
+
+- The [historical native report](../compiler/tests/upstream/report.md) at cd1cb3f records
+  4155 passes, 55 miscompiles, one compiler crash, 1331 unsupported cases and 3039 N/A.
+  See [matched compatibility results and open work](upstream-compatibility.md) for fresh measurements.
   The macOS [leak baseline](../compiler/tests/upstream/leak-baseline-macos.txt) tracks outstanding failures
   from `run.py --leak-check`.
 - Reference tests (`~/Grok/upref`, 119 files, rerun on this branch): 80/119 PASS, 39 UNSUPPORTED, no MISCOMPILE/crash.

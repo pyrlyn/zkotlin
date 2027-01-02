@@ -45,6 +45,7 @@ other with relative Markdown links, so they work the same in Obsidian and on Git
 
 ## Testing
 
+- [Upstream compatibility](upstream-compatibility.md) covers matched cases, targets and remaining gaps.
 - [Testing](testing.md): golden, leak, GC, ARC and upstream tests.
 - [Upstream Kotlin tests](../compiler/tests/upstream/README.md): how tests are imported from
   JetBrains/kotlin and re-run.
