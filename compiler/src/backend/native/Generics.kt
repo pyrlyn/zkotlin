@@ -186,28 +186,47 @@ private fun withVirtualInstances(p: Program, uses: Collection<NeedVirtual>, made
 private val INLINE_LAMBDAS = setOf("map", "filter", "forEach", "sumOf", "count", "usePinned")
 
 private fun boxCapturedVars(p: Program): Program {
+    val implicitIt = -2
     var used = false
     /** Variables of a function type with a receiver: `s.f(1)` is a use of `f`. */
     val receiverFuns = HashSet<String>()
     fun receiverFun(callee: E): String? = (callee as? MemberE)?.n?.takeIf { it in receiverFuns && !callee.safe }
-    /** Lambda nesting depth of each `var` declaration (min) and of assignments to each name (max). */
-    fun names(b: Block, out: MutableMap<String, Int>, decl: MutableMap<String, Int>, reads: MutableMap<String, Int>, inline: Boolean = true) {
+    /**
+     * The `var`s of [b] that need a cell: assigned by a lambda inside their own, or read by one and assigned anywhere.
+     * Each name means the nearest declaration around its use. Only the names are returned: a second `var` of the same
+     * name gets a cell too, which costs time but changes nothing.
+     */
+    fun captured(b: Block, inline: Boolean): Set<String> {
+        val assigned = HashSet<String>(); val assignedInside = HashSet<String>(); val readInside = HashSet<String>()
         val w = object {
-            /** Names shadowed inside the current lambda (its parameters and local declarations). */
-            val shadow = ArrayList<String>()
-            fun lam(bl: Block, d: Int) {
-                val names = bl.params.ifEmpty { listOf("it") } + bl.stmts.filterIsInstance<VarS>().map { it.name }
-                shadow.addAll(names); blk(bl, d); repeat(names.size) { shadow.removeAt(shadow.size - 1) }
+            /** The names in scope, innermost last, with the lambda depth of a `var`, [implicitIt] or -1 for everything else. */
+            val scope = ArrayList<Pair<String, Int>>()
+            fun use(n: String, d: Int, write: Boolean) {
+                // An `it` that is assigned is never the implicit parameter.
+                val at = scope.lastOrNull { it.first == n && !(write && it.second == implicitIt) }?.second ?: return
+                if (at < 0) return
+                if (write) assigned.add(n)
+                if (d > at) (if (write) assignedInside else readInside).add(n)
             }
             /** [d], or one deeper for what a change of a `subList` evaluates in the lambda that [viewAssign] and [viewCall] make. */
             fun inPart(view: E?, d: Int) = if (((view as? CallE)?.callee as? MemberE)?.n == "subList") d + 1 else d
-            fun asg(t: E, d: Int) { if (t is NameE) out[t.n] = maxOf(out[t.n] ?: -1, d) }
+            /** [names]: declared for [bl] only; [after] still sees the variables of [bl]. */
+            fun blk(bl: Block, d: Int, names: List<String> = emptyList(), kind: Int = -1, after: () -> Unit = {}) {
+                val outer = scope.size
+                names.forEach { scope.add(it to kind) }
+                bl.stmts.forEach { st(it, d) }
+                after()
+                while (scope.size > outer) scope.removeAt(scope.size - 1)
+            }
+            fun lam(bl: Block, d: Int) = if (bl.params.isEmpty()) blk(bl, d, listOf("it"), implicitIt) else blk(bl, d, bl.params)
+            fun asg(t: E, d: Int) { if (t is NameE) use(t.n, d, write = true) }
             fun e(x: E, d: Int) {
                 when (x) {
-                    is NameE -> if (x.n !in shadow) reads[x.n] = maxOf(reads[x.n] ?: -1, d)
+                    is NameE -> use(x.n, d, write = false)
                     is PostIncE -> { asg(x.target, d); e(x.target, d) }
                     is StrL -> x.parts.forEach { if (it is E) e(it, d) }
-                    is CallE -> { receiverFun(x.callee)?.let { if (it !in shadow) reads[it] = maxOf(reads[it] ?: -1, d) }; e(x.callee, d); val a = (x.callee as? MemberE)?.let { inPart(it.recv, d) } ?: d; x.args.forEach { e(it, a) }; x.lambda?.let { lam(it, if (inline && x.callee is MemberE && x.callee.n in INLINE_LAMBDAS) d else d + 1) } }
+                    // Inline builtin lambdas (forEach, map, ...) are expanded in place, so they do not add depth.
+                    is CallE -> { receiverFun(x.callee)?.let { use(it, d, write = false) }; e(x.callee, d); val a = (x.callee as? MemberE)?.let { inPart(it.recv, d) } ?: d; x.args.forEach { e(it, a) }; x.lambda?.let { lam(it, if (inline && x.callee is MemberE && x.callee.n in INLINE_LAMBDAS) d else d + 1) } }
                     is MemberE -> e(x.recv, d)
                     is IndexE -> { e(x.recv, d); e(x.idx, inPart(x.recv, d)) }
                     is BinE -> { e(x.l, d); e(x.r, d) }
@@ -218,54 +237,65 @@ private fun boxCapturedVars(p: Program): Program {
                     is IfE -> { e(x.cond, d); blk(x.th, d); x.el?.let { blk(it, d) } }
                     is WhenE -> { x.subj?.let { e(it, d) }; x.branches.forEach { (c, bl) -> c?.forEach { e(it, d) }; blk(bl, d) } }
                     is LambdaE -> lam(x.body, d + 1)
-                    is TryE -> { blk(x.body, d); x.catches.forEach { blk(it.body, d) }; x.fin?.let { blk(it, d) } }
+                    is TryE -> { blk(x.body, d); x.catches.forEach { blk(it.body, d, listOf(it.name)) }; x.fin?.let { blk(it, d) } }
                     else -> {}
                 }
             }
             fun st(x: S, d: Int) {
                 when (x) {
-                    is VarS -> { if (x.isVar) decl[x.name] = minOf(decl[x.name] ?: Int.MAX_VALUE, d); e(x.init, d) }
+                    is VarS -> { e(x.init, d); scope.add(x.name to if (x.isVar) d else -1) }
                     is AssignS -> { asg(x.target, d); e(x.target, d); e(x.value, inPart((x.target as? IndexE)?.recv ?: x.target, d)) }
                     is IncS -> { asg(x.target, d); e(x.target, d) }
-                    is WhileS -> { e(x.cond, d); blk(x.body, d) }
-                    is ForS -> { e(x.iter, d); blk(x.body, d) }
+                    is WhileS -> if (x.isDo) blk(x.body, d, after = { e(x.cond, d) }) else { e(x.cond, d); blk(x.body, d) }
+                    is ForS -> { e(x.iter, d); blk(x.body, d, listOf(x.name)) }
                     is RetS -> x.e?.let { e(it, d) }
                     is ExprS -> e(x.e, d)
                     is JumpS -> {}
                     is LocalDeclS -> {}
                 }
             }
-            // Inline builtin lambdas (forEach, map, ...) are expanded in place, so they do not add depth.
-            fun blk(bl: Block, d: Int) = bl.stmts.forEach { st(it, d) }
         }
         w.blk(b, 0)
+        // Not the value of `return@label` ([returnLocal]): the jump after it needs the lambda expanded in place anyway.
+        return (assignedInside + (readInside intersect assigned)).filterTo(HashSet()) { !it.startsWith(RETURN_LOCAL) }
     }
     fun box(body: Block): Block {
         receiverFuns.clear()
         Subst(emptyMap(), srw = { x -> if (x is VarS && x.isVar && (x.type?.name == "\$FnR" || x.type?.name == "\$FnRS")) receiverFuns.add(x.name); null }).block(body)
-        // Box a var assigned inside a closure, or read by a closure and reassigned anywhere (the closure must see it).
-        fun captured(inline: Boolean): Set<String> {
-            val assigned = HashMap<String, Int>(); val decl = HashMap<String, Int>(); val reads = HashMap<String, Int>()
-            names(body, assigned, decl, reads, inline)
-            // Not the value of `return@label` ([returnLocal]): the jump after it needs the lambda expanded in place anyway.
-            return decl.filter { (n, d) -> !n.startsWith(RETURN_LOCAL) && ((assigned[n] ?: -1) > d || (reads[n] ?: -1) > d && n in assigned) }.keys
-        }
         // Whether `x.forEach { }` is inlined depends on the type of `x`, not known yet: genLambda reports the variables of
         // the ones that are not.
-        val certain = captured(true); val possible = captured(false)
+        val certain = captured(body, inline = true); val possible = captured(body, inline = false)
         val boxed = certain + possible.filter { it in compilationContext.closureVars }
         compilationContext.unboxedVars.addAll(possible - boxed)
         if (boxed.isEmpty()) return body
         used = true
         lateinit var sub: Subst
         fun cell(n: String, line: Int) = MemberE(NameE(n, line = line), "v", false, line = line)
-        sub = Subst(emptyMap(), { x -> if (x is NameE && x.n in boxed) cell(x.n, x.line)
-            else if (x is CallE && receiverFun(x.callee)?.let { it in boxed } == true)
+        /** Names that mean something nearer than the variable with the cell. */
+        var hidden = emptySet<String>()
+        /** [hidden] at the end of the last block. */
+        var inBlock = emptySet<String>()
+        sub = object : Subst(emptyMap(), { x -> if (x is NameE && x.n in boxed && x.n !in hidden) cell(x.n, x.line)
+            else if (x is CallE && receiverFun(x.callee)?.let { it in boxed && it !in hidden } == true)
                 CallE(cell((x.callee as MemberE).n, x.line), x.typeArgs, (listOf(x.callee.recv) + x.args).map { sub.e(it) }, x.lambda?.let { sub.block(it) }, line = x.line)
             else null },
             { x -> if (x is VarS && x.isVar && x.name in boxed)
                 VarS(x.name, false, null, CallE(NameE("\$Ref"), listOfNotNull(x.type), listOf(sub.e(x.init)), null, line = x.line), line = x.line)
-                else null })
+                else if (x is WhileS && x.isDo) {
+                    // The condition after the body still sees the variables of the body.
+                    val body = sub.block(x.body); val around = hidden
+                    hidden = inBlock
+                    WhileS(sub.e(x.cond), body, true).also { it.label = x.label; hidden = around }
+                } else null }) {
+            override fun block(b: Block, declared: String?): Block {
+                val around = hidden
+                hidden = around + b.params + listOfNotNull(declared)
+                val stmts = b.stmts.map { st -> s(st).also { if (st is VarS) hidden = if (st.isVar && st.name in boxed) hidden - st.name else hidden + st.name } }
+                inBlock = hidden
+                hidden = around
+                return Block(stmts, b.params, b.paramTypes)
+            }
+        }
         return sub.block(body)
     }
     fun boxE(x: E): E { val b = Block(listOf(ExprS(x))); val nb = box(b); return if (nb === b) x else (nb.stmts.single() as ExprS).e }
