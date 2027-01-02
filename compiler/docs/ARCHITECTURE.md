@@ -103,6 +103,7 @@ while emitting IR.
 | exceptions | `genTry`, `throwValue`, `unwind` (no C++ EH; status checked after calls in `afterCall`) |
 | return type inference | `inferReturnTypes` (expression bodies, retried with the untyped properties until all have a type); when it is stuck, `cause` finds the first real error, or the recursive declaration -> "needs an explicit return type" |
 | stdlib methods | built-in methods on String/List/Map/arrays are hand-written cases in `method`, `listLambda`, `genNamedCall`; or Kotlin code in `Prelude.kt` (preferred for new API when performance is not critical) |
+| contracts | `contract { }` of `kotlin.contracts` is no part of the body (`Parser.functionBlock`): `returns...() implies c` is kept by the line of the function (`Contracts`) and `contractCasts` puts the arguments of a call into `c`, for `smartCasts`; `callsInPlace` is skipped |
 | runtime | `runtime/runtime.c` (`rt_*`: strings, lists, maps, printing); memory manager behind `native/gc/c/zgc.h` |
 
 ## Strings, shifts, and literals

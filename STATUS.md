@@ -37,6 +37,8 @@ Kernel time ns (in-process clock), peak RSS (`/usr/bin/time -l`), CPU % = (user+
   Name-based `(val a, var x = b)` reads properties; the short forms `val (a, x = b)` do so in a program that renames in one.
   Multi-argument indexing `a[i, j]` (get/set, compound assignment, `++`/`--` as statements and expressions, vararg
   `get`/`set`). Vararg primary-constructor properties; collection literals as parameter defaults (`xs: List<T> = []`).
+- Contracts: `contract { }` has no code; `returns(...) implies ...` and `returnsNotNull() implies ...` give smart casts at the
+  calls. That a `callsInPlace` lambda runs once is not checked, like other definite assignment.
 - Extension properties: top-level `val`/`var` with getter and setter (extension functions `$prop$x` / `$set$x`, also
   generic `val <T> T.x` and `inline get()`) and member extension properties in class/object/interface bodies (member
   extensions `mext$$prop$x` / `mext$$set$x`; abstract without accessors in interfaces and `abstract` members).

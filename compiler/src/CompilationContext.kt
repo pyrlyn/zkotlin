@@ -34,6 +34,8 @@ class CompilationContext {
     val nestedClasses = HashMap<String, String>()
     /** Names that [uniqueNestedNames] gave to nested classes -> the names that the program wrote. */
     val uniqueNested = HashMap<String, String>()
+    /** See [Contracts]. */
+    internal val contracts = HashMap<Int, ContractD?>()
     val ctxRecvFnTypes = ArrayList<Pair<List<TypeRef>, Int>>()
     val recvCallNames = HashMap<CallE, NameE>()
     /** The lambda of each `filterIsInstance<R>()` call: one per call, as a lambda class is found by its block. */
