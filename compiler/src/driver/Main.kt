@@ -233,7 +233,7 @@ private fun compile(args: Array<String>) {
         val sourceDir = if ('/' in input) input.substringBeforeLast('/') else DEBUG_DEFAULT_DIR
         val exports = mutableSetOf<String>()
         val frontend = clrMark()
-        val ir = compileToIr(readFile(input), sourceFile, sourceDir, emitDebugInfo = true, clrExceptions = true, clrObjects = true, clrExports = exports)
+        val ir = compileToIr(readFile(input), sourceFile, sourceDir, emitDebugInfo = true, clrExceptions = true, clrObjects = true, clrExports = exports, companionBlocks = envZk("COMPANION_BLOCKS") != "0")
         clrPhase("frontend_ns", frontend)
         if (o.onlyIr) writeFile(output, ir) else linkDotnet(ir, output, runtime, exports, input, debugPath(sourceDir, sourceFile))
         return
@@ -319,7 +319,7 @@ private fun compile(args: Array<String>) {
     }
     val sourceFile = input.substringAfterLast('/').ifEmpty { DEBUG_DEFAULT_FILE }
     val sourceDir = if ('/' in input) input.substringBeforeLast('/') else DEBUG_DEFAULT_DIR
-    val lowered = try { compileToIr(readFile(input), sourceFile, sourceDir, emitDebugInfo = emitLl || onlyIr) } catch (e: CompileError) {
+    val lowered = try { compileToIr(readFile(input), sourceFile, sourceDir, emitDebugInfo = emitLl || onlyIr, companionBlocks = envZk("COMPANION_BLOCKS") != "0") } catch (e: CompileError) {
         fprintf(stderr, "%s: error: %s\n", input, e.message); exit(1); return
     }
     if (arc && !reportArcCycles(input, o.arcCycles ?: "warn")) { exit(1); return }
