@@ -42,6 +42,8 @@ val Ty.llvm: String get() = when (this) {
 val Ty.isRef: Boolean get() = this is Ty.Cls || this is Ty.ListTy || this is Ty.MapTy || this is Ty.Iface || this is Ty.NBox || this == Ty.SB || this == Ty.Weak || this == Ty.Str || this is Ty.Arr
 /** Ref types whose refcount sits 8 bytes before the pointer (strings point at their chars). */
 val Ty.hasPrefixRc: Boolean get() = this == Ty.Str || this is Ty.Arr
+/** `Unit`, as a result or as a stored value. */
+val Ty.isUnit: Boolean get() = this == Ty.Unit || this == Ty.UnitV
 val Ty.isNum: Boolean get() = isInt || isFp
 val Ty.isFp: Boolean get() = this == Ty.F32 || this == Ty.F64
 val Ty.isInt: Boolean get() = this == Ty.I8 || this == Ty.I32 || this == Ty.I64 || this == Ty.U32 || this == Ty.U64

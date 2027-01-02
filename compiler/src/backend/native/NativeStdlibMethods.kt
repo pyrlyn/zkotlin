@@ -692,7 +692,7 @@ internal fun NativeBackend.method(r: Val, n0: String, e0: CallE): Val {
         }
         (t.isNum && n in setOf("toInt", "toUInt", "toLong", "toULong", "toByte", "toDouble", "toFloat", "toString")) ||
             // `Int?.toString()` too: appendVal prints a null NBox as "null".
-            ((t == Ty.Char || t == Ty.I1 || t is Ty.ListTy || t is Ty.Arr || t is Ty.NBox) && n == "toString" && e.args.isEmpty()) -> {
+            ((t == Ty.Char || t == Ty.I1 || t is Ty.ListTy || t is Ty.Arr || t is Ty.NBox || t.isUnit) && n == "toString" && e.args.isEmpty()) -> {
             if (n == "toString") { val sb = emitT("call ptr @rt_sb_new()"); appendVal("rt_sb_", "ptr $sb, ", r); return Val(emitT("call ptr @rt_sb_done(ptr $sb)"), Ty.Str, true) }
             val target = when (n) { "toInt" -> Ty.I32; "toUInt" -> Ty.U32; "toLong" -> Ty.I64; "toULong" -> Ty.U64; "toByte" -> Ty.I8; "toFloat" -> Ty.F32; else -> Ty.F64 }
             when {
@@ -857,12 +857,12 @@ internal fun NativeBackend.listLambda(r: Val, t: Ty.ListTy, n: String, lam: Bloc
     // An abrupt exit abandons both the receiver and any partially built result.
     // All lists use rt_list_release. The allocation below supplies the element destructor.
     val v = withPendingTemp(r) {
-        if (res.isEmpty()) genBlockBody(lam, true)
+        if (res.isEmpty()) genBlockBody(lam, n != "forEach")
         else withPendingTemp(Val(res, t, true)) { genBlockBody(lam, true) }
     }
     scopes.removeAt(scopes.size - 1)
     when (n) {
-        "map" -> { mapTy = v.t; val c = consume(v); emit("call void @rt_list_add(ptr $res, i64 ${toSlot(c)})") }
+        "map" -> { val x = if (v.t == Ty.Unit) coerce(usedValue(v), Ty.UnitV) else v; mapTy = x.t; val c = consume(x); emit("call void @rt_list_add(ptr $res, i64 ${toSlot(c)})") }
         "filter" -> {
             val add = label("lam.add")
             condBr(coerce(v, Ty.I1).v, add, ls)
@@ -900,7 +900,7 @@ internal fun NativeBackend.listLambda(r: Val, t: Ty.ListTy, n: String, lam: Bloc
     }
     body.insert(initPos, init)
     return when (n) {
-        "map" -> { if (mapTy == Ty.Unit && mixedJoin != null) throw NeedAny(); if (mapTy == Ty.Unit) fail("map lambda must return a value"); Val(res, Ty.ListTy(mapTy), true) }
+        "map" -> { if (mapTy == Ty.Unit) fail("map lambda must return a value"); Val(res, Ty.ListTy(mapTy), true) }
         "filter" -> Val(res, t, true)
         "sumOf", "count" -> Val(emitT("load ${accTy.llvm}, ptr $acc"), accTy)
         else -> Val("", Ty.Unit)

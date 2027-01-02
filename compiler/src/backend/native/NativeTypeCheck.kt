@@ -35,10 +35,14 @@ internal fun NativeBackend.isCheck(v: Val, t0: TypeRef): String {
     // The library's own comparable types do not implement the interface `Comparable` here.
     val comparable = star && t.name == "Comparable"
     if (comparable && (v.t.isNum || v.t == Ty.Char || v.t == Ty.I1)) return "true"
-    if (v.t.llvm != "ptr") return if (target == v.t || (target == null && t.name == "Any")) "true" else "false"
+    if (v.t.llvm != "ptr") return if (target == v.t || t.name == "Any") "true" else "false"
     if (v.v == "null") return if (t.nullable) "true" else "false"
     val nonNull = if (t.nullable) "true" else emitT("icmp ne ptr ${v.v}, null")
     if (t.name == "Any" || comparable && v.t == Ty.Str) return nonNull
+    if (target == Ty.UnitV && isAny(v.t)) unitObject()?.let { unit ->
+        val isUnit = emitT("icmp eq ptr ${v.v}, $unit")
+        return if (t.nullable) emitT("or i1 $isUnit, ${emitT("icmp eq ptr ${v.v}, null")}") else isUnit
+    }
     if (target != null && statically(v.t, target)) return nonNull
     if (!(v.t is Ty.Cls || v.t is Ty.Iface)) return if (target == v.t) nonNull else "false"
     // The object over a library collection ([toIterable]) does not tell which one it is.
@@ -157,7 +161,9 @@ internal fun NativeBackend.genAs(cast: AsE): Val {
         }
     }
     val v = genExpr(e.e)
-    if (e.type.name == "Any" && "Any" in ifaces && (anyBoxName(v.t) != null || v.t is Ty.Iface || v.t is Ty.Cls))
+    // `x as T` in an instance with `T = Unit` is unchecked, and a Unit result is the one `Unit`.
+    if (!e0.safe && tenv[e0.type.name]?.isUnit == true) { releaseIfOwned(v); return Val("false", Ty.UnitV) }
+    if (e.type.name == "Any" && "Any" in ifaces && (anyBoxName(v.t) != null || v.t.isUnit || v.t is Ty.Iface || v.t is Ty.Cls))
         // `x as Any` of a reference that may be null at run time (an unchecked `T` result): NullPointerException.
         return coerce(if (!e.type.nullable && !e.safe && v.t.llvm == "ptr" && v.v != "null") genNonNull(v) else v, Ty.Iface("Any"))
     if (e.type.name == "Number" && !isAny(v.t) && !v.t.isNum) fail("cast to Number is not supported")
@@ -202,13 +208,30 @@ internal fun NativeBackend.genAs(cast: AsE): Val {
     }
     if (v.t.llvm != "ptr") {
         if (v.t == target) return v
-        if ((v.t == Ty.Unit || v.t == Ty.UnitV) && (target == Ty.Unit || target == Ty.UnitV)) return coerce(v, target)
+        if (v.t.isUnit && target.isUnit) return coerce(v, target)
+        // `f() as? Int` and `4 as? Unit`: never a Unit and something else.
+        if (e.safe && (v.t.isUnit || target.isUnit)) return Val("null", if (target.llvm == "ptr") target else Ty.NBox(target))
         fail("unsupported cast from ${v.t} to $target")
     }
     if (v.v == "null") {
         if (e.type.nullable || e.safe) return Val("null", target)
     }
     if (statically(v.t, target) && (e.type.nullable || e.safe) && v.v != "null") return Val(v.v, target, v.owned)
+    // `x as? Unit`, `x as Unit?`, `x as Unit` from Any: the one `Unit` is its own object, not a box.
+    if (target == Ty.UnitV && v.t == Ty.NBox(target) && e.safe) return v
+    if (target == Ty.UnitV && isAny(v.t)) unitObject()?.let { unit ->
+        val orNull = Ty.NBox(target)
+        if (e.safe) {
+            val r = emitT("select i1 ${isCheck(v, TypeRef(e.type.name, e.type.args, false))}, ptr $unit, ptr null")
+            releaseIfOwned(v)
+            return Val(r, orNull)
+        }
+        val r = genAsChecked(v, e.type, orNull)
+        if (e.type.nullable) return r
+        releaseIfOwned(r)
+        return Val("false", target)
+    }
+    if (target == Ty.UnitV && e.safe && !isAny(v.t)) { releaseIfOwned(v); return Val("null", Ty.NBox(target)) }
     val unboxing = isAny(v.t) && anyBoxName(target) != null
     // `a as T` (T unbounded, so nullable) unboxing from Any in an instance where T is a primitive or String:
     // a null passes through for String; otherwise checked like a non-null cast.

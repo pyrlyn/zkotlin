@@ -2162,6 +2162,9 @@ fun withAny(src: String, p: Program): Program {
     val concrete = p.classes.filter { it.typeParams.isEmpty() }.sortedByDescending { depth(it) }
     val sb = StringBuilder()
     sb.append("fun anyToString__(x: Any?): String {\n    if (x == null) return \"null\"\n")
+    // `Unit` is its own object here (NativeBackend.unitObject), except on .NET.
+    val unit = !compilationContext.clrObjects && "Unit" !in byName
+    if (unit) sb.append("    if (x is Unit) return \"kotlin.Unit\"\n")
     for (b in ANY_BOXED) sb.append("    if (x is AnyBox$b) return \"\${x.v}\"\n")
     for (c in concrete) when {
         c.enumEntries != null -> sb.append("    if (x is `${c.name}`) return x.name\n")
@@ -2173,6 +2176,7 @@ fun withAny(src: String, p: Program): Program {
     for (b in listOf("") + ANY_BOXED) sb.append("    if (x is AnyBoxList$b) return \"\${x.v}\"\n")
     sb.append("    return \"Any\"\n}\n")
     sb.append("fun anyEquals__(a: Any?, b: Any?): Boolean {\n    if (a == null) return b == null\n    if (b == null) return false\n")
+    if (unit) sb.append("    if (a is Unit) return b is Unit\n")
     for (b in ANY_BOXED) sb.append(if (b == "Double" || b == "Float") "    if (a is AnyBox$b) return b is AnyBox$b && a.v.compareTo(b.v) == 0\n" else "    if (a is AnyBox$b) return b is AnyBox$b && a.v == b.v\n")
     for (c in concrete) when {
         has(c, "equals") -> sb.append("    if (a is `${c.name}`) return a.equals(b)\n")
