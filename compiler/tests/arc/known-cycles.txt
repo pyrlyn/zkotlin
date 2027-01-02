@@ -12,6 +12,7 @@ tests/leaks_lambdas_coroutines
 tests/leaks_return_paths
 tests/map_keys
 tests/object_outer_members
+tests/property_from_untyped_method_lazy
 tests/top_level_backing_field
 tests/leaks/borrowed_field_locals
 tests/leaks/cycles

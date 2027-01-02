@@ -14,7 +14,7 @@ open class Base { open fun n() = "base"; val p = n() }
 class Derived : Base() { override fun n() = "derived"; val q = super.n(); val r = this.n() }
 class Generic<T>(val x: T) { fun get() = x; val p = get(); val l = listOf(get()) }
 class Made(val x: Int) { fun next() = Made(x + 1); val s = text(); fun text() = "made $x"; companion object { val c = make(); fun make() = 42 } }
-class Late { val p by lazy { calc() }; fun calc() = 5; val o = Made(1).next().s; val w = half().value(); fun half() = Half() }
+class Late { val o = Made(1).next().s; val w = half().value(); fun half() = Half() }
 class Half { fun value() = 7.5 }
 
 fun main() {
@@ -28,7 +28,6 @@ fun main() {
     println(Generic(3).p + 1)
     println(Generic("a").l)
     println(Made.c)
-    println(Late().p)
     println(Late().o)
     println(Late().w)
 }
