@@ -183,11 +183,29 @@ function $memchr(p, c, n) { const k = U8.subarray(p, p + (n >>> 0)).indexOf(c & 
 function $strchr(p, c) { c &= 255; for (;; p++) { const x = U8[p]; if (x === c) return p; if (!x) return 0; } }
 function $atoi(p) { return parseInt(_cstr(p), 10) | 0; }
 function _strtod(p, endp) {
-  const s = _cstr(p), m = /^[ \t\n\r\f\v]*([+-]?(?:inf(?:inity)?|nan|(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?))/i.exec(s);
+  const s = _cstr(p), m = /^[ \t\n\r\f\v]*([+-]?(?:inf(?:inity)?|nan|0x(?:[\da-f]+\.?[\da-f]*|\.[\da-f]+)(?:p[+-]?\d+)?|(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?))/i.exec(s);
   if (endp) I32[endp >> 2] = m ? p + m[0].length : p;
   if (!m) return 0;
   const t = m[1].toLowerCase().replace(/^([+-]?)inf(inity)?$/, "$1Infinity");
-  return t.endsWith("nan") ? NaN : Number(t);
+  return t.includes("0x") ? _hexd(t) : t.endsWith("nan") ? NaN : Number(t);
+}
+// The value of the lowercase hexadecimal number t ("-0x1.8p3"), rounded to even.
+function _hexd(t) {
+  const [, sign, a, b, e] = /^([+-]?)0x([\da-f]*)\.?([\da-f]*)(?:p(.*))?$/.exec(t);
+  let m = BigInt("0x0" + a + b), k = (+e || 0) - 4 * b.length, r = 0;
+  const bits = m ? m.toString(2).length : 0, keep = Math.min(53, bits + k + 1074); // bits of m that the double holds
+  if (bits && bits + k > 1024) r = Infinity;
+  else if (bits && keep >= 0) {
+    if (bits > keep) {
+      const cut = BigInt(bits - keep), rest = BigInt.asUintN(bits - keep, m), half = 1n << cut - 1n;
+      m >>= cut; k += bits - keep;
+      if (rest > half || rest === half && m & 1n) m++;
+    }
+    r = Number(m);
+    if (k < -1000) { r *= 2 ** -1000; k += 1000; } // 2 ** k alone could be 0
+    r *= 2 ** k;
+  }
+  return sign === "-" ? -r : r;
 }
 function $strtod(p, e) { return _strtod(p, e); }
 function $strtof(p, e) { return Math.fround(_strtod(p, e)); }
@@ -294,8 +312,8 @@ function _format(fp, a) {
       case "s": { const p = a[ai++]; s = p ? _cstr(p) : "(null)"; if (prec >= 0) s = s.substring(0, prec); break; }
       case "p": s = "0x" + (a[ai++] >>> 0).toString(16); break;
       case "f": case "F": case "e": case "E": case "g": case "G": case "a": case "A": {
-        const x = a[ai++]; s = _ffmt(x, c, prec < 0 ? 6 : prec, flags);
-        if (flags.includes("0") && !flags.includes("-") && width > 0 && isFinite(x)) { const neg = s[0] === "-" || s[0] === "+" || s[0] === " "; s = neg ? s[0] + s.slice(1).padStart(width - 1, "0") : s.padStart(width, "0"); }
+        const x = a[ai++]; s = _ffmt(x, c, prec, flags);
+        if (flags.includes("0") && !flags.includes("-") && width > 0 && isFinite(x)) { const k = /^[-+ ]?(0x)?/i.exec(s)[0].length; s = s.slice(0, k) + s.slice(k).padStart(width - k, "0"); }
         break;
       }
       default: s = "%" + c;
@@ -313,6 +331,7 @@ function _ffmt(x, c, p, flags) {
   if (!isFinite(x)) s = x !== x ? "nan" : "inf";
   else {
     const lc = c.toLowerCase();
+    if (p < 0 && lc !== "a") p = 6;
     if (lc === "f") s = _fixed(x, p);
     else if (lc === "e") s = _exp(x, p);
     else if (lc === "g") {
@@ -320,13 +339,44 @@ function _ffmt(x, c, p, flags) {
       const X = x === 0 ? 0 : +_exp(x, P - 1).split("e")[1];
       s = P > X && X >= -4 ? _fixed(x, P - 1 - X) : _exp(x, P - 1);
       if (!flags.includes("#") && s.includes(".")) { const [m, e] = s.split("e"); s = m.replace(/\.?0+$/, "") + (e !== undefined ? "e" + e : ""); }
-    } else s = x.toString(16);
+    } else s = _hexf(x, p, flags.includes("#"));
   }
   if (up) s = s.toUpperCase();
   return sign + s;
 }
-function _exp(x, p) { const s = x.toExponential(Math.min(p, 100)); const [m, e] = s.split("e"); const n = +e; return m + "e" + (n < 0 ? "-" : "+") + String(Math.abs(n)).padStart(2, "0"); }
-function _fixed(x, p) { if (x < 1e21) return x.toFixed(Math.min(p, 100)); const i = BigInt(x).toString(); return p > 0 ? i + "." + "0".repeat(p) : i; }
+// %a of a finite x >= 0 as glibc writes it; p < 0 gives the digits the value has.
+function _hexf(x, p, alt) {
+  _cd[0] = x;
+  const be = _ci[1] >>> 20;
+  let m = BigInt(_ci[1] & 1048575 | (be && 1048576)) << 32n | BigInt(_ci[0] >>> 0), d = 13;
+  if (p >= 0 && p < 13) { // round to p digits, ties to even
+    const cut = BigInt(4 * (13 - p)), rest = m & (1n << cut) - 1n, half = 1n << cut - 1n;
+    m >>= cut; d = p; if (rest > half || rest === half && m & 1n) m++;
+  }
+  const s = m.toString(16).padStart(d + 1, "0"), e = x === 0 ? 0 : be ? be - 1023 : -1022;
+  let f = s.slice(s.length - d); if (d === 0) f = "";
+  f = p < 0 ? f.replace(/0+$/, "") : f.padEnd(p, "0");
+  return "0x" + s.slice(0, s.length - d) + (alt || f ? "." : "") + f + "p" + (e < 0 ? "-" : "+") + Math.abs(e);
+}
+// toExponential and toFixed round ties up; C rounds them to even.
+function _exp(x, p) {
+  p = Math.min(p, 100);
+  let [m, e] = x.toExponential(p).split("e");
+  if (p < 100 && x.toExponential(p + 1).includes("5e")) {
+    const [t, k] = x.toExponential(100).split("e"); // the exact digits: a tie has only zeros after the 5
+    if (/^50*$/.test(t.slice(p + 2)) && t[p && p + 1] % 2 === 0) { m = t.slice(0, p ? p + 2 : 1); e = k; }
+  }
+  return m + e[0].padStart(2, "e") + e.slice(1).padStart(2, "0");
+}
+function _fixed(x, p) {
+  if (x >= 1e21) { const i = BigInt(x).toString(); return p > 0 ? i + "." + "0".repeat(p) : i; }
+  p = Math.min(p, 100);
+  if (p < 100 && !Number.isInteger(x * 2 ** p) && Number.isInteger(x * 2 ** (p + 1))) { // a tie: p + 1 decimals, the last is 5
+    const t = x.toFixed(p + 1).slice(0, p ? -1 : -2);
+    if (t.at(-1) % 2 === 0) return t;
+  }
+  return x.toFixed(p);
+}
 
 // ---- runtime.c under RT_JS: number text and uncaught-exception messages without printf ----------------------------
 // decimal text of the i64 (a, ah); u: unsigned
