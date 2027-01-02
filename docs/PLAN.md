@@ -162,7 +162,7 @@ Rule for every step: one change -> `compiler/test.sh` green, upstream 3093/3093,
 - Done: incremental Bacon–Rajan collector (`--gc=incremental`, #7, #8, #9). It remains selectable and is the only additional pause-reduction method.
 - Open: thread-local allocation buffers (TLABs) are not started. Tracked in #6; plan in [zgc `docs/next-epochs-tlab.md`](https://github.com/pyrlyn/zgc/blob/main/docs/next-epochs-tlab.md).
 - Cancelled: type-based acyclic analysis, arenas/regions, hazard pointers.
-- Note: the pin is `37267d2` on zgc branch `epoch48-fix` (#276): `5180e36` plus the 48-bit epoch page bitmap ([zgc#26](https://github.com/pyrlyn/zgc/pull/26)) and the test stub, without the perceus changes that grew wasm modules. See `native/gc/PROVENANCE.md`.
+- Note: the pin is `bb0e481`, zgc `main` with the fixes of [zgc#45](https://github.com/pyrlyn/zgc/pull/45), [zgc#46](https://github.com/pyrlyn/zgc/pull/46) and [zgc#58](https://github.com/pyrlyn/zgc/pull/58). See [`native/gc/PROVENANCE.md`](../native/gc/PROVENANCE.md).
 - Benchmark thresholds track the latest baseline.
 
 ## 4. Open PRs and decisions

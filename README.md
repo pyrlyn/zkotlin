@@ -145,7 +145,7 @@ Rules, the C ABI, threads, platforms and limits: [compiler/docs/arc.md](compiler
 - [Benchmarks](#benchmarks): ZKotlin vs Kotlin/Native 2.5.0 (this README). How to rerun the suite: [docs/benchmarks.md](docs/benchmarks.md).
 - [Architecture](compiler/docs/ARCHITECTURE.md): pipeline, key files, how to add a feature (start here to contribute).
 - [GC](native/gc/README.md), [STATUS.md](STATUS.md), [bench/table.md](bench/table.md), feature roadmap [#22](https://github.com/pyrlyn/zkotlin/issues/22).
-- GC is a pinned [pyrlyn/zgc](https://github.com/pyrlyn/zgc) package (`zgc` in [`native/gc/build.zig.zon`](native/gc/build.zig.zon), zgc#41 `2093b2e`, which includes the Linux aarch64 address fix; default `--gc-runtime=zig`). No git submodule and no vendored collector sources. See [`native/gc/README.md`](native/gc/README.md).
+- GC is a pinned [pyrlyn/zgc](https://github.com/pyrlyn/zgc) package (`zgc` in [`native/gc/build.zig.zon`](native/gc/build.zig.zon), zgc `main` `bb0e481`, which includes the Linux aarch64 address fix and the collector fixes of zgc#45, #46 and #58; default `--gc-runtime=zig`). No git submodule and no vendored collector sources. See [`native/gc/README.md`](native/gc/README.md).
 
 ## License
 

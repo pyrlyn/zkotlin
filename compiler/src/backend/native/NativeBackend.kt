@@ -1575,6 +1575,7 @@ class NativeBackend internal constructor(internal val prog: Program, internal va
                     }
                     return
                 }
+                viewAssign(s)?.let { releaseIfOwned(genExpr(it)); return }
                 // `list += x` on a `val` calls add (or addAll for a collection): plusAssign. On a `var` it is `list = list + x`.
                 if ((s.op == "+=" || s.op == "-=") && s.target !is IndexE) {
                     val lt = probeType(s.target)
@@ -1994,6 +1995,7 @@ class NativeBackend internal constructor(internal val prog: Program, internal va
                 val w16 = e.op.endsWith("s16") // Short variable: the new value wraps at 16 bits
                 val op = e.op.removePrefix("pre").removeSuffix("s16")
                 val mname = if (op == "++") "inc" else "dec"
+                viewInc(e)?.let { return genExpr(it) }
                 onceRecv(e.target) { tg ->
                     // A reference read is borrowed from the variable/property; `assign` below releases that slot's
                     // value, which freed the old object while `x++` still returned it (use-after-free: `val old = c++`

@@ -199,15 +199,17 @@ private fun boxCapturedVars(p: Program): Program {
                 val names = bl.params.ifEmpty { listOf("it") } + bl.stmts.filterIsInstance<VarS>().map { it.name }
                 shadow.addAll(names); blk(bl, d); repeat(names.size) { shadow.removeAt(shadow.size - 1) }
             }
+            /** [d], or one deeper for what a change of a `subList` evaluates in the lambda that [viewAssign] and [viewCall] make. */
+            fun inPart(view: E?, d: Int) = if (((view as? CallE)?.callee as? MemberE)?.n == "subList") d + 1 else d
             fun asg(t: E, d: Int) { if (t is NameE) out[t.n] = maxOf(out[t.n] ?: -1, d) }
             fun e(x: E, d: Int) {
                 when (x) {
                     is NameE -> if (x.n !in shadow) reads[x.n] = maxOf(reads[x.n] ?: -1, d)
                     is PostIncE -> { asg(x.target, d); e(x.target, d) }
                     is StrL -> x.parts.forEach { if (it is E) e(it, d) }
-                    is CallE -> { receiverFun(x.callee)?.let { if (it !in shadow) reads[it] = maxOf(reads[it] ?: -1, d) }; e(x.callee, d); x.args.forEach { e(it, d) }; x.lambda?.let { lam(it, if (inline && x.callee is MemberE && x.callee.n in INLINE_LAMBDAS) d else d + 1) } }
+                    is CallE -> { receiverFun(x.callee)?.let { if (it !in shadow) reads[it] = maxOf(reads[it] ?: -1, d) }; e(x.callee, d); val a = (x.callee as? MemberE)?.let { inPart(it.recv, d) } ?: d; x.args.forEach { e(it, a) }; x.lambda?.let { lam(it, if (inline && x.callee is MemberE && x.callee.n in INLINE_LAMBDAS) d else d + 1) } }
                     is MemberE -> e(x.recv, d)
-                    is IndexE -> { e(x.recv, d); e(x.idx, d) }
+                    is IndexE -> { e(x.recv, d); e(x.idx, inPart(x.recv, d)) }
                     is BinE -> { e(x.l, d); e(x.r, d) }
                     is UnE -> e(x.e, d)
                     is NamedE -> e(x.e, d)
@@ -223,7 +225,7 @@ private fun boxCapturedVars(p: Program): Program {
             fun st(x: S, d: Int) {
                 when (x) {
                     is VarS -> { if (x.isVar) decl[x.name] = minOf(decl[x.name] ?: Int.MAX_VALUE, d); e(x.init, d) }
-                    is AssignS -> { asg(x.target, d); e(x.target, d); e(x.value, d) }
+                    is AssignS -> { asg(x.target, d); e(x.target, d); e(x.value, inPart((x.target as? IndexE)?.recv ?: x.target, d)) }
                     is IncS -> { asg(x.target, d); e(x.target, d) }
                     is WhileS -> { e(x.cond, d); blk(x.body, d) }
                     is ForS -> { e(x.iter, d); blk(x.body, d) }

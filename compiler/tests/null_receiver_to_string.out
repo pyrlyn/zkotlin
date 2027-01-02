@@ -1,0 +1,20 @@
+null 0 null
+Named(n1) 7 Point(x=1, y=2)
+n2! 7 Point(x=2, y=3)
+4
+0
+true
+Segment(from=null, to=Point(x=1, y=2)) 0
+null 0
+elvis
+null 0
+null 0 #t 3
+null l RIGHT
+null 0 (1, a)
+null 0
+null null Point(x=3, y=4) 0 7
+null/Holder Point(x=5, y=6)/Holder
+[null, Point(x=7, y=8)]
+null Point(x=7, y=8)
+null
+caught no text

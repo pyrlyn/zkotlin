@@ -19,6 +19,7 @@ import java.math.MathContext;
 import java.math.RoundingMode;
 import java.nio.charset.StandardCharsets;
 import java.util.HashMap;
+import java.util.HashSet;
 import jdk.internal.misc.Unsafe;
 
 public final class KxRt {
@@ -94,7 +95,9 @@ public final class KxRt {
     private static long bump, bumpEnd;
     private static final long SYSTEM = -1L, ALIGNED = -2L;
 
+    /** C's malloc: a size_t from 2^63 arrives as a negative [n]. No block of that size, or of one the system refuses: NULL. */
     public static long malloc(long n) {
+        if (n < 0) return 0;
         if (n <= SMALL - 8) {
             int cls = (int) ((n + 8 + 15) >>> 4);
             long p = free[cls];
@@ -105,7 +108,9 @@ public final class KxRt {
             U.putLong(blk, cls);
             return blk + 8;
         }
-        long raw = U.allocateMemory(n + 16);
+        if (n > Long.MAX_VALUE - 16) return 0;
+        long raw;
+        try { raw = U.allocateMemory(n + 16); } catch (OutOfMemoryError e) { return 0; }
         U.putLong(raw + 8, SYSTEM);
         return raw + 16;
     }
@@ -129,21 +134,23 @@ public final class KxRt {
 
     public static long calloc(long n, long size) {
         if (Math.unsignedMultiplyHigh(n, size) != 0) return 0; // n * size does not fit a size_t: NULL, as C's calloc
-        long b = n * size; long p = malloc(b); U.setMemory(p, b, (byte) 0); return p;
+        long b = n * size; long p = malloc(b); if (p != 0) U.setMemory(p, b, (byte) 0); return p;
     }
 
+    /** C's realloc: when there is no block of [n] bytes, NULL, and the old block stays as it is. */
     public static long realloc(long p, long n) {
         if (p == 0) return malloc(n);
+        if (n < 0 || n > Long.MAX_VALUE - 16) return 0;
         long cls = U.getLong(p - 8);
-        if (cls == ALIGNED) { long q = malloc(n); U.copyMemory(p, q, Math.min(n, U.getLong(p - 24))); free(p); return q; }
+        if (cls == ALIGNED) { long q = malloc(n); if (q == 0) return 0; U.copyMemory(p, q, Math.min(n, U.getLong(p - 24))); free(p); return q; }
         if (cls < 0) {
             if (n <= SMALL - 8) { long q = malloc(n); U.copyMemory(p, q, n); free(p); return q; }
-            long raw = U.reallocateMemory(p - 16, n + 16);
-            return raw + 16;
+            try { return U.reallocateMemory(p - 16, n + 16) + 16; } catch (OutOfMemoryError e) { return 0; }
         }
         long cap = usable(p);
         if (n <= cap) return p;
         long q = malloc(n);
+        if (q == 0) return 0;
         U.copyMemory(p, q, cap);
         free(p);
         return q;
@@ -224,6 +231,8 @@ public final class KxRt {
     private static final FileOutputStream ERR = new FileOutputStream(FileDescriptor.err);
     private static final HashMap<Long, RandomAccessFile> files = new HashMap<>();
     private static final HashMap<Long, Boolean> eof = new HashMap<>();
+    /** Handles opened with "a": every write goes to the end of the file, wherever fseek left the position. */
+    private static final HashSet<Long> append = new HashSet<>();
     private static long nextFile = 4;
 
     private static void flushOut() { if (on > 0) { try { OUT.write(obuf, 0, on); } catch (IOException e) { } on = 0; } }
@@ -233,7 +242,7 @@ public final class KxRt {
     private static void out(long stream, byte[] b, int n) {
         if (stream == STDOUT) { if (n > obuf.length - on) { flushOut(); if (n > obuf.length) { try { OUT.write(b, 0, n); } catch (IOException e) { } return; } } System.arraycopy(b, 0, obuf, on, n); on += n; }
         else if (stream == STDERR) { try { ERR.write(b, 0, n); } catch (IOException e) { } }
-        else { RandomAccessFile f = files.get(stream); if (f != null) try { f.write(b, 0, n); } catch (IOException e) { } }
+        else { RandomAccessFile f = files.get(stream); if (f != null) try { if (append.contains(stream)) f.seek(f.length()); f.write(b, 0, n); } catch (IOException e) { } }
     }
 
     public static int putchar(int c) { outByte(c); return c & 0xFF; }
@@ -263,10 +272,10 @@ public final class KxRt {
             RandomAccessFile f;
             if (m.startsWith("r")) f = new RandomAccessFile(p, m.contains("+") ? "rw" : "r");
             else { f = new RandomAccessFile(p, "rw"); if (m.startsWith("w")) f.setLength(0); else f.seek(f.length()); }
-            long h = nextFile++; files.put(h, f); return h;
+            long h = nextFile++; files.put(h, f); if (m.startsWith("a")) append.add(h); return h;
         } catch (IOException e) { return 0; }
     }
-    public static int fclose(long h) { RandomAccessFile f = files.remove(h); eof.remove(h); try { if (f != null) f.close(); } catch (IOException e) { } return 0; }
+    public static int fclose(long h) { RandomAccessFile f = files.remove(h); eof.remove(h); append.remove(h); try { if (f != null) f.close(); } catch (IOException e) { } return 0; }
     public static long fread(long p, long size, long n, long h) {
         RandomAccessFile f = files.get(h); if (f == null || size == 0) return 0;
         byte[] b = new byte[(int) Math.min(size * n, 1 << 20)];
@@ -340,6 +349,8 @@ public final class KxRt {
     private static int floatPrefix(String s, int i) {
         int st = i, n = s.length();
         if (i < n && (s.charAt(i) == '+' || s.charAt(i) == '-')) i++;
+        int hex = hexPrefix(s, i);
+        if (hex > 0) return i + hex - st;
         String rest = s.substring(i).toLowerCase();
         if (rest.startsWith("infinity")) return i + 8 - st;
         if (rest.startsWith("inf") || rest.startsWith("nan")) return i + 3 - st;
@@ -356,6 +367,25 @@ public final class KxRt {
         return i - st;
     }
 
+    /** Length of the hexadecimal number ("0x1.8p3") at [st] of [s], or 0 when none is there: "0x" without digits is the number 0. */
+    private static int hexPrefix(String s, int st) {
+        int i = st, n = s.length(), digits = 0;
+        if (!s.startsWith("0x", i) && !s.startsWith("0X", i)) return 0;
+        i += 2;
+        while (i < n && isHexDigit(s.charAt(i))) { i++; digits++; }
+        if (i < n && s.charAt(i) == '.') { i++; while (i < n && isHexDigit(s.charAt(i))) { i++; digits++; } }
+        if (digits == 0) return 0;
+        if (i < n && (s.charAt(i) == 'p' || s.charAt(i) == 'P')) {
+            int e = i + 1; if (e < n && (s.charAt(e) == '+' || s.charAt(e) == '-')) e++;
+            int e0 = e; while (e < n && isAsciiDigit(s.charAt(e))) e++;
+            if (e > e0) i = e;
+        }
+        return i - st;
+    }
+    private static boolean isHexDigit(char c) { return isAsciiDigit(c) || (c | 32) >= 'a' && (c | 32) <= 'f'; }
+    /** Java reads a hexadecimal number only with its exponent, which C leaves out for p0. */
+    private static String javaNumber(String t) { String l = t.toLowerCase(); return l.contains("0x") && l.indexOf('p') < 0 ? t + "p0" : t; }
+
     /** strtod reads ASCII digits only (Character.isDigit also takes other scripts, which Double.parseDouble rejects). */
     private static boolean isAsciiDigit(char c) { return c >= '0' && c <= '9'; }
 
@@ -364,7 +394,7 @@ public final class KxRt {
         String u = l.startsWith("+") || neg ? l.substring(1) : l;
         if (u.startsWith("inf")) return neg ? Double.NEGATIVE_INFINITY : Double.POSITIVE_INFINITY;
         if (u.startsWith("nan")) return Double.NaN;
-        return Double.parseDouble(t);
+        return Double.parseDouble(javaNumber(t));
     }
 
     public static double strtod(long p, long end) {
@@ -379,7 +409,7 @@ public final class KxRt {
         if (end != 0) U.putLong(end, k == 0 ? p : p + s.substring(0, i + k).getBytes(StandardCharsets.UTF_8).length);
         if (k == 0) return 0f;
         String t = s.substring(i, i + k); double d = parseD(t);
-        return Double.isNaN(d) || Double.isInfinite(d) ? (float) d : Float.parseFloat(t);
+        return Double.isNaN(d) || Double.isInfinite(d) ? (float) d : Float.parseFloat(javaNumber(t));
     }
     public static double atof(long p) { return strtod(p, 0); }
 
@@ -503,8 +533,9 @@ public final class KxRt {
                     else {
                         char lc = Character.toLowerCase((char) c);
                         body = lc == 'f' ? fmtF(a, prec < 0 ? 6 : prec, alt) : lc == 'e' ? fmtE(a, prec < 0 ? 6 : prec, alt) :
-                            lc == 'g' ? fmtG(a, prec < 0 ? 6 : prec, alt) : Double.toHexString(a).replace("p", "p+").replace("p+-", "p-");
+                            lc == 'g' ? fmtG(a, prec < 0 ? 6 : prec, alt) : fmtA(a, prec, alt);
                         if (upper) body = body.toUpperCase();
+                        if (lc == 'a') prefix = upper ? "0X" : "0x";
                     }
                     break;
                 }
@@ -553,6 +584,24 @@ public final class KxRt {
         if (ae < 10) sb.append('0');
         sb.append(ae);
         return sb.toString();
+    }
+
+    /** %a of a non-negative finite value without its "0x", as glibc writes it: [prec] < 0 gives the digits the value has. */
+    static String fmtA(double a, int prec, boolean alt) {
+        long bits = Double.doubleToRawLongBits(a), m = bits & ((1L << 52) - 1);
+        int be = (int) (bits >>> 52), exp = a == 0 ? 0 : be == 0 ? -1022 : be - 1023, digits = 13;
+        if (be != 0) m |= 1L << 52;
+        if (prec >= 0 && prec < 13) { // round to prec digits, ties to even
+            int cut = (13 - prec) * 4;
+            long half = 1L << (cut - 1), rest = m & ((1L << cut) - 1);
+            m >>>= cut; digits = prec;
+            if (rest > half || rest == half && (m & 1) != 0) m++;
+        }
+        String s = Long.toHexString(m);
+        s = "0".repeat(Math.max(0, digits + 1 - s.length())) + s;
+        String frac = s.substring(s.length() - digits);
+        frac = prec < 0 ? frac.replaceAll("0+$", "") : frac + "0".repeat(Math.max(0, prec - 13));
+        return s.substring(0, s.length() - digits) + (alt || !frac.isEmpty() ? "." : "") + frac + "p" + (exp < 0 ? "-" : "+") + Math.abs(exp);
     }
 
     static String fmtG(double a, int prec, boolean alt) {
