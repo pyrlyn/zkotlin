@@ -1026,9 +1026,7 @@ class Parser(toks: List<Tok>) {
                 supers.add(sn)
             } else if (isOp("(")) {
                 if (superArgs != null) fail("only one superclass is allowed")
-                next()
-                superArgs = nested(1) { val xs = ArrayList<E>(); while (!isOp(")")) { xs.add(expr()); commaOr(")") }; xs }
-                expectOp(")")
+                superArgs = args()
                 supers.add(0, sn)
             } else supers.add(sn)
             if (isOp(",")) next() else break
@@ -1088,7 +1086,7 @@ class Parser(toks: List<Tok>) {
         for (c in classes) {
             val es = c.enumEntries ?: continue
             es.forEachIndexed { i, (n, args) ->
-                val call = CallE(NameE(enumBodies["${c.name}$$n"] ?: c.name), emptyList(), listOf(strL(n), IntL(i.toLong(), false)) + args, null, line = c.line)
+                val call = inSourceOrder(NameE(enumBodies["${c.name}$$n"] ?: c.name), emptyList(), listOf(strL(n), IntL(i.toLong(), false)) + args, null, c.line)
                 gs.add(VarS("${c.name}$$n", false, TypeRef(c.name, emptyList(), false), call, line = c.line))
             }
             val list = CallE(NameE("arrayListOf"), listOf(TypeRef(c.name, emptyList(), false)), es.map { NameE("${c.name}$${it.first}") }, null, line = c.line)
@@ -2739,7 +2737,7 @@ class Parser(toks: List<Tok>) {
                 }
             }, srw = { x -> if (x is RetS && x.e == null) RetS(NameE("\$self", line = x.line), line = x.line).like(x) else null })
             val stmts = ArrayList<S>()
-            stmts.add(VarS("\$self", false, null, CallE(NameE(name, line = sc.line), emptyList(), sc.args, null, line = sc.line), line = sc.line))
+            stmts.add(VarS("\$self", false, null, inSourceOrder(NameE(name, line = sc.line), emptyList(), sc.args, null, sc.line), line = sc.line))
             sc.body?.let { stmts.addAll(sub.block(it).stmts) }
             stmts.add(RetS(self.also { it.line = sc.line }, line = sc.line))
             ctorFactories.add(FunD("$name\$sec\$$k", sc.params, TypeRef(name, emptyList(), false), Block(stmts), null, sc.line))
@@ -2967,8 +2965,7 @@ class Parser(toks: List<Tok>) {
         p = save
     }
 
-    /** [delegated]: takes the names of the delegated locals, for a caller that rewrites their uses itself ([delegLocals]). */
-    private fun block(lambda: Boolean = false, delegated: HashSet<String>? = null): Block {
+    private fun block(lambda: Boolean = false): Block {
         val returns = if (lambda) LabeledReturns(lambdaLabel()) else null
         expectOp("{")
         val params = ArrayList<String>(); val ptypes = ArrayList<TypeRef?>()
@@ -3023,13 +3020,12 @@ class Parser(toks: List<Tok>) {
         expectOp("}")
         val receiver = returns?.receiver?.let { VarS(it, false, null, NameE("this", line = t[p - 1].line), line = t[p - 1].line) }
         val b = Block(listOfNotNull(receiver) + if (returns?.used == true) returns.lower(stmts) else stmts, params, ptypes)
-        if (delegated != null) { delegated.addAll(delegs); return b }
         return if (delegs.isEmpty()) b else delegLocals(b, delegs)
     }
 
-    private fun controlBody(delegated: HashSet<String>? = null): Block {
+    private fun controlBody(): Block {
         skipNLOnly()
-        if (isOp("{")) return block(delegated = delegated)
+        if (isOp("{")) return block()
         // What the statement declares first belongs into the body: `for (i in a) m[i, 0] += 1` declares the index.
         val outerDecls = pendingDecls; pendingDecls = ArrayList()
         return try { val st = stmt(); Block(pendingDecls + st) } finally { pendingDecls = outerDecls }
@@ -3196,19 +3192,19 @@ class Parser(toks: List<Tok>) {
             }
             isId("do") -> {
                 next()
-                val delegated = HashSet<String>()
-                val body = controlBody(delegated)
+                val body = controlBody()
                 while (t[p].k == K.NL || (t[p].k == K.OP && t[p].s == ";")) p++
                 if (!isId("while")) fail("expected 'while'")
                 next(); expectOp("(")
                 val c = nested(1) { expr() }
                 expectOp(")")
-                if (delegated.isEmpty()) WhileS(c, body, isDo = true) else doLoop(delegLocals(doScope(body, c), delegated))
+                WhileS(c, body, isDo = true)
             }
             isId("for") -> {
                 next(); expectOp("(")
                 val names = ArrayList<String>()
                 val vars = HashSet<String>()
+                var typed: VarS? = null
                 val (n, it) = nested(1) {
                     val n = if (isOp("(") || isOp("[")) {
                         val close = if (isOp("(")) ")" else "]"
@@ -3222,12 +3218,16 @@ class Parser(toks: List<Tok>) {
                         }
                         next()
                         "\$d${destructN++}"
-                    } else ident()
+                    } else {
+                        val x = ident()
+                        // `for (x: T in xs)`: the loop gives its own element, the body starts with `val x: T`.
+                        if (isOp(":")) { next(); "\$d${destructN++}".also { e -> typed = VarS(x, false, type(), NameE(e).also { it.line = line }, line = line) } } else x
+                    }
                     if (ident() != "in") fail("expected 'in'"); n to expr()
                 }
                 expectOp(")")
                 val body = controlBody()
-                val pre = names.mapIndexedNotNull { i, x -> if (x == "_") null else destructVar(n, x, i, x in vars, line) }
+                val pre = listOfNotNull(typed) + names.mapIndexedNotNull { i, x -> if (x == "_") null else destructVar(n, x, i, x in vars, line) }
                 ForS(n, it, if (pre.isEmpty()) body else Block(pre + body.stmts, body.params, body.paramTypes))
             }
             isId("break") || isId("continue") -> JumpS(next().s == "break").also { j ->
@@ -3360,43 +3360,11 @@ class Parser(toks: List<Tok>) {
         return strL(r)
     }
 
-    /** Arguments kept in place: literals, lambdas and spreads `*xs` (a spread is not a value of its own). */
-    private fun constArg(a: E) = a is LambdaE || (a is UnE && a.op == UnOp.SPREAD) || a is IntL || a is BoolL || a is CharL || a is DblL || a is NullL ||
-        (a is StrL && a.isConstant)
+    /** The names declared with `var` anywhere in the source. */
+    private val varNames by lazy { t.indices.mapNotNullTo(HashSet()) { i -> if (isIdTok(t[i], "var") && i + 1 < t.size && t[i + 1].k == K.ID) t[i + 1].s else null } }
 
-    /**
-     * Kotlin evaluates call arguments in source order, but the backend places named arguments in parameter order.
-     * A call with named arguments and side-effecting arguments is rewritten to
-     * `when { else -> { val $a0 = x; val $a1 = y; f(b = $a0, a = $a1) } }` so evaluation order is preserved.
-     */
-    private fun inSourceOrder(callee: E, a: List<E>, lam: Block?): E {
-        val plain = CallE(callee, emptyList(), a, lam)
-        if (a.none { it is NamedE }) return plain
-        if (!(callee is NameE || callee is MemberE)) return plain
-        val inner = a.map { if (it is NamedE) it.e else it }
-        val complex = { x: E -> !constArg(x) && x !is NameE }
-        if (inner.none(complex)) return plain
-        val line = t[p - 1].line
-        val pre = ArrayList<S>()
-        fun hoist(v: E): E {
-            val tmp = "\$a${argTmp++}"
-            pre.add(VarS(tmp, false, null, v, line = line))
-            return NameE(tmp, line = line)
-        }
-        // The receiver is evaluated before the arguments (a plain name cannot have side effects).
-        var callee2 = callee
-        if (callee is MemberE && complex(callee.recv) && !callee.safe) callee2 = MemberE(hoist(callee.recv), callee.n, false, line = callee.line)
-        val args = a.mapIndexed { i, x ->
-            val v = inner[i]
-            // A name only needs a temporary when a later argument may change it; keeping it keeps smart casts.
-            if (constArg(v) || (v is NameE && inner.drop(i + 1).none(complex))) x else {
-                val n = hoist(v)
-                if (x is NamedE) NamedE(x.name, n, line = x.line) else n
-            }
-        }
-        val call = CallE(callee2, emptyList(), args, lam, line = line)
-        return WhenE(null, listOf(WhenBranch(null, Block(pre + ExprS(call, line = line)))), line = line)
-    }
+    private fun inSourceOrder(callee: E, typeArgs: List<TypeRef>, a: List<E>, lam: Block?, line: Int): E =
+        callInSourceOrder(callee, typeArgs, a, lam, line, varNames)
 
     private fun postfix(): E {
         var e = primary()
@@ -3429,7 +3397,7 @@ class Parser(toks: List<Tok>) {
                     explicitTypeArgs()?.let { ta ->
                         val a = if (isOp("(")) args() else emptyList()
                         val lam = trailingLambda()
-                        CallE(m, ta, a, lam)
+                        inSourceOrder(m, ta, a, lam, line)
                     } ?: m
                 }
                 "(" -> {
@@ -3439,7 +3407,7 @@ class Parser(toks: List<Tok>) {
                     val only = if (lam == null && e is MemberE && e.n in LAMBDA_METHODS) a.singleOrNull() as? LambdaE else null
                     if (only != null) CallE(e, emptyList(), emptyList(), only.body)
                     else if (e is StrL) CallE(MemberE(e, "invoke", false, line = line), emptyList(), a, lam)
-                    else foldStr(e, a, lam) ?: inSourceOrder(e, a, lam)
+                    else foldStr(e, a, lam) ?: inSourceOrder(e, emptyList(), a, lam, t[p - 1].line)
                 }
                 "[" -> { p++
                     val ix = nested(1) { val l = arrayListOf(expr()); while (isOp(",")) { next(); skipNL0(); l.add(expr()) }; l }
@@ -3539,8 +3507,8 @@ class Parser(toks: List<Tok>) {
                         val lam = trailingLambda()
                         // Constructor through a generic type alias: `ST<Int>(...)` -> the aliased class with substituted arguments.
                         val al = genericAliases[tk.s]?.takeIf { it.first.size == ta.size }?.let { (tps, rhs) -> Subst(tps.zip(ta).toMap()).ty(rhs) }
-                        if (al != null) CallE(NameE(al.name, line = tk.line), al.args, a, lam)
-                        else CallE(NameE(tk.s, line = tk.line), ta, a, lam)
+                        if (al != null) inSourceOrder(NameE(al.name, line = tk.line), al.args, a, lam, tk.line)
+                        else inSourceOrder(NameE(tk.s, line = tk.line), ta, a, lam, tk.line)
                     } ?: genericAliases[tk.s]?.takeIf { (tps, rhs) -> t[p].k == K.OP && t[p].s == "(" && rhs.args.map { it.name } == tps && rhs.args.none { it.args.isNotEmpty() || it.nullable } }
                         ?.let { NameE(it.second.name) }
                     // `typealias Src<Y> = G<Y, Int>`: `Src()` is a `G<_, Int>()`, whose open type argument is inferred.
@@ -3549,7 +3517,7 @@ class Parser(toks: List<Tok>) {
                         ?.let { (tps, rhs) -> CallE(NameE(rhs.name, line = tk.line), rhs.args.map { if (it.name in tps) openTypeArg() else it }, args(), trailingLambda()) }
                     // `typealias Row = DoubleArray`: `Row(2) { ... }` calls its constructor, `Row.x` is about its companion.
                     ?: aliases[tk.s]?.takeIf { !it.name.startsWith("\$") && t[p].k == K.OP && t[p].s in ALIAS_USE }?.let { al ->
-                        if (al.args.isEmpty() || !isOp("(")) NameE(al.name) else CallE(NameE(al.name, line = tk.line), al.args, args(), trailingLambda())
+                        if (al.args.isEmpty() || !isOp("(")) NameE(al.name) else inSourceOrder(NameE(al.name, line = tk.line), al.args, args(), trailingLambda(), tk.line)
                     }
                     ?: NameE(tk.s)
                 }

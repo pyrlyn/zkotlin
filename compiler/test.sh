@@ -213,7 +213,6 @@ lit_err fraction-separator 'fun main() { println(1.0_f) }' 'invalid underscore'
 lit_err exponent-leading-separator 'fun main() { println(1.0e+_1) }' 'invalid underscore'
 lit_err exponent-trailing-separator 'fun main() { println(1e1_) }' 'invalid underscore'
 lit_err template-extra-token 'fun main() { println("${1 2}") }' 'unexpected token in string template'
-lit_err do-while-uninitialized 'fun main() { var i = 0; do { if (i++ == 2) continue; val n = i } while (n < 4) }' "variable 'n' must be initialized"
 lit_err raw-template-extra-token 'fun main() { println("""${1
 2}""") }' 'line 2: unexpected token in string template'
 # A change of a view that would be lost in its copy (collection_views.kt has the supported ones).

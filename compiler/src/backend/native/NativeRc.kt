@@ -132,10 +132,7 @@ internal fun NativeBackend.dropLocal(l: Local) {
     emit("store ptr null, ptr ${l.slot}")
 }
 
-internal fun NativeBackend.releaseScope(s: Scope) = releaseRefs(s, emptySet())
-
-/** Releases what [s] holds, without [kept]. */
-internal fun NativeBackend.releaseRefs(s: Scope, kept: Set<Local>) { for (l in s.refs) if (l !in kept) release(Val(emitT("load ptr, ptr ${l.slot}"), l.t)) }
+internal fun NativeBackend.releaseScope(s: Scope) { for (l in s.refs) release(Val(emitT("load ptr, ptr ${l.slot}"), l.t)) }
 
 internal fun NativeBackend.releaseAll() { for (s in scopes.reversed()) releaseScope(s) }
 

@@ -1191,6 +1191,19 @@ class NativeBackend internal constructor(internal val prog: Program, internal va
         out.values.toList()
     }
 
+    /** Runs the initializer of [c]'s superclass [s] on `this` with the arguments [given] of the super call. */
+    private fun superInit(c: ClassD, s: String, given: List<E>) {
+        val bd = classDecls.getValue(s)
+        // Left as written where complete: an exception's own defaults are filled in by `excArgs`.
+        val plain = bd.ctorParams.none { it.vararg } && given.none { it is NamedE } && (s in PRELUDE_EXCEPTIONS || bd.ctorParams.drop(given.size).none { it.default != null })
+        val args = excArgs(s, if (!plain) allArgs(normalize(bd.ctorParams, CallE(NameE(s, line = c.line), emptyList(), given, null, line = c.line))) else given)
+        if (args.size != bd.ctorParams.size) fail("constructor $s expects ${bd.ctorParams.size} arguments")
+        val vals = args.mapIndexed { i, a -> resolve(bd.ctorParams[i].type).let { t -> coerce(argFor(a, t), t) } }
+        emit("call void @init.$s(ptr %this${vals.joinToString("") { ", ${it.t.llvm} ${it.v}" }})")
+        vals.forEach { releaseIfOwned(it) }
+        afterCall()
+    }
+
     /**
      * `@init.C(this, ctor params)`: runs the superclass initializer with the super-call arguments, stores the own
      * constructor properties, then the body property initializers and init blocks in order.
@@ -1208,16 +1221,10 @@ class NativeBackend internal constructor(internal val prog: Program, internal va
             if (p.ctx) scopes.last().vars["\$ctx\$p${tmpN++}"] = l
         }
         c.superClass?.let { s ->
-            val bd = classDecls.getValue(s)
-            val given = c.superArgs!!
-            // Left as written where complete: an exception's own defaults are filled in by `excArgs`.
-            val plain = bd.ctorParams.none { it.vararg } && given.none { it is NamedE } && (s in PRELUDE_EXCEPTIONS || bd.ctorParams.drop(given.size).none { it.default != null })
-            val args = excArgs(s, if (!plain) allArgs(normalize(bd.ctorParams, CallE(NameE(s, line = c.line), emptyList(), given, null, line = c.line))) else given)
-            if (args.size != bd.ctorParams.size) fail("constructor $s expects ${bd.ctorParams.size} arguments")
-            val vals = args.mapIndexed { i, a -> resolve(bd.ctorParams[i].type).let { t -> coerce(argFor(a, t), t) } }
-            emit("call void @init.$s(ptr %this${vals.joinToString("") { ", ${it.t.llvm} ${it.v}" }})")
-            vals.forEach { releaseIfOwned(it) }
-            afterCall()
+            // Named arguments run in the order they are written, in a block of their own (see [superInit]).
+            val o = sourceOrder(c.superArgs!!, c.line)
+            if (o == null) superInit(c, s, c.superArgs)
+            else genBlockBody(Block(o.pre + ExprS(CallE(NameE(SUPER_INIT, line = c.line), emptyList(), o.args, null, line = c.line), line = c.line)), false)
         }
         fun store(n: String, v0: Val) {
             val idx = ci.index(n); val ft = ci.fields[idx].second
@@ -1371,10 +1378,8 @@ class NativeBackend internal constructor(internal val prog: Program, internal va
     internal var pendingLabel: String? = null
     /** Size of [argTemps] at the start of each loop: a jump out of a nested `forEach { }` releases the later ones (its receiver). */
     private val loopTemps = ArrayList<Int>()
-    /** The condition of each `do` loop in [loops]; null for the other loops. */
-    private val doConds = ArrayList<DoCond?>()
-    internal fun pushLoop(x: Triple<String, String, Int>, cond: DoCond? = null) { loops.add(x); loopLabels.add(pendingLabel); loopTemps.add(argTemps.size); doConds.add(cond); pendingLabel = null }
-    internal fun popLoop() { loops.removeAt(loops.size - 1); loopLabels.removeAt(loopLabels.size - 1); loopTemps.removeAt(loopTemps.size - 1); doConds.removeAt(doConds.size - 1) }
+    internal fun pushLoop(x: Triple<String, String, Int>) { loops.add(x); loopLabels.add(pendingLabel); loopTemps.add(argTemps.size); pendingLabel = null }
+    internal fun popLoop() { loops.removeAt(loops.size - 1); loopLabels.removeAt(loopLabels.size - 1); loopTemps.removeAt(loopTemps.size - 1) }
 
     internal fun emitReturn(v0: Val) {
         if (retTy == Ty.Unit) { releaseIfOwned(v0); runFinally(0); if (term) return; releaseArgTemps(); releaseAll(); emit("ret void"); term = true; return }
@@ -1394,26 +1399,8 @@ class NativeBackend internal constructor(internal val prog: Program, internal va
 
     // ---------------------------------------------------------------- statements
 
-    /** The condition of a `do` loop, evaluated in the scope of its body ([genBlockBody]); a `continue` jumps to [label]. */
-    internal class DoCond(val cond: E, val label: String) {
-        /** The names that [cond] reads, without the ones its own lambdas declare. */
-        val free = HashSet<String>().also { out -> ScopedNames { x -> if (x is NameE) out.add(x.n); null }.e(cond) }
-        val uses = Uses.ofStmt(ExprS(cond, line = cond.line))
-        /** The references of the body that are still held at [label]; whoever goes there releases the others. */
-        val kept = HashSet<Local>()
-        /** What the body had declared and narrowed at its first `continue`: all that holds on every way to [label]. */
-        var atContinue: Scope? = null
-
-        fun continuesFrom(body: Scope) {
-            if (atContinue == null) atContinue = Scope().also { it.vars.putAll(body.vars); it.paths = body.paths }
-        }
-    }
-
-    /**
-     * Generates a block in a new scope. With `want`, the last expression statement is the block's value. With [tail], the
-     * value is that of its condition, which sees the variables of [b].
-     */
-    internal fun genBlockBody(b: Block, want: Boolean, tail: DoCond? = null): Val {
+    /** Generates a block in a new scope. With `want`, the last expression statement is the block's value. */
+    internal fun genBlockBody(b: Block, want: Boolean): Val {
         scopes.add(Scope())
         val scope = scopes.last()
         inheritNext?.let { for ((n, l) in it) { scope.vars[n] = l; scope.refs.add(l) } }
@@ -1424,12 +1411,10 @@ class NativeBackend internal constructor(internal val prog: Program, internal va
         val uses = b.stmts.map { Uses.ofStmt(it) }
         val last = HashMap<String, Int>()
         uses.forEachIndexed { i, us -> for (u in us) last[u.node.n] = i }
-        tail?.uses?.forEach { last[it.node.n] = b.stmts.size }
-        val all = if (tail == null) b.stmts else b.stmts + ExprS(tail.cond, line = tail.cond.line)
         b.stmts.forEachIndexed { i, s ->
             if (term) return@forEachIndexed
             planReuse(s, i, uses, last, scope)
-            val onStack = s is VarS && stackCandidate(s, all, i)
+            val onStack = s is VarS && stackCandidate(s, b.stmts, i)
             val mine = ArrayList<NameE>()
             for (u in uses[i]) {
                 if (!u.movable || last[u.node.n] != i || uses[i].count { it.node.n == u.node.n } != 1) continue
@@ -1441,7 +1426,7 @@ class NativeBackend internal constructor(internal val prog: Program, internal va
                 res = genExpr(s.e)
                 if (res.t.isRef) res = consume(res)
             } else if (onStack) { line = s.line; genStackObj(s) }
-            else if (s is VarS && borrowableFieldLocal(s, all, i, last)) { line = s.line; genBorrowedFieldLocal(s) } else {
+            else if (s is VarS && borrowableFieldLocal(s, b.stmts, i, last)) { line = s.line; genBorrowedFieldLocal(s) } else {
                 val ife = ((s as? ExprS)?.e as? IfE)?.takeIf { it.el != null }
                 if (ife != null) {
                     inheritFor = ife
@@ -1467,33 +1452,15 @@ class NativeBackend internal constructor(internal val prog: Program, internal va
             if (!term && ifs != null && ifs.el == null && ifs.th.stmts.lastOrNull().let { it is RetS || it is JumpS || (it is ExprS && ((it.e as? CallE)?.callee as? NameE)?.n == "\$throw") })
                 applyCasts(smartCasts(ifs.cond, false))
             moveNodes.removeAll(mine)
-            if (tail != null && tail.atContinue == null && s is VarS && last[s.name] == b.stmts.size) scope.vars[s.name]?.let { tail.kept.add(it) }
             if (!term) for ((n, li) in last) {
                 if (li != i) continue
                 val l = scope.vars[n] ?: continue
                 if (scope.refs.remove(l)) dropLocal(l)
             }
         }
-        if (tail != null) res = genDoCond(tail, b, scope)
         if (!term) releaseScope(scopes.last())
         scopes.removeAt(scopes.size - 1)
         return res
-    }
-
-    private fun genDoCond(d: DoCond, body: Block, scope: Scope): Val {
-        val declared = body.stmts.mapNotNull { (it as? VarS)?.name }
-        val reached = d.atContinue
-        // Code that no path reaches may read a variable whose declaration was left out with it.
-        if (term && reached == null && declared.any { it in d.free && it !in scope.vars }) return Val("false", Ty.I1)
-        if (!term) releaseRefs(scope, d.kept)
-        scope.refs.retainAll(d.kept)
-        startBlock(d.label)
-        if (d.cond.line != 0) line = d.cond.line
-        if (reached != null) {
-            declared.firstOrNull { it in d.free && it !in reached.vars }?.let { fail("variable '$it' must be initialized: a 'continue' can skip its declaration") }
-            scope.vars.clear(); scope.vars.putAll(reached.vars); scope.paths = reached.paths
-        }
-        return coerce(genExpr(d.cond), Ty.I1)
     }
 
     /**
@@ -1657,12 +1624,13 @@ class NativeBackend internal constructor(internal val prog: Program, internal va
                 pendingLabel = s.label ?: pendingLabel
                 val lc = label("do.cond"); val lb = label("do.body"); val le = label("do.end")
                 startBlock(lb)
+                pushLoop(Triple(lc, le, scopes.size))
+                genBlockBody(s.body, false)
+                startBlock(lc)
                 // A do-while condition is inside the loop: `break` / `continue` in it target this loop (not so for `while`).
-                val tail = DoCond(s.cond, lc)
-                pushLoop(Triple(lc, le, scopes.size), tail)
-                val c = genBlockBody(s.body, false, tail)
+                val c = coerce(genExpr(s.cond), Ty.I1)
                 popLoop()
-                if (!term) condBr(c.v, lb, le)
+                condBr(c.v, lb, le)
                 startBlock(le)
             } else {
                 val lc = label("while.cond"); val lb = label("while.body"); val le = label("while.end")
@@ -1692,9 +1660,7 @@ class NativeBackend internal constructor(internal val prog: Program, internal va
                 runFinally(depth)
                 if (term) return
                 releaseArgTemps(loopTemps[li])
-                val cond = if (s.isBreak) null else doConds[li]
-                for (k in scopes.size - 1 downTo depth) if (cond != null && k == depth) releaseRefs(scopes[k], cond.kept) else releaseScope(scopes[k])
-                cond?.continuesFrom(scopes[depth])
+                for (k in scopes.size - 1 downTo depth) releaseScope(scopes[k])
                 br(if (s.isBreak) le else lc)
             }
         }
@@ -3574,6 +3540,11 @@ class NativeBackend internal constructor(internal val prog: Program, internal va
         if (n !in sigs && n !in classes) when (n) {
             "kxExcName" -> return exceptionName(e.args.single())
             IS_INIT -> return isInitialized(e.args.single())
+            SUPER_INIT -> {
+                val c = classDecls.getValue(owner!!.name)
+                superInit(c, c.superClass!!, e.args)
+                return Val("", Ty.Unit)
+            }
             in ARC_BUILTINS -> return genArcBuiltin(n, e)
             in MATH_FUNS -> if (e.args.size == 1) return genExpr(e.args[0]).let { a -> mathCall(MATH_FUNS.getValue(n), if (a.t == Ty.F32) Ty.F32 else Ty.F64, a) }
             "atan2" -> if (e.args.size == 2) { val a = genExpr(e.args[0]); val b = genExpr(e.args[1]); return mathCall(n, if (a.t == Ty.F32 && b.t == Ty.F32) Ty.F32 else Ty.F64, a, b) }

@@ -13,6 +13,8 @@ function check(what, got, want) {
 }
 
 const words = new DataView(new ArrayBuffer(8));
+// macOS's %g keeps a zero at the end when the last digit was rounded up (5.83380e+11): C drops it without the # flag.
+const shortest = s => s.replace(/(\.\d*?)0+(?=e|$)/, "$1").replace(/\.(?=e|$)/, "");
 const conversions = ["e", "f", "g"].flatMap(c => [0, 1, 2, 6, 17].map(p => [c, p]));
 let complete = false;
 for await (const line of createInterface({ input: process.stdin })) {
@@ -28,7 +30,7 @@ for await (const line of createInterface({ input: process.stdin })) {
   const x = words.getFloat64(0);
   check(`${kind} ${bits}`, js.kfmt(x, kind === "f" ? js.strtof : 0), text);
   if (kind === "f" || !isFinite(x)) continue;
-  conversions.forEach(([c, p], k) => check(`%.${p}${c} of ${bits}`, js.ffmt(x, c, p, ""), more[k]));
+  conversions.forEach(([c, p], k) => check(`%.${p}${c} of ${bits}`, js.ffmt(x, c, p, ""), c === "g" ? shortest(more[k]) : more[k]));
   const hex = more[conversions.length], subnormal = x !== 0 && Math.abs(x) < 2 ** -1022;
   if (!subnormal) check(`%a of ${bits}`, js.ffmt(x, "a", -1, ""), hex);
   check(`strtod of %a of ${bits}`, js.strtod(js.ffmt(x, "a", -1, ""))[0], x);
