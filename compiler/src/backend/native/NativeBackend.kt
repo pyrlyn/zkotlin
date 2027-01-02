@@ -22,6 +22,8 @@ class NativeBackend internal constructor(internal val prog: Program, internal va
     internal var owner: ClassInfo? = null
     /** Generic functions by name; each call site instantiates (monomorphizes) one copy per type-argument list. */
     internal val genericFuns = HashMap<String, FunD>()
+    /** Callee of a nested generic call -> types of the type parameters that it leaves open (see [withLinkedTypes]). */
+    internal val linkedTypes = HashMap<E, Map<String, Ty>>()
     /** Instance symbol -> (declaration, bindings, signature); `pending` are instances not generated yet. */
     internal val instances = HashMap<String, Triple<FunD, Map<String, Ty>, FunSig>>()
     internal val pending = ArrayList<String>()
@@ -59,7 +61,7 @@ class NativeBackend internal constructor(internal val prog: Program, internal va
     internal val dbgLocs = HashMap<Pair<Int, Int>, Int>()
     internal val dbgDecls = StringBuilder()
 
-    internal fun fail(msg: String): Nothing = throw CompileError("line $line: $msg")
+    internal fun fail(msg: String): Nothing = throw CompileError("line $line: ${starMessage(msg)}")
     internal fun tmp() = "%t${tmpN++}"
     internal fun label(p: String) = "$p${lblN++}"
     internal fun emit(s: String) {
@@ -479,7 +481,7 @@ class NativeBackend internal constructor(internal val prog: Program, internal va
         for (i in prog.ifaces) {
             line = i.line
             ifaces[i.name] = IfaceInfo(i.name, i.methods.filter { it.typeParams.isEmpty() }.associate { m -> m.name to FunSig(m.name, m.params.map { resolve(it.type) }, m.ret?.let { resolveRet(it) } ?: Ty.Unit, (m.name == "invoke" && isSuspFnName(i.name)) || m.isSuspend) })
-            for (m in i.methods) if (m.typeParams.isEmpty() && m.name !in slots) slots.add(m.name)
+            for (m in i.methods) if (m.typeParams.isEmpty() && slotOf(i.name, m.name) !in slots) slots.add(slotOf(i.name, m.name))
         }
         for (c in classOrder) {
             line = c.line
@@ -654,7 +656,7 @@ class NativeBackend internal constructor(internal val prog: Program, internal va
                     fail("override ${c.name}.$m returns ${ms.ret} where ${sup.ret} is expected (this bridge between classes is not supported)")
                 classBridged["${c.name}.$m$NARROW:${sup.ret}"] = sup
             } }
-            val isups = c.supers.filter { it !in widened }.mapNotNull { ifaces[it]?.methods?.get(m) }
+            val isups = c.supers.filter { it !in widened && slotOf(it, m) == m }.mapNotNull { ifaces[it]?.methods?.get(m) }
             // An inferred base signature may have been missing when we visited the subclass.
             // The CLR dispatch table has one slot per name, even for unrelated pointer types.
             if (compilationContext.clrObjects && (isups.any { it.params != ms.params } ||
@@ -1629,7 +1631,7 @@ class NativeBackend internal constructor(internal val prog: Program, internal va
                     return
                 }
                 // `val b: Box<*> = Box(1)`: the arguments of the value.
-                val declared = s.type?.let { t -> if (hasStar(t)) starLocal(t, probeType(s.init)) else t }
+                val declared = s.type?.let { t -> if (hasStar(t)) starLocal(t, probeType(s.init), s.isVar) else t }
                 val v0 = usedValue(if (declared != null) argFor(s.init, resolve(declared), true) else genArg(s.init))
                 if (v0.t == Ty.Nothing) return
                 // `val r = unitCall()`: a Unit local holds the `Unit$V` value.
@@ -2881,7 +2883,7 @@ class NativeBackend internal constructor(internal val prog: Program, internal va
             Ty.Char -> if (n == "code") charCode(r) else fail("unknown property $n")
             Ty.Args -> if (n == "size") Val(emitT("sub i32 ${emitT("load i32, ptr @rt_argc")}, 1"), Ty.I32) else fail("unknown property $n")
             Ty.Str -> if (n == "length") Val(emitT("trunc i64 ${libcCall("strlen", listOf(r.v))} to i32"), Ty.I32) else fail("unknown property $n")
-            else -> fail("unknown property ${r.t}.$n")
+            else -> { needStarMember(r.t, n); fail("unknown property ${r.t}.$n") }
         }
         if (r.owned) { val o = consume(res); releaseIfOwned(r); return o }
         return res
@@ -3211,7 +3213,7 @@ class NativeBackend internal constructor(internal val prog: Program, internal va
     private fun mentionsTypeParam(t: TypeRef, tps: List<String>): Boolean = t.name in tps || t.args.any { mentionsTypeParam(it, tps) }
 
     /** The arguments of [e] with the types of the parameters [ps] they are for; a spread argument is left out. Null: they do not fit. */
-    private fun givenArgs(ps: List<Param>, e: CallE): List<Pair<TypeRef, E>>? {
+    internal fun givenArgs(ps: List<Param>, e: CallE): List<Pair<TypeRef, E>>? {
         val vi = ps.indexOfFirst { it.vararg }
         var at = 0
         val given = e.args.map { a ->
@@ -3549,6 +3551,7 @@ class NativeBackend internal constructor(internal val prog: Program, internal va
     }
 
     internal fun genNamedCall(n: String, e00: CallE): Val {
+        if (n == AS_ANY) return starAny(e00.args[0])
         // `iterator { yield(x) }` where `this` has its own `iterator()`.
         val builder = n == "iterator" && e00.lambda != null && funDecls[n]?.name in compilationContext.libFuns
         // A member of the implicit receiver wins over a top-level function with context parameters.
@@ -3908,10 +3911,8 @@ class NativeBackend internal constructor(internal val prog: Program, internal va
             return Val(emitT("call ${ret.llvm} @$n(${args.joinToString(", ")})"), ret)
         }
         genericClasses[n]?.let { cd ->
-            val ta = if (e.typeArgs.isNotEmpty()) {
-                if (e.typeArgs.size != cd.typeParams.size) fail("$n expects ${cd.typeParams.size} type arguments")
-                e.typeArgs
-            } else {
+            if (e.typeArgs.isNotEmpty() && e.typeArgs.size != cd.typeParams.size) fail("$n expects ${cd.typeParams.size} type arguments")
+            val ta = if (e.typeArgs.isNotEmpty() && e.typeArgs.none(::isOpenTypeArg)) e.typeArgs else {
                 // Infer from the constructor argument types; the probe's IR is rolled back, the call is generated below.
                 // Default values and `vararg` lists are left to the call of the instance, where the type parameters are known.
                 val given = givenArgs(cd.ctorParams, e) ?: fail("constructor $n expects ${cd.ctorParams.size} arguments")
@@ -3921,6 +3922,7 @@ class NativeBackend internal constructor(internal val prog: Program, internal va
                 val ex = expected.lastOrNull { it.first === e }?.second
                 val one = LinkedHashMap<String, Ty>()
                 if (ex != null) unify(TypeRef(n, cd.typeParams.map { TypeRef(it, emptyList(), false) }, false), ex, cd.typeParams, one)
+                for ((tp, t) in cd.typeParams.zip(e.typeArgs)) if (!isOpenTypeArg(t)) { env[tp] = resolve(t); one[tp] = resolve(t) }
                 fun expectedArg(pt: TypeRef): Ty? = if (cd.typeParams.any { it !in one }) null else probe { val sv = tenv; tenv = sv + one; try { resolve(pt) } finally { tenv = sv } }
                 // Lambdas last: `Box(5) { it + 1 }` takes the lambda's parameter types from the other arguments.
                 val tys = arrayOfNulls<Ty>(all.size)
@@ -3946,6 +3948,7 @@ class NativeBackend internal constructor(internal val prog: Program, internal va
                     // `val o: Opt<Int> = Leaf()`: from a supertype.
                     if (cd.typeParams.any { it !in env }) inferTypeArgs(TypeRef(n, emptyList(), false), ex).args.forEachIndexed { i, a -> env.getOrPut(cd.typeParams[i]) { resolve(a) } }
                 }
+                addLinkedTypes(e.callee, env)
                 // `when { ... -> build { setTypeVariable(x) }; else -> Buildee() }`: the sibling builder's type.
                 cd.typeParams.map { tp -> tyRef(env[tp] ?: fail("cannot infer type parameter $tp of $n; pass it explicitly")) }
             }
@@ -3957,7 +3960,7 @@ class NativeBackend internal constructor(internal val prog: Program, internal va
             // already has its inherited methods and interface defaults.
             if (compilationContext.clrObjects) {
                 val missingMethod = ci.methods.keys.firstOrNull { it !in ci.impl }
-                    ?: ci.supers.firstNotNullOfOrNull { s -> ifaces[s]?.methods?.keys?.firstOrNull { it !in ci.impl } }
+                    ?: ci.supers.firstNotNullOfOrNull { s -> ifaces[s]?.methods?.keys?.firstOrNull { slotOf(s, it) !in ci.impl } }
                 if (missingMethod != null) fail("no dotnet implementation of $missingMethod for $n")
             }
             if (cd.hasCtorBody || clrPreludeException(n)) {
@@ -4105,7 +4108,19 @@ class NativeBackend internal constructor(internal val prog: Program, internal va
             fun genericArg(a: E) = a is CallE && (a.callee as? NameE)?.n?.let { it in genericFuns && it !in sigs } == true
             // `::f` of an overloaded, generic or built-in function: resolved after the other arguments, from the bound parameter type.
             fun ovRef(a: E) = a is UnE && a.op == UnOp.REF && a.e is NullL && needsExpected(a.ref!!)
-            all.forEachIndexed { i, a -> if (a !is LambdaE && !genericArg(a) && !ovRef(a)) { rawN[i] = genExpr(a); track(rawN[i]!!); if (infers) cs.collect(f.params[i].type, rawN[i]!!.t, f.typeParams) } }
+            /** The argument `src()` or `G()`, which says nothing about a type parameter of its own: typed by the other arguments. */
+            fun openArg(i: Int): Val {
+                val a = all[i]; val pt = f.params[i].type; val known = LinkedHashMap(env)
+                if (infers) Constraints().also { c -> all.forEachIndexed { j, b ->
+                    val t = rawN[j]?.t ?: if (j == i || b is LambdaE || ovRef(b) || uninformedCall(b)) null else probeType(b)
+                    if (t != null) c.collect(f.params[j].type, t, f.typeParams)
+                } }.solveInto(known)
+                bindExpectedRet(f, e, known)
+                fun bound(r: TypeRef): Boolean = (r.name !in f.typeParams || r.name in known) && r.args.all { bound(it) }
+                val et = if (bound(pt)) { val sv = tenv; tenv = sv + known; try { resolve(pt) } catch (_: CompileError) { null } finally { tenv = sv } } else null
+                return withLinkedTypes(e, f.line, f.typeParams, f.params.map { it.type }, all, pt, a, known) { if (et != null) withExpected(a, et) { genExpr(a) } else genExpr(a) }
+            }
+            all.forEachIndexed { i, a -> if (a !is LambdaE && !genericArg(a) && !ovRef(a)) { rawN[i] = if (uninformedCall(a)) openArg(i) else genExpr(a); track(rawN[i]!!); if (infers) cs.collect(f.params[i].type, rawN[i]!!.t, f.typeParams) } }
             if (all.any { it !is LambdaE && genericArg(it) }) {
                 val env0 = LinkedHashMap(env)
                 Constraints().also { c0 -> all.indices.forEach { i -> if (rawN[i] != null && infers) c0.collect(f.params[i].type, rawN[i]!!.t, f.typeParams) } }.solveInto(env0)
@@ -4114,7 +4129,7 @@ class NativeBackend internal constructor(internal val prog: Program, internal va
                     val pt = f.params[i].type
                     fun bound(r: TypeRef): Boolean = (r.name !in f.typeParams || r.name in env0) && r.args.all { bound(it) }
                     val et = if (bound(pt)) { val sv = tenv; tenv = sv + env0; try { resolve(pt) } catch (_: CompileError) { null } finally { tenv = sv } } else null
-                    rawN[i] = if (et != null) withExpected(a, et) { genExpr(a) } else genExpr(a)
+                    rawN[i] = if (uninformedCall(a)) openArg(i) else if (et != null) withExpected(a, et) { genExpr(a) } else genExpr(a)
                     track(rawN[i]!!)
                     if (infers) cs.collect(pt, rawN[i]!!.t, f.typeParams)
                 }
@@ -4199,6 +4214,7 @@ class NativeBackend internal constructor(internal val prog: Program, internal va
             rawN.map { it!! }
         } finally { while (argTemps.size > atBase) argTemps.removeAt(argTemps.size - 1) } }
         bindExpectedRet(f, e, env)
+        addLinkedTypes(e.callee, env)
         // No argument says what a star stands for (`show(null)` for a `Box<*>?`): `Any?`, which holds every value.
         for (tp in f.typeParams) if (tp !in env && isStarParam(tp)) env[tp] = anyTy()
         for (tp in f.typeParams) if (tp !in env) fail("cannot infer type parameter $tp of ${f.name}; pass it explicitly")
@@ -4577,6 +4593,11 @@ class NativeBackend internal constructor(internal val prog: Program, internal va
             val t = try { type() } finally { scopes.removeAt(scopes.size - 1) }
             names.filter { it.first != n } + listOfNotNull(t?.let { n to it })
         }
+        /** The argument [o] of a generic method of the receiver: `constrain(source())` with type parameters that only the call ties. */
+        fun probeArg(c: CallE, n: String, i: Int, o: E, probe: () -> Ty?): Ty? {
+            val m = genericClasses[recv.name]?.methods?.firstOrNull { it.name == n }?.takeIf { it.typeParams.isNotEmpty() && c.typeArgs.isEmpty() } ?: return probe()
+            return withLinkedTypes(c, m.line, m.typeParams, m.params.map { it.type }, allArgs(c), m.params[i].type, o, emptyMap(), probe)
+        }
         val nothingArgs = HashMap<String, HashSet<Ty>>()
         val sameAs = ArrayList<Pair<String, String>>()
         // Parameters bound by an argument here: `emit(Loading); emit(Data(x))` gives the common supertype of all arguments.
@@ -4597,7 +4618,7 @@ class NativeBackend internal constructor(internal val prog: Program, internal va
                     rets[o.callee.n]?.let { subst(it) }?.let { r -> if (r.name in tps && r.args.isEmpty() && r.name != pr.name) sameAs.add(pr.name to r.name) }
                 val t = (if (o is NameE && lookup(o.n) == null) locals[o.n]?.type?.let { try { resolve(it) } catch (x: CompileError) { null } } else null)
                     ?: (if (o is NameE && lookup(o.n) == null) recvField(o.n) else null)
-                    ?: probeWith(lamParams, o) ?: probeWith(inside(c), o) ?: return@forEachIndexed
+                    ?: probeArg(c, n, i, o) { probeWith(lamParams, o) ?: probeWith(inside(c), o) } ?: return@forEachIndexed
                 // `yield(null)` / `yield(throw e)`: `Nothing?` / `Nothing` unless something else binds it (below).
                 if (pr.name in tps && pr.args.isEmpty() && ((t == Ty.RawPtr && o is NullL) || t == Ty.Nothing)) nothingArgs.getOrPut(pr.name) { HashSet() }.add(t)
                 if (again) { env[pr.name]?.let { old -> if (t != Ty.Nothing) lub(old, t)?.let { env[pr.name] = it } }; return@forEachIndexed }
@@ -4695,6 +4716,7 @@ class NativeBackend internal constructor(internal val prog: Program, internal va
     internal fun instanceTy(n: String, args: List<TypeRef>): Ty {
         val tps = genericClasses[n]?.typeParams ?: genericIfaces.getValue(n).typeParams
         if (args.size != tps.size) fail("$n expects ${tps.size} type arguments")
+        if (args.any { isStar(it) || tenv[it.name] === STAR_TY }) return starType(n, args)
         val concrete = args.map { tyRef(resolveRet(it)) }  // type arguments name the instance: Unit stays Unit
         val m = mangle(n, concrete)
         if (m in classes) return Ty.Cls(m)
@@ -4783,7 +4805,9 @@ class NativeBackend internal constructor(internal val prog: Program, internal va
             t is Ty.Cls || t is Ty.Iface -> {
                 val n = if (t is Ty.Cls) t.name else (t as Ty.Iface).name
                 val o = instOrigin[n]
-                if (o != null && (o.first == ref.name || o.first == OBJ_MAP && ref.name in MAP_TYPES || o.first == "HashSet" && ref.name in SET_TYPES) && o.second.size == ref.args.size) {
+                // A `Box<*>` for the parameter `b: Box<*>` of a function: the star stays one.
+                if (o != null && o.second.any(::isStar)) { if (o.first == ref.name) ref.args.forEach { a -> if (isStarParam(a.name) && a.name in tps && a.name !in env) env[a.name] = STAR_TY } }
+                else if (o != null && (o.first == ref.name || o.first == OBJ_MAP && ref.name in MAP_TYPES || o.first == "HashSet" && ref.name in SET_TYPES) && o.second.size == ref.args.size) {
                     val saved = tenv; tenv = emptyMap()
                     val tys = try { o.second.map { resolve(it) } } finally { tenv = saved }
                     ref.args.forEachIndexed { i, a -> unify(a, tys[i], tps, env) }
@@ -5703,24 +5727,25 @@ class NativeBackend internal constructor(internal val prog: Program, internal va
         val e1 = withCtx(idecl?.params, e0) ?: e0
         val e = idecl?.let { normalize(it.params, e1, typeParams = it.typeParams) } ?: e1
         if (idecl != null && idecl.typeParams.isNotEmpty()) return genGenericCall(idecl, e, recv = r, virtual = Ty.Iface(ii.name))
-        val sig = ii.methods[n] ?: fail("unknown method ${ii.name}.$n()")
+        val sig = ii.methods[n] ?: run { needStarMember(Ty.Iface(ii.name), n); fail("unknown method ${ii.name}.$n()") }
         return callIface(r, ii, n, sig, methodArgs(sig, e, r))
     }
 
     /** Calls the method [n] of [ii] with evaluated arguments. */
     private fun callIface(r: Val, ii: IfaceInfo, n: String, sig: FunSig, args: List<Val>): Val {
         callNothingImpls(r, Ty.Iface(ii.name), n, sig, args)
+        val slot = slotOf(ii.name, n)
         if (compilationContext.clrObjects) {
             val targets = classes.values.mapNotNull { c ->
-                if (ii.name !in c.supers) null else c.impl[n]?.let { impl ->
-                    val key = "${c.name}.$n"
-                    clrObjectId(c.name) to if (key in bridged) "br.$key" else "m.$impl.$n"
+                if (ii.name !in c.supers) null else c.impl[slot]?.let { impl ->
+                    val key = "${c.name}.$slot"
+                    clrObjectId(c.name) to if (key in bridged) "br.$key" else "m.$impl.$slot"
                 }
             }.sortedBy { it.first }
             return if (sig.suspend) clrSuspendDispatch(r, sig, args, targets) else clrDispatch(r, sig, n, args, targets)
         }
         val vt = emitT("load ptr, ptr ${emitT("getelementptr i8, ptr ${r.v}, i64 8")}")
-        val fp = emitT("load ptr, ptr ${emitT("getelementptr ptr, ptr $vt, i64 ${slots.indexOf(n) + VT_HEADER}")}")
+        val fp = emitT("load ptr, ptr ${emitT("getelementptr ptr, ptr $vt, i64 ${slots.indexOf(slot) + VT_HEADER}")}")
         return finishCall("call ${sig.ret.llvm} $fp(ptr ${r.v}${args.joinToString("") { ", ${it.t.llvm} ${it.v}" }})", sig.ret, args, r, susp = sig.suspend)
     }
 

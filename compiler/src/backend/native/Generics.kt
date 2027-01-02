@@ -28,7 +28,8 @@ fun renameOverloads(p: Program): Program {
 }
 
 fun compileGenerics(p00: Program): String {
-    val p0 = boxCapturedVars(rewriteStatics(starParams(renameOverloads(p00))))
+    val named = renameOverloads(p00)
+    val p0 = boxCapturedVars(rewriteStatics(starParams(named)))
     val generic = p0.classes.filter { it.typeParams.isNotEmpty() }.associateBy { it.name }
     val inst = LinkedHashMap<String, ClassD>()
     val extraClasses = LinkedHashMap<String, ClassD>()
@@ -36,11 +37,13 @@ fun compileGenerics(p00: Program): String {
     val origin = HashMap<String, Pair<String, List<TypeRef>>>()
     val genericIfaces = p0.ifaces.filter { it.typeParams.isNotEmpty() }.associateBy { it.name }
     val ifaceInst = LinkedHashMap<String, InterfaceD>()
+    val stars = StarTypes(named)
     /** `C<Nothing>`: members of type `Nothing` hold no value; typed `Nothing?` (a null pointer) in the instance. */
     fun instance(cd: ClassD, args: List<TypeRef>, name: String): ClassD =
         Subst(cd.typeParams.zip(args.map { if (it.name == "Nothing" && !it.nullable && it.args.isEmpty()) TypeRef("Nothing", emptyList(), true) else it }).toMap()).cls(cd, name)
     /** Generic supertype `I<Int>` -> its instance name, instantiating it if needed. */
     fun ensure(n: String, args0: List<TypeRef>): String {
+        if (args0.all(::isStar)) return starName(n).also { stars.add(n); origin[it] = n to args0 }
         // Nested generics (`I<Box<String>>`) use their instance name, as the backend spells them (`I$Box$String`).
         fun flat(t0: TypeRef): TypeRef {
             val c = canon(t0); val t = TypeRef(c.name, c.args.map { flat(it) }, c.nullable)
@@ -81,7 +84,8 @@ fun compileGenerics(p00: Program): String {
                 if (x.d.name in extraIfaces) throw CompileError("internal: interface ${x.d.name} requested twice")
                 extraIfaces[x.d.name] = x.d
             }
-            is NeedInstance -> {
+            is NeedStarMember -> stars.addMember(x.name, x.m)
+            is NeedInstance -> if (x.args.all(::isStar)) ensure(x.name, x.args) else {
                 val m = mangle(x.name, x.args)
                 if (x.name in genericIfaces) {
                     if (m in ifaceInst) { if (batch) return; throw CompileError("internal: interface instance $m requested twice") }
@@ -125,7 +129,8 @@ fun compileGenerics(p00: Program): String {
             val sa = IfaceSuperArgs.map[d.name] ?: return@map d
             InterfaceD(d.name, d.methods, d.line, d.typeParams, d.supers.map { s -> sa[s]?.let { ensure(s, it) } ?: s })
         }
-        val prog = withVirtualInstances(Program(withAnyDispatch(p0.funs, inst.values), cls, plainIfaces + ifaceInst.values + extraIfaces.values, p0.globals, p0.companions), virtual.values, virtualFuns)
+        val ifaces = stars.extend(plainIfaces + ifaceInst.values + extraIfaces.values, origin)
+        val prog = withVirtualInstances(Program(withAnyDispatch(p0.funs, inst.values), stars.implement(cls, ifaces, origin), ifaces + stars.all, p0.globals, p0.companions), virtual.values, virtualFuns)
         try {
             return generate(prog)
         } catch (n: NeedBatch) {
@@ -134,7 +139,7 @@ fun compileGenerics(p00: Program): String {
             // Closure classes found while instances were missing may have been typed against placeholders: when
             // the batch has instances or interfaces, only those are added and the lambdas are rediscovered. A lambda
             // found to suspend is recorded only once, so its plain class goes now or the next pass fails on it.
-            val types = n.needs.filter { it is NeedInstance || it is NeedIface || it is NeedVirtual }
+            val types = n.needs.filter { it is NeedInstance || it is NeedIface || it is NeedVirtual || it is NeedStarMember }
             for (x in if (types.isEmpty()) n.needs else types + n.needs.filter { it is SuspendingLambda }) addNeed(x, batch = true)
         } catch (n: NeedClass) {
             addNeed(n)

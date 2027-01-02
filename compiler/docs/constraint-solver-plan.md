@@ -20,7 +20,8 @@ Type arguments of a generic call are bound eagerly in `genGenericCall` (`backend
 3. lambdas are typed from the partially bound signature; three heuristics fill gaps before that:
    `builderInfer` (calls on the implicit receiver, `yield(x)`), `usageInfer` (#120: `val x: T = this`,
    `consume(it)`), and producing positions (#121: `consume(materialize())`).
-4. any type parameter still unbound fails with "cannot infer type parameter ...".
+4. type parameters that a nested generic call ties together take a declared bound (`LinkedTypeParams.kt`);
+5. any type parameter still unbound fails with "cannot infer type parameter ...".
 
 Each heuristic is a syntactic pattern match, so every new context (`yield(id(arg))`, reassigned locals,
 nested lambdas, local/anonymous classes, extension properties, two type variables constraining each other)

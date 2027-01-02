@@ -815,7 +815,7 @@ internal fun NativeBackend.method(r: Val, n0: String, e0: CallE): Val {
         }
         // The read-only functions of `CharSequence` work on the current text.
         t == Ty.SB -> method(sbText(r), n, e0)
-        else -> fail("unknown method ${r.t}.$n()")
+        else -> { needStarMember(r.t, n); fail("unknown method ${r.t}.$n()") }
     }
     releaseIfOwned(r)
     return res

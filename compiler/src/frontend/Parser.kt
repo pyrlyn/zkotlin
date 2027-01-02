@@ -3582,6 +3582,10 @@ class Parser(toks: List<Tok>, private val nameBasedThrough: Int = 0) {
                         else inSourceOrder(NameE(tk.s, line = tk.line), ta, a, lam, tk.line)
                     } ?: genericAliases[tk.s]?.takeIf { (tps, rhs) -> t[p].k == K.OP && t[p].s == "(" && rhs.args.map { it.name } == tps && rhs.args.none { it.args.isNotEmpty() || it.nullable } }
                         ?.let { NameE(it.second.name) }
+                    // `typealias Src<Y> = G<Y, Int>`: `Src()` is a `G<_, Int>()`, whose open type argument is inferred.
+                    ?: genericAliases[tk.s]?.takeIf { (tps, rhs) -> isOp("(") && rhs.args.any { it.name in tps } && rhs.args.all { a -> if (a.name in tps) !a.nullable else a.args.none { names(it, tps) } } &&
+                            rhs.args.map { it.name }.filter { it in tps }.let { it.size == it.toSet().size } }
+                        ?.let { (tps, rhs) -> CallE(NameE(rhs.name, line = tk.line), rhs.args.map { if (it.name in tps) openTypeArg() else it }, args(), trailingLambda()) }
                     // `typealias Row = DoubleArray`: `Row(2) { ... }` calls its constructor, `Row.x` is about its companion.
                     ?: aliases[tk.s]?.takeIf { !it.name.startsWith("\$") && t[p].k == K.OP && t[p].s in ALIAS_USE }?.let { al ->
                         if (al.args.isEmpty() || !isOp("(")) NameE(al.name) else inSourceOrder(NameE(al.name, line = tk.line), al.args, args(), trailingLambda(), tk.line)
@@ -3601,6 +3605,8 @@ class Parser(toks: List<Tok>, private val nameBasedThrough: Int = 0) {
         if (e.line == 0) e.line = tk.line
         return e
     }
+
+    private fun names(t: TypeRef, tps: List<String>): Boolean = t.name in tps || t.args.any { names(it, tps) }
 
     /** What follows the name of a type alias that stands for a class in an expression. */
     private val ALIAS_USE = setOf("(", ".")

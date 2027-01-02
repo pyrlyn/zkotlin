@@ -101,7 +101,7 @@ Polar Quest / GC status refreshed 2026-12-04 against main `b7013f8` and zgc main
   from `run.py --leak-check`.
 - Reference tests (`~/Grok/upref`, 119 files, rerun on this branch): 80/119 PASS, 39 UNSUPPORTED, no MISCOMPILE/crash.
   UNSUPPORTED by cause:
-  - PCLA "lambda with receiver needs a known receiver type" (3): kt66359a/b (typealias / two linked variables), plus KT-60855 (skipped). kt52838b/c and kt67993 pass since star casts and the methods of objects in builder lambdas are read.
+  - PCLA "lambda with receiver needs a known receiver type" (3): KT-60855 (skipped). The count is from before kt66359a/b (linked type parameters), kt52838b/c (star casts) and kt67993 (methods of objects in builder lambdas) passed.
   - Other PCLA (3): kt51988 (`unknown type B1`, generic member of the receiver), memberScope (`emit(null)` -> nullable Int vs pointer), propagateInference (`Throwable?`).
   - Context parameters (6): default value / vararg in adapted references, `CharSequence`, companion object in context, functional type, kt74998, same arg for context and extension, context properties without explicit type.
   - Suspend conversion / callable references (6): `suspend` call outside coroutine (2), `::write`, `$FnS` vs `$Fn` (kt44710, unitConversionWithSuspend), `suspend` as a function name (kt51718).
@@ -124,7 +124,7 @@ Rule for every step: one change -> `compiler/test.sh` green, upstream 3093/3093,
 ### P1 - remaining reference tests (39)
 7. Done: kt67993. The builder inference reads the methods of an object in the lambda, also those without a declared return type (golden `builder_inference_object_methods`).
 8. Done: kt52838b/c. `this as Derived<*>` takes the arguments of the static type, and a receiver whose type nothing constrains is `Any?` (goldens `star_projections`, `builder_inference_unconstrained`).
-9. kt66359a/b (constraintsBetweenTwoStubVariables done): blocked - an unconstrained `X: Any` in a nested generic call; `GenericType<*, OT>` as the result of a function parameter works.
+9. Done: kt66359a/b. The type parameters of nested generic calls that an invariant type argument links take a declared bound where nothing else says what they are; without a bound it is an error, as in Kotlin (goldens `linked_type_parameters`, `linked_type_parameters_aliases`).
 10. Done: contextParameters, context parameters in builder lambdas.
 11. kt51988, memberScope, propagateInference (needs `Throwable`); substituteStub done.
 12. Local classes capturing locals (kt65300h/i/j), suspend conversion/overloads, unit/SAM conversion, labels, rest of UNSUPPORTED by group.
