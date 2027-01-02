@@ -114,6 +114,10 @@ class AssignS(val target: E, val op: String, val value: E, line: Int = 0) : S(li
 class IncS(val target: E, val op: String, line: Int = 0) : S(line)
 /** `isDo`: `do { body } while (cond)` (the body runs before the first test). */
 class WhileS(val cond: E, val body: Block, val isDo: Boolean = false, line: Int = 0) : S(line) { var label: String? = null }
+
+/** The body of a `do` loop with the condition as its last statement: the names that the body declares mean the same in it. [doLoop] splits it again. */
+fun doScope(body: Block, cond: E) = Block(body.stmts + ExprS(cond, line = cond.line), body.params, body.paramTypes)
+fun doLoop(scope: Block) = WhileS((scope.stmts.last() as ExprS).e, Block(scope.stmts.dropLast(1), scope.params, scope.paramTypes), isDo = true)
 class ForS(val name: String, val iter: E, val body: Block, line: Int = 0) : S(line) { var label: String? = null }
 class RetS(val e: E?, line: Int = 0) : S(line) {
     /** How many lambdas this `return` leaves on the way to its function (0: a plain return), see NonLocalReturns.kt. */

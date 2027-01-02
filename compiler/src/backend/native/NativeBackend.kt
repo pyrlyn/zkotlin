@@ -1406,8 +1406,10 @@ class NativeBackend internal constructor(internal val prog: Program, internal va
     internal var pendingLabel: String? = null
     /** Size of [argTemps] at the start of each loop: a jump out of a nested `forEach { }` releases the later ones (its receiver). */
     private val loopTemps = ArrayList<Int>()
-    internal fun pushLoop(x: Triple<String, String, Int>) { loops.add(x); loopLabels.add(pendingLabel); loopTemps.add(argTemps.size); pendingLabel = null }
-    internal fun popLoop() { loops.removeAt(loops.size - 1); loopLabels.removeAt(loopLabels.size - 1); loopTemps.removeAt(loopTemps.size - 1) }
+    /** The condition of each `do` loop in [loops]; null for the other loops. */
+    private val doConds = ArrayList<DoCond?>()
+    internal fun pushLoop(x: Triple<String, String, Int>, cond: DoCond? = null) { loops.add(x); loopLabels.add(pendingLabel); loopTemps.add(argTemps.size); doConds.add(cond); pendingLabel = null }
+    internal fun popLoop() { loops.removeAt(loops.size - 1); loopLabels.removeAt(loopLabels.size - 1); loopTemps.removeAt(loopTemps.size - 1); doConds.removeAt(doConds.size - 1) }
 
     internal fun emitReturn(v0: Val) {
         if (retTy == Ty.Unit) { releaseIfOwned(v0); runFinally(0); if (term) return; releaseArgTemps(); releaseAll(); emit("ret void"); term = true; return }
@@ -1427,8 +1429,26 @@ class NativeBackend internal constructor(internal val prog: Program, internal va
 
     // ---------------------------------------------------------------- statements
 
-    /** Generates a block in a new scope. With `want`, the last expression statement is the block's value. */
-    internal fun genBlockBody(b: Block, want: Boolean): Val {
+    /** The condition of a `do` loop, evaluated in the scope of its body ([genBlockBody]); a `continue` jumps to [label]. */
+    internal class DoCond(val cond: E, val label: String) {
+        /** The names that [cond] reads, without the ones its own lambdas declare. */
+        val free = HashSet<String>().also { out -> ScopedNames { x -> if (x is NameE) out.add(x.n); null }.e(cond) }
+        val uses = Uses.ofStmt(ExprS(cond, line = cond.line))
+        /** The references of the body that are still held at [label]; whoever goes there releases the others. */
+        val kept = HashSet<Local>()
+        /** What the body had declared and narrowed at its first `continue`: all that holds on every way to [label]. */
+        var atContinue: Scope? = null
+
+        fun continuesFrom(body: Scope) {
+            if (atContinue == null) atContinue = Scope().also { it.vars.putAll(body.vars); it.paths = body.paths }
+        }
+    }
+
+    /**
+     * Generates a block in a new scope. With `want`, the last expression statement is the block's value. With [tail], the
+     * value is that of its condition, which sees the variables of [b].
+     */
+    internal fun genBlockBody(b: Block, want: Boolean, tail: DoCond? = null): Val {
         scopes.add(Scope())
         val scope = scopes.last()
         inheritNext?.let { for ((n, l) in it) { scope.vars[n] = l; scope.refs.add(l) } }
@@ -1439,10 +1459,12 @@ class NativeBackend internal constructor(internal val prog: Program, internal va
         val uses = b.stmts.map { Uses.ofStmt(it) }
         val last = HashMap<String, Int>()
         uses.forEachIndexed { i, us -> for (u in us) last[u.node.n] = i }
+        tail?.uses?.forEach { last[it.node.n] = b.stmts.size }
+        val all = if (tail == null) b.stmts else b.stmts + ExprS(tail.cond, line = tail.cond.line)
         b.stmts.forEachIndexed { i, s ->
             if (term) return@forEachIndexed
             planReuse(s, i, uses, last, scope)
-            val onStack = s is VarS && stackCandidate(s, b.stmts, i)
+            val onStack = s is VarS && stackCandidate(s, all, i)
             val mine = ArrayList<NameE>()
             for (u in uses[i]) {
                 if (!u.movable || last[u.node.n] != i || uses[i].count { it.node.n == u.node.n } != 1) continue
@@ -1454,7 +1476,7 @@ class NativeBackend internal constructor(internal val prog: Program, internal va
                 res = genExpr(s.e)
                 if (res.t.isRef) res = consume(res)
             } else if (onStack) { line = s.line; genStackObj(s) }
-            else if (s is VarS && borrowableFieldLocal(s, b.stmts, i, last)) { line = s.line; genBorrowedFieldLocal(s) } else {
+            else if (s is VarS && borrowableFieldLocal(s, all, i, last)) { line = s.line; genBorrowedFieldLocal(s) } else {
                 val ife = ((s as? ExprS)?.e as? IfE)?.takeIf { it.el != null }
                 if (ife != null) {
                     inheritFor = ife
@@ -1480,15 +1502,33 @@ class NativeBackend internal constructor(internal val prog: Program, internal va
             if (!term && ifs != null && ifs.el == null && ifs.th.stmts.lastOrNull().let { it is RetS || it is JumpS || (it is ExprS && ((it.e as? CallE)?.callee as? NameE)?.n == "\$throw") })
                 applyCasts(smartCasts(ifs.cond, false))
             moveNodes.removeAll(mine)
+            if (tail != null && tail.atContinue == null && s is VarS && last[s.name] == b.stmts.size) scope.vars[s.name]?.let { tail.kept.add(it) }
             if (!term) for ((n, li) in last) {
                 if (li != i) continue
                 val l = scope.vars[n] ?: continue
                 if (scope.refs.remove(l)) dropLocal(l)
             }
         }
+        if (tail != null) res = genDoCond(tail, b, scope)
         if (!term) releaseScope(scopes.last())
         scopes.removeAt(scopes.size - 1)
         return res
+    }
+
+    private fun genDoCond(d: DoCond, body: Block, scope: Scope): Val {
+        val declared = body.stmts.mapNotNull { (it as? VarS)?.name }
+        val reached = d.atContinue
+        // Code that no path reaches may read a variable whose declaration was left out with it.
+        if (term && reached == null && declared.any { it in d.free && it !in scope.vars }) return Val("false", Ty.I1)
+        if (!term) releaseRefs(scope, d.kept)
+        scope.refs.retainAll(d.kept)
+        startBlock(d.label)
+        if (d.cond.line != 0) line = d.cond.line
+        if (reached != null) {
+            declared.firstOrNull { it in d.free && it !in reached.vars }?.let { fail("variable '$it' must be initialized: a 'continue' can skip its declaration") }
+            scope.vars.clear(); scope.vars.putAll(reached.vars); scope.paths = reached.paths
+        }
+        return coerce(genExpr(d.cond), Ty.I1)
     }
 
     /**
@@ -1652,13 +1692,12 @@ class NativeBackend internal constructor(internal val prog: Program, internal va
                 pendingLabel = s.label ?: pendingLabel
                 val lc = label("do.cond"); val lb = label("do.body"); val le = label("do.end")
                 startBlock(lb)
-                pushLoop(Triple(lc, le, scopes.size))
-                genBlockBody(s.body, false)
-                startBlock(lc)
                 // A do-while condition is inside the loop: `break` / `continue` in it target this loop (not so for `while`).
-                val c = coerce(genExpr(s.cond), Ty.I1)
+                val tail = DoCond(s.cond, lc)
+                pushLoop(Triple(lc, le, scopes.size), tail)
+                val c = genBlockBody(s.body, false, tail)
                 popLoop()
-                condBr(c.v, lb, le)
+                if (!term) condBr(c.v, lb, le)
                 startBlock(le)
             } else {
                 val lc = label("while.cond"); val lb = label("while.body"); val le = label("while.end")
@@ -1688,7 +1727,9 @@ class NativeBackend internal constructor(internal val prog: Program, internal va
                 runFinally(depth)
                 if (term) return
                 releaseArgTemps(loopTemps[li])
-                for (k in scopes.size - 1 downTo depth) releaseScope(scopes[k])
+                val cond = if (s.isBreak) null else doConds[li]
+                for (k in scopes.size - 1 downTo depth) if (cond != null && k == depth) releaseRefs(scopes[k], cond.kept) else releaseScope(scopes[k])
+                cond?.continuesFrom(scopes[depth])
                 br(if (s.isBreak) le else lc)
             }
         }
