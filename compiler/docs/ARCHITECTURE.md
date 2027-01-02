@@ -21,6 +21,7 @@ src/driver/Main.kt        compileToIr(src) = compileGenerics(withAny(src, withPr
                           (src = withSerializable(src) first: generated @Serializable serializers)
   frontend/Lexer.kt       tokens (K.ID / K.OP / K.NL / literals / EOF), each with a line
   frontend/Parser.kt      recursive descent -> AST (frontend/Ast.kt) AND most desugaring
+  frontend/ArgumentOrder.kt  calls with named arguments: receiver and arguments in temporaries, in source order
   frontend/Kotlinx.kt     kotlinx library subsets written in Kotlin, merged like the prelude: coroutines (runBlocking,
                           launch/async, Job, Channel, Flow on a single-threaded scheduler; suspend functions are
                           LLVM coroutines, see NativeBackend.genCoroutine/awaitCall) and serialization (Json,
@@ -86,20 +87,22 @@ while emitting IR.
 | enums | `classDecl(isEnum = true)`, `enumGlobals`, statics rewritten by `rewriteStatics` (Generics.kt) |
 | data classes | `Parser.dataClass` generates equals/hashCode/toString/componentN/copy as AST |
 | destructuring | `val (a, b)` / `val [a, b]` / `[val a, var b]`, `for ([i, v] in ...)` and lambda `{ [a, b] -> }` lowered in `Parser.stmt` / `block(lambda = true)` to a `$dN` temp plus `componentN` locals (`destructVar`; `_` skipped, `` `_` `` is a real name); `for` over a class `rangeTo` uses its `iterator()` (`genFor`) |
+| typed loop variable | `for (x: T in xs)` lowered in `Parser.stmt` to a loop over a `$dN` temp whose body starts with `val x: T = $dN` |
 | multi-index | `a[i, j]` parses to `a.get(i, j)` (`multiIdx`); `a[i, j] op= v` -> `multiIndexAssign`; `a[i, j]++` / `++a[i, j]` as expressions: `onceRecv` + `assign` via `multiIndexGet`; `set(vararg k, value)` takes the last argument as value (`packVararg`) |
 | generics | classes/interfaces monomorphized in `compileGenerics` (`Box<Int>` -> `Box$Int`, `Subst`); generic functions per call in `genGenericCall`; instances discovered via `NeedInstance` / `NeedClass` / `NeedIface` exceptions that restart codegen |
-| lambdas / closures | `NativeBackend.genLambda`: free vars from `Uses`, captured values become fields of a generated class `$LamN` implementing `$Fn...`; captured `var`s are boxed into `$Ref<T>` by `boxCapturedVars`; a captured `Int?` keeps a nullable field (`capRef`) |
+| lambdas / closures | `NativeBackend.genLambda`: free vars from `Uses`, captured values become fields of a generated class `$LamN` implementing `$Fn...`; captured `var`s are boxed into `$Ref<T>` by `boxCapturedVars`, which resolves every use to the nearest declaration, so a parameter, loop variable or local of the same name keeps its own value; a captured `Int?` keeps a nullable field (`capRef`) |
 | fun interfaces / SAM | `Parser.samLower`: wrapper class `I$Sam` holding the function value; lambda literals wrapped in the parser, other function values in `NativeBackend.samConvert` (from `coerce`), lambdas whose parameter type is only known per receiver typed by `samSig`; function-type supers via `Parser.fnSuperDecl` + `Generics.ensure` |
 | callable refs `::f` | `genRef` / `genRef0` (UnE "::"); type arguments of a type-name receiver (`Array<String>::f`) in `RefTypeArgs`; generic members take their parameter types from the expected type (`refExpected`) |
 | arrays | primitive arrays are `Ty.Arr` (`rt_arr_new`: length, then elements), `Array<T>` is `Ty.ListTy`; constructors and `xArrayOf` in `genNamedCall` (`initLoop`, `initByValue` for `XArray(n, f)`, `spreadBlock` for `*xs` mixed with items, also in `packVararg`); more API in `Prelude.kt` (`ARRAY_EXT`, `ARRAY_MORE`) |
 | function-type supertypes | `class C : (Int) -> Int`, `object O : Int.() -> String`, `interface I : (String) -> String`: `Parser.fnSuper` records `$Fn`/`$FnR` with its type arguments; `classSupers` resolves them (with the twin); an interface gets an abstract `invoke` |
 | anonymous functions | `fun R.(p) = ...` in `primary()` is declared as a function `$afN` (local, or top level outside bodies) and used as `R::$afN`; with `context(...)` the reference takes the context values first; `l@ fun` labels its `return@l` |
-| calls | `genCall` -> `genNamedCall` (functions, constructors, built-ins) / `method` (receiver calls) / `invokeFn` (function values); default and named args `normalize`, varargs `packVararg` |
+| calls | `genCall` -> `genNamedCall` (functions, constructors, built-ins) / `method` (receiver calls) / `invokeFn` (function values); default and named args `normalize`, varargs `packVararg`; named arguments with side effects are stored in source order first (`callInSourceOrder` in the parser, `superInit` for the super call of a class) |
 | type checks | `isCheck`, `genAs`, smart casts `smartCasts` / `applyCasts` |
-| contracts | `contract { }` of `kotlin.contracts` is no part of the body (`Parser.functionBlock`): `returns...() implies c` is kept by the line of the function (`Contracts`) and `contractCasts` puts the arguments of a call into `c`, for `smartCasts`; `callsInPlace` is skipped |
+| star projections | `StarProjections.kt`: `starParams` makes `fun f(b: Box<*>)` generic over the star (compiled per instance); `starArgs` fills the stars of a cast, check or local variable from the static type of the value. No type holds every `Box<T>`: a result, a property or a list of different boxes is an error |
 | exceptions | `genTry`, `throwValue`, `unwind` (no C++ EH; status checked after calls in `afterCall`) |
 | return type inference | `inferReturnTypes` (expression bodies); failure -> "needs an explicit return type" |
 | stdlib methods | built-in methods on String/List/Map/arrays are hand-written cases in `method`, `listLambda`, `genNamedCall`; or Kotlin code in `Prelude.kt` (preferred for new API when performance is not critical) |
+| contracts | `contract { }` of `kotlin.contracts` is no part of the body (`Parser.functionBlock`): `returns...() implies c` is kept by the line of the function (`Contracts`) and `contractCasts` puts the arguments of a call into `c`, for `smartCasts`; `callsInPlace` is skipped |
 | runtime | `runtime/runtime.c` (`rt_*`: strings, lists, maps, printing); memory manager behind `native/gc/c/zgc.h` |
 
 ## Strings, shifts, and literals
