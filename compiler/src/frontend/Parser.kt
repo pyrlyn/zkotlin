@@ -3206,6 +3206,7 @@ class Parser(toks: List<Tok>) {
                 next(); expectOp("(")
                 val names = ArrayList<String>()
                 val vars = HashSet<String>()
+                var typed: VarS? = null
                 val (n, it) = nested(1) {
                     val n = if (isOp("(") || isOp("[")) {
                         val close = if (isOp("(")) ")" else "]"
@@ -3219,12 +3220,16 @@ class Parser(toks: List<Tok>) {
                         }
                         next()
                         "\$d${destructN++}"
-                    } else ident()
+                    } else {
+                        val x = ident()
+                        // `for (x: T in xs)`: the loop gives its own element, the body starts with `val x: T`.
+                        if (isOp(":")) { next(); "\$d${destructN++}".also { e -> typed = VarS(x, false, type(), NameE(e).also { it.line = line }, line = line) } } else x
+                    }
                     if (ident() != "in") fail("expected 'in'"); n to expr()
                 }
                 expectOp(")")
                 val body = controlBody()
-                val pre = names.mapIndexedNotNull { i, x -> if (x == "_") null else destructVar(n, x, i, x in vars, line) }
+                val pre = listOfNotNull(typed) + names.mapIndexedNotNull { i, x -> if (x == "_") null else destructVar(n, x, i, x in vars, line) }
                 ForS(n, it, if (pre.isEmpty()) body else Block(pre + body.stmts, body.params, body.paramTypes))
             }
             isId("break") || isId("continue") -> JumpS(next().s == "break").also { j ->

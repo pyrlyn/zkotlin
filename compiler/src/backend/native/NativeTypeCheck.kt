@@ -157,7 +157,7 @@ internal fun NativeBackend.genAs(cast: AsE): Val {
         return coerce(if (!e.type.nullable && !e.safe && v.t.llvm == "ptr" && v.v != "null") genNonNull(v) else v, Ty.Iface("Any"))
     if (e.type.name == "Number" && !isAny(v.t) && !v.t.isNum) fail("cast to Number is not supported")
     val star = e.type.args.any { it.name == "*" }
-    val target = if (e.type.name == "Any") v.t else if (star) (v.t.takeIf { v.t is Ty.Cls || v.t is Ty.Iface } ?: fail("unsupported cast to ${e.type.name}<*>")) else resolve(TypeRef(e.type.name, e.type.args, false))
+    val target = if (e.type.name == "Any") v.t else if (star) starArgs(e.type, v.t)?.let { resolve(TypeRef(it.name, it.args, false)) } ?: (v.t.takeIf { v.t is Ty.Cls || v.t is Ty.Iface } ?: fail("unsupported cast to ${e.type.name}<*>")) else resolve(TypeRef(e.type.name, e.type.args, false))
     // `c as Continuation<Any>` with `c: Continuation<IC>`: unchecked (erased) between instances of one generic
     // interface whose type arguments are all references (same layout of the objects behind them).
     if (v.t is Ty.Iface && target is Ty.Iface && v.t != target && !e0.safe) {
@@ -277,8 +277,12 @@ internal fun NativeBackend.genAsChecked(v: Val, type: TypeRef, target: Ty): Val 
 internal fun NativeBackend.smartCasts(cond: E, positive: Boolean): List<Pair<String, TypeRef>> = when {
     cond is IsE && isProperty(cond.e) -> if (cond.neg == positive || cond.type.args.any { it.name == "*" } || cond.type.name == "Any") emptyList()
         else stablePath(cond.e)?.let { p -> listOf(p to inferTypeArgs(cond.type, probeType(cond.e))) }.orEmpty()
-    cond is BinE && cond.op == (if (positive) BinOp.NE else BinOp.EQ) && isProperty(cond.l) && cond.r is NullL ->
-        stablePath(cond.l)?.let { listOf(it to TypeRef("\$nn", emptyList(), false)) }.orEmpty()
+    // `x is D<*>` with `x: B<Int>`: a `D<Int>`.
+    cond is IsE && cond.e is NameE && cond.neg != positive && cond.type.args.any { it.name == "*" } -> {
+        val from = lookup(cond.e.n)?.t ?: owner?.takeIf { cond.e.n == "this" }?.let { Ty.Cls(it.name) }
+        // A check against a supertype would only hide members.
+        listOfNotNull(starArgs(cond.type, from)?.takeIf { !statically(from!!, resolve(it)) }?.let { cond.e.n to it })
+    }
     cond is IsE && cond.e is NameE && cond.neg != positive && cond.type.args.none { it.name == "*" } && cond.type.name != "Any" -> listOf(cond.e.n to inferTypeArgs(cond.type, lookup(cond.e.n)?.t ?: owner?.takeIf { cond.e.n == "this" }?.let { Ty.Cls(it.name) }))
     // `x != null` narrows a nullable primitive local to its value.
     cond is BinE && ((cond.op == BinOp.NE && positive) || (cond.op == BinOp.EQ && !positive)) && cond.l is NameE && cond.r is NullL -> listOf(cond.l.n to TypeRef("\$nn", emptyList(), false))
