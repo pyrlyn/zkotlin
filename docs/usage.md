@@ -116,9 +116,12 @@ These are always on; none of them has a flag.
 - **Shifts** on `UInt` and `ULong` are unsigned and keep 32 or 64 bits. The shift count is masked to 31 or 63 bits.
 - **Views of collections** are copies: `keys`, `values` and `entries` of a map, `subList` and `asReversed` of a list
   do not follow later changes of the collection. A change written directly on the view (`m.keys.remove(k)`,
-  `m.values.removeAll { }`, `xs.subList(0, 2).clear()`) changes the collection itself; a change through a variable
-  that holds a view is a compile error. `MutableIterator.remove()` and `MutableEntry.setValue()` change the
-  collection.
+  `m.values.removeAll { }`, `xs.subList(0, 2).clear()`, `xs.subList(0, 2)[1] = x`) changes the collection itself.
+  Every change through `asReversed` and every change through a variable that holds a view is a compile error, also
+  `r[i] = x`, `r[i]++` and `r += x`. A view passed to a function is a plain copy there. `MutableIterator.remove()`
+  and `MutableEntry.setValue()` change the collection.
+- **`toSortedMap()`** returns a snapshot: a map with the entries sorted once. A later `put` of a new key goes to the
+  end, not to its sorted place, and the map does not follow the one it was made from.
 - **`suspend fun main`** may sit after `;` on the same line as another declaration. It runs inside `runBlocking`.
 
 ## Exit codes

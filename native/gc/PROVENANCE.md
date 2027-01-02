@@ -3,13 +3,19 @@
 ZKotlin does not vendor collector sources. It pins [pyrlyn/zgc](https://github.com/pyrlyn/zgc)
 (Zig package name `zgc`) in [`build.zig.zon`](build.zig.zon) by commit and content hash.
 
-Current pin: `2093b2ef79b09a7bb5e6e4bd41247602877233d8` (pyrlyn/zgc#41, "Elide disabled Perceus generational
-paths at compile time"). The package name is `zgc`. `ZGC_API_VERSION` is 1.
+Current pin: `bb0e4816f2d7b3fcc14aca4cf8c97fa215589f40` (zgc `main` after pyrlyn/zgc#64). The package name is `zgc`.
+`ZGC_API_VERSION` is 1.
 
-This commit is 14 commits ahead of zgc#26 (`1688920`) and behind it by none, so the epoch page bitmap covers
-the 48-bit user addresses of Linux aarch64. It also contains the API rename (zgc#34) and the perceus region
-work that #276 left off `epoch48-fix` because it enlarged wasm modules. The size gate for that enlargement
-is `compiler/tests/wasm/size-budget.txt`, set from the measurements on this pin.
+Since the previous pin, `2093b2e` (pyrlyn/zgc#41), the collectors changed in three pull requests:
+
+- zgc#45: a double free in perceus and incremental, and arithmetic on a null pool pointer in the C collectors;
+- zgc#46: a use after free in compact when the program ends, and null checks in epoch and in the region allocator;
+- zgc#58: budgets in microseconds (`ZGC_*_US`) that are too large saturate instead of overflowing.
+
+The rest is CI, documentation and the website of zgc. The pin also contains the 48-bit epoch page bitmap for
+Linux aarch64 (zgc#26), the API rename (zgc#34) and the perceus region work that #276 left off `epoch48-fix`
+because it enlarged wasm modules. The size gate for that enlargement is `compiler/tests/wasm/size-budget.txt`, set
+from the measurements on `2093b2e`.
 
 ## Why a Zig package, not a git submodule
 
