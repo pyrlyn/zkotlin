@@ -2440,8 +2440,10 @@ class Parser(toks: List<Tok>) {
         if (!isOp("<")) return tps
         next()
         while (!isOp(">")) {
+            val reified = isId("reified")
             while (isId("reified") || isId("out") || isId("in")) next()
             val tl = t[p].line; val tp = ident()
+            if (reified) compilationContext.reifiedTypeParams.add("$tl:$tp")
             tps.add(tp); tpLines[tp] = tl
             if (isOp(":")) { next(); val b = type(); TypeParamBounds.bounds["$tl:$tp"] = b; if (b.name == "Any" && b.nullable) TypeParamBounds.unbounded.add("$tl:$tp") } else TypeParamBounds.unbounded.add("$tl:$tp")
             if (isOp(",")) next()

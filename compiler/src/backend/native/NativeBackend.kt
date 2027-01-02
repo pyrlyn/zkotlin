@@ -1412,6 +1412,7 @@ class NativeBackend internal constructor(internal val prog: Program, internal va
         b.stmts.forEachIndexed { i, s ->
             if (term) return@forEachIndexed
             planReuse(s, i, uses, last, scope)
+            val erased = (s as? VarS)?.let { erasedLocal(it, b.stmts, i) }
             val onStack = s is VarS && stackCandidate(s, b.stmts, i)
             val mine = ArrayList<NameE>()
             for (u in uses[i]) {
@@ -1430,11 +1431,11 @@ class NativeBackend internal constructor(internal val prog: Program, internal va
                     inheritFor = ife
                     inheritLocals = last.filter { it.value == i }.keys.mapNotNull { n -> scope.vars[n]?.takeIf { it in scope.refs }?.let { n to it } }
                 }
-                genStmt(s)
+                genStmt(erased ?: s)
             }
             // `x as T` and `x!!` narrow `x` for the rest of the block, also as the value of a variable.
             if (!term) when (val e = (s as? ExprS)?.e ?: (s as? VarS)?.init) {
-                is AsE -> if (!e.safe) applyCasts(smartCasts(IsE(e.e, e.type, false).also { it.line = s.line }, true))
+                is AsE -> if (!e.safe && erased == null) applyCasts(smartCasts(IsE(e.e, e.type, false).also { it.line = s.line }, true))
                 is UnE -> if (e.op == UnOp.NOT_NULL) applyCasts(smartCasts(BinE(BinOp.NE, e.e, NullL()).also { it.line = s.line }, true))
                 else -> {}
             }
@@ -1545,6 +1546,23 @@ class NativeBackend internal constructor(internal val prog: Program, internal va
         if (v.owned) fail("internal: borrowed field local '${s.name}' read an owned value")
         val l = declare(s.name, v.t, false, false)
         emit("store ${v.t.llvm} ${v.v}, ptr ${l.slot}")
+    }
+
+    /**
+     * `val x = v as T` with an unbounded `T` checks nothing in Kotlin, while an instance here has a concrete `T` and would check it.
+     * When every use of `x` needs only the members of `Any`, the declaration to generate instead: `val x = v`. Any other use reads `x` as
+     * a `T`, whose representation the checked cast gives.
+     */
+    private fun erasedLocal(s: VarS, stmts: List<S>, i: Int): VarS? {
+        val e = s.init as? AsE ?: return null
+        val key = "$instLine:${e.type.name}"
+        if (s.type != null || e.type.name !in tenv || key !in TypeParamBounds.unbounded || key in compilationContext.reifiedTypeParams) return null
+        if (probeType(e.e)?.let { isAny(it) } != true) return null
+        val anyUses = Escape.allUses(stmts.subList(i + 1, stmts.size), s.name) { p, g ->
+            p is StrL || p is MemberE && p.n in ANY_MEMBERS && g is CallE && g.callee === p ||
+                p is BinE && (p.op == BinOp.EQ || p.op == BinOp.NE)
+        }
+        return if (anyUses) VarS(s.name, s.isVar, null, e.e, line = s.line) else null
     }
 
     internal fun genStmt(s: S) {
