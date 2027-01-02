@@ -86,6 +86,7 @@ while emitting IR.
 | enums | `classDecl(isEnum = true)`, `enumGlobals`, statics rewritten by `rewriteStatics` (Generics.kt) |
 | data classes | `Parser.dataClass` generates equals/hashCode/toString/componentN/copy as AST |
 | destructuring | `val (a, b)` / `val [a, b]` / `[val a, var b]`, `for ([i, v] in ...)` and lambda `{ [a, b] -> }` lowered in `Parser.stmt` / `block(lambda = true)` to a `$dN` temp plus `componentN` locals (`destructVar`; `_` skipped, `` `_` `` is a real name); `for` over a class `rangeTo` uses its `iterator()` (`genFor`) |
+| typed loop variable | `for (x: T in xs)` lowered in `Parser.stmt` to a loop over a `$dN` temp whose body starts with `val x: T = $dN` |
 | multi-index | `a[i, j]` parses to `a.get(i, j)` (`multiIdx`); `a[i, j] op= v` -> `multiIndexAssign`; `a[i, j]++` / `++a[i, j]` as expressions: `onceRecv` + `assign` via `multiIndexGet`; `set(vararg k, value)` takes the last argument as value (`packVararg`) |
 | generics | classes/interfaces monomorphized in `compileGenerics` (`Box<Int>` -> `Box$Int`, `Subst`); generic functions per call in `genGenericCall`; instances discovered via `NeedInstance` / `NeedClass` / `NeedIface` exceptions that restart codegen |
 | `do` loops | the condition sees what the body declares: `NativeBackend.genBlockBody` generates it in the scope of the body (`DoCond`); a `continue` releases the other locals and keeps those that the condition reads; rewrites copy it as the last statement of the body (`doScope`, `doLoop`) |
@@ -97,6 +98,7 @@ while emitting IR.
 | anonymous functions | `fun R.(p) = ...` in `primary()` is declared as a function `$afN` (local, or top level outside bodies) and used as `R::$afN`; with `context(...)` the reference takes the context values first; `l@ fun` labels its `return@l` |
 | calls | `genCall` -> `genNamedCall` (functions, constructors, built-ins) / `method` (receiver calls) / `invokeFn` (function values); default and named args `normalize`, varargs `packVararg` |
 | type checks | `isCheck`, `genAs`, smart casts `smartCasts` / `applyCasts` |
+| star projections | `StarProjections.kt`: `starParams` makes `fun f(b: Box<*>)` generic over the star (compiled per instance); `starArgs` fills the stars of a cast, check or local variable from the static type of the value. No type holds every `Box<T>`: a result, a property or a list of different boxes is an error |
 | exceptions | `genTry`, `throwValue`, `unwind` (no C++ EH; status checked after calls in `afterCall`) |
 | return type inference | `inferReturnTypes` (expression bodies); failure -> "needs an explicit return type" |
 | stdlib methods | built-in methods on String/List/Map/arrays are hand-written cases in `method`, `listLambda`, `genNamedCall`; or Kotlin code in `Prelude.kt` (preferred for new API when performance is not critical) |
