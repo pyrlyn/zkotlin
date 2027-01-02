@@ -278,25 +278,17 @@ private fun boxCapturedVars(p: Program): Program {
         fun cell(n: String, line: Int) = MemberE(NameE(n, line = line), "v", false, line = line)
         /** Names that mean something nearer than the variable with the cell. */
         var hidden = emptySet<String>()
-        /** [hidden] at the end of the last block. */
-        var inBlock = emptySet<String>()
         sub = object : Subst(emptyMap(), { x -> if (x is NameE && x.n in boxed && x.n !in hidden) cell(x.n, x.line)
             else if (x is CallE && receiverFun(x.callee)?.let { it in boxed && it !in hidden } == true)
                 CallE(cell((x.callee as MemberE).n, x.line), x.typeArgs, (listOf(x.callee.recv) + x.args).map { sub.e(it) }, x.lambda?.let { sub.block(it) }, line = x.line)
             else null },
             { x -> if (x is VarS && x.isVar && x.name in boxed)
                 VarS(x.name, false, null, CallE(NameE("\$Ref"), listOfNotNull(x.type), listOf(sub.e(x.init)), null, line = x.line), line = x.line)
-                else if (x is WhileS && x.isDo) {
-                    // The condition after the body still sees the variables of the body.
-                    val body = sub.block(x.body); val around = hidden
-                    hidden = inBlock
-                    WhileS(sub.e(x.cond), body, true).also { it.label = x.label; hidden = around }
-                } else null }) {
+                else null }) {
             override fun block(b: Block, declared: String?): Block {
                 val around = hidden
                 hidden = around + b.params + listOfNotNull(declared)
                 val stmts = b.stmts.map { st -> s(st).also { if (st is VarS) hidden = if (st.isVar && st.name in boxed) hidden - st.name else hidden + st.name } }
-                inBlock = hidden
                 hidden = around
                 return Block(stmts, b.params, b.paramTypes)
             }
@@ -504,7 +496,7 @@ open class Subst(val env: Map<String, TypeRef>, open val rw: ((E) -> E?)? = null
         is VarS -> VarS(x.name, x.isVar, x.type?.let { ty(it) }, e(x.init))
         is AssignS -> AssignS(e(x.target), x.op, e(x.value))
         is IncS -> IncS(e(x.target), x.op)
-        is WhileS -> WhileS(e(x.cond), block(x.body), x.isDo).also { it.label = x.label }
+        is WhileS -> (if (x.isDo) doLoop(block(doScope(x.body, x.cond))) else WhileS(e(x.cond), block(x.body))).also { it.label = x.label }
         is ForS -> ForS(x.name, e(x.iter), block(x.body, x.name)).also { it.label = x.label }
         is RetS -> RetS(x.e?.let { e(it) }).like(x)
         is ExprS -> ExprS(e(x.e))
